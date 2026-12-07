@@ -1,0 +1,239 @@
+import XCTest
+@testable import UberMotoHelper
+
+/// `realUberMotoCard` vem de print real. Os demais textos são SINTÉTICOS (formato da 99 ainda não visto).
+/// Adicionar texto real copiado da aba "Último texto lido (OCR)" conforme aparecerem capturas.
+final class OfferParserTests: XCTestCase {
+
+    func testUberFormat() throws {
+        let lines = ["UberMoto", "R$ 12,50", "★ 4,92", "4 min (1,2 km) de distância",
+                     "Rua das Laranjeiras, 100", "Viagem de 15 min (6,3 km)", "Av. Atlântica, 1702", "Aceitar"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.fare, 12.50, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupKm, 1.2, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 6.3, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupMin, 4)
+        XCTAssertEqual(offer.tripMin, 15)
+    }
+
+    func testNinetyNineFormat() throws {
+        let lines = ["99Moto", "R$ 9,80", "Embarque", "1,5 km · 4 min", "Corrida", "8,2 km · 18 min"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.fare, 9.80, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupKm, 1.5, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 8.2, accuracy: 0.001)
+        XCTAssertEqual(offer.tripMin, 18)
+    }
+
+    func testMetersAndBonusLineIgnored() throws {
+        let lines = ["+R$ 2,00 incluído", "R$ 7,30", "3 min (800 m) de distância", "Viagem de 9 min (3,1 km)"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.fare, 7.30, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupKm, 0.8, accuracy: 0.001)
+    }
+
+    func testTotalIncludesPickupIsNotDoubleCounted() throws {
+        let lines = ["R$ 14,00", "5 min (2,0 km) de distância", "Total 25 min (9,0 km)"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.pickupKm, 2.0, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 7.0, accuracy: 0.001)
+        XCTAssertEqual(offer.tripMin, 20)
+    }
+
+    func testRejectsScreenWithoutOffer() {
+        XCTAssertNil(OfferParser.parse(lines: ["Você está online", "Procurando viagens"]))
+        XCTAssertNil(OfferParser.parse(lines: ["R$ 120,40", "Ganhos de hoje"]))           // sem distâncias
+        XCTAssertNil(OfferParser.parse(lines: ["R$ 10,00", "Viagem de 15 min (6,3 km)"])) // só uma perna
+    }
+
+    /// Cartão REAL do Uber Moto (print de 07/12/2026). Endereços trocados por genéricos (dado de terceiro).
+    static let realUberMotoCard = [
+        "Cosme Velho", "14:11", "100", "Praça Corumbá", "Cemitério São", "João Batista",
+        "Moto", "R$ 7,02", "Est. de R$1,63/km",
+        "4 min • 1.1 km", "Rua Exemplo A, Bairro, Rio de", "Janeiro", "4,89 (1478)",
+        "9 minutos • 3.2 km", "R. Exemplo B, 1, Bairro, Rio", "de Janeiro", "Tenho interesse",
+    ]
+
+    func testRealUberMotoCard() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard))
+        XCTAssertEqual(offer.fare, 7.02, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupKm, 1.1, accuracy: 0.001)   // decimal com PONTO no Uber
+        XCTAssertEqual(offer.tripKm, 3.2, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupMin, 4)
+        XCTAssertEqual(offer.tripMin, 9)                       // "9 minutos"
+        XCTAssertEqual(try XCTUnwrap(offer.platformPerKm), 1.63, accuracy: 0.001)
+    }
+
+    /// Se o OCR ler a tarifa errada (7,02 -> 1,02), o R$/km da Uber não bate e a oferta é descartada.
+    func testMisreadIsRejectedByPlatformPerKm() {
+        var lines = Self.realUberMotoCard
+        lines[lines.firstIndex(of: "R$ 7,02")!] = "R$ 1,02"
+        XCTAssertNil(OfferParser.parse(lines: lines))
+    }
+
+    /// Achados Alto 1 e Médio A das revisões de 07/12: o banner do próprio app, inteiro ou quebrado pelo OCR,
+    /// não pode virar tarifa nem perna.
+    func testOwnNotificationBannerIsIgnored() throws {
+        let banner = ["🟢 Vale a pena · busca custa 0,44", "1,63/km total · lucro 5,30 · 32,40/h"]
+        let wrapped = ["🟢 Vale a pena · busca custa", "0,44", "1,63/km total · lucro", "5,30 · 32,40/h"]
+        for piece in banner + wrapped {
+            XCTAssertNil(OfferParser.extractFare([piece]), "banner virou tarifa: \(piece)")
+            XCTAssertNil(OfferParser.extractKm(piece), "banner virou distância: \(piece)")
+        }
+        for top in [banner, wrapped] {
+            let offer = try XCTUnwrap(OfferParser.parse(lines: top + Self.realUberMotoCard))
+            XCTAssertEqual(offer.fare, 7.02, accuracy: 0.001)
+            XCTAssertEqual(offer.pickupKm, 1.1, accuracy: 0.001)
+        }
+    }
+
+    // MARK: - Endereços (pedido de 07/12)
+
+    func testRealCardAddresses() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard))
+        XCTAssertEqual(offer.destinationAddress, "R. Exemplo B, 1, Bairro, Rio de Janeiro")
+        XCTAssertEqual(offer.pickupAddress, "Rua Exemplo A, Bairro, Rio de Janeiro")
+    }
+
+    func testAddressNeverIncludesRatingOrButton() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard))
+        for address in [offer.pickupAddress, offer.destinationAddress].compactMap({ $0 }) {
+            XCTAssertFalse(address.contains("4,89"))
+            XCTAssertFalse(address.lowercased().contains("tenho interesse"))
+        }
+    }
+
+    func testMissingAddressStaysNil() throws {
+        let lines = ["Moto", "R$ 7,02", "Est. de R$1,63/km", "4 min • 1.1 km", "9 minutos • 3.2 km", "Tenho interesse"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertNil(offer.pickupAddress)
+        XCTAssertNil(offer.destinationAddress)
+        // 99: o rótulo solto "Corrida" não vira endereço.
+        let ninetyNine = try XCTUnwrap(OfferParser.parse(lines: ["R$ 9,80", "Embarque", "1,5 km · 4 min",
+                                                                 "Corrida", "8,2 km · 18 min"]))
+        XCTAssertNil(ninetyNine.pickupAddress)
+    }
+
+    func testStreetNamedLikeKeywordIsKept() throws {
+        var lines = Self.realUberMotoCard
+        lines[lines.firstIndex(of: "R. Exemplo B, 1, Bairro, Rio")!] = "Rua do Embarque"
+        lines.remove(at: lines.firstIndex(of: "de Janeiro")!)
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.destinationAddress, "Rua do Embarque")
+        // E a rua não empresta rótulo de "embarque" para a perna da viagem (pernas não invertem).
+        XCTAssertEqual(offer.pickupKm, 1.1, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 3.2, accuracy: 0.001)
+    }
+
+    /// Revisão do endereço, Médio 2: "de distância" quebrado para a linha de baixo não entra no endereço.
+    func testBrokenDistanceSuffixIsNotAddress() throws {
+        let lines = ["R$ 12,50", "4 min (1,2 km)", "de distância", "Rua das Laranjeiras, 100",
+                     "Viagem de 15 min (6,3 km)", "Av. Atlântica, 1702"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.pickupAddress, "Rua das Laranjeiras, 100")
+        XCTAssertEqual(offer.destinationAddress, "Av. Atlântica, 1702")
+    }
+
+    /// Médio 3: rótulo da 99 encerra o endereço; o embarque não leva o endereço do destino.
+    func testNinetyNineLabelEndsAddress() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: ["R$ 9,80", "Embarque", "1,5 km · 4 min",
+                                                            "Corrida", "Av. Atlântica", "8,2 km · 18 min"]))
+        XCTAssertNil(offer.pickupAddress)
+    }
+
+    /// Baixos 7 e 8: nota mal lida não vira endereço; "de você" continua rótulo.
+    func testBrokenRatingAndDeVoce() throws {
+        var lines = Self.realUberMotoCard
+        lines[lines.firstIndex(of: "4,89 (1478)")!] = "4,89 (1478"
+        XCTAssertEqual(try XCTUnwrap(OfferParser.parse(lines: lines)).pickupAddress,
+                       "Rua Exemplo A, Bairro, Rio de Janeiro")
+        XCTAssertTrue(OfferParser.looksLikeLabel("de você"))
+        XCTAssertTrue(OfferParser.looksLikeLabel("de distância"))
+        XCTAssertFalse(OfferParser.looksLikeLabel("Rua do Embarque"))
+    }
+
+    /// Baixo 9: "RS" antes de número também sai do texto do banner.
+    func testBannerSafeRemovesRS() {
+        let safe = NotificationService.bannerSafe("Loja RS 040, Centro")
+        XCTAssertNil(OfferParser.extractFare([safe]))
+    }
+
+    /// Banner com o destino por cima do cartão não muda tarifa, pernas nem endereço.
+    func testBannerWithDestinationOverCard() throws {
+        let safe = NotificationService.bannerSafe("Bloco 120 m, R$ Centro")
+        XCTAssertFalse(safe.contains("R$"))
+        XCTAssertNil(OfferParser.extractKm(safe))
+        let banner = ["🟢 Vale a pena · busca custa 0,44", "1,63/km total · lucro 5,30 · 32,40/h",
+                      "Destino final: R. Exemplo B, 1, Bairro, Rio de Janeiro"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: banner + Self.realUberMotoCard))
+        XCTAssertEqual(offer.fare, 7.02, accuracy: 0.001)
+        XCTAssertEqual(offer.destinationAddress, "R. Exemplo B, 1, Bairro, Rio de Janeiro")
+    }
+
+    // MARK: - Revisão 3 (07/12)
+
+    /// Médio 1: corrida curta com km exibido arredondado não pode cair na conferência.
+    /// Real 0,649 + 1,049 km, tela "0.6" e "1.0", tarifa 6,00 -> Uber mostra 3,53/km, nós 3,75.
+    func testShortRideWithRoundedKmIsAccepted() throws {
+        let lines = ["Moto", "R$ 6,00", "Est. de R$3,53/km", "2 min • 0.6 km", "Rua A, Rio", "4 minutos • 1.0 km"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.platformPerKm, 3.53)
+    }
+
+    /// Médio 2: endereço com "Embarque" não inverte as pernas.
+    func testAddressWithKeywordDoesNotSwapLegs() throws {
+        var lines = Self.realUberMotoCard
+        let i = lines.firstIndex(of: "R. Exemplo B, 1, Bairro, Rio")!
+        lines[i] = "Aeroporto Santos Dumont, Embarque"
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.pickupKm, 1.1, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 3.2, accuracy: 0.001)
+    }
+
+    /// Médio 3: escala do mapa acima da tarifa, "min" truncado e R$/km quebrado ou com "RS".
+    func testMapScaleAboveFareIsIgnored() throws {
+        var lines = Self.realUberMotoCard
+        lines.insert("200 m", at: 1)
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.pickupKm, 1.1, accuracy: 0.001)
+    }
+
+    func testTruncatedMinutesPrefersKm() {
+        XCTAssertEqual(OfferParser.extractKm("4 m • 1.1 km"), 1.1)
+    }
+
+    func testBrokenOrMisreadPerKmStillChecks() {
+        for variant in [["Est. de RS1,63/km"], ["Est. de R$1,63", "/km"]] {
+            var lines = Self.realUberMotoCard
+            let i = lines.firstIndex(of: "Est. de R$1,63/km")!
+            lines.replaceSubrange(i...i, with: variant)
+            XCTAssertEqual(OfferParser.parse(lines: lines)?.platformPerKm, 1.63, "\(variant)")
+            // E a conferência continua pegando tarifa mal lida.
+            lines[lines.firstIndex(of: "R$ 7,02")!] = "R$ 1,02"
+            XCTAssertNil(OfferParser.parse(lines: lines), "\(variant)")
+        }
+    }
+
+    /// Baixo 4: banner sem a barra ("1,63km total") não vira distância.
+    func testBannerWithoutSlashIsOwnLine() {
+        XCTAssertTrue(OfferParser.isOwnLine("1,63km total · lucro 5,30"))
+    }
+
+    func testEarningsPillAndPerKmAreNotFare() throws {
+        let lines = ["Ganhos de hoje R$ 145,30", "R$ 1,45/km", "R$ 9,00",
+                     "4 min (1,0 km) de distância", "Viagem de 12 min (5,2 km)"]
+        XCTAssertEqual(try XCTUnwrap(OfferParser.parse(lines: lines)).fare, 9.00, accuracy: 0.001)
+    }
+
+    func testUppercaseMInAddressIsNotMeters() {
+        XCTAssertNil(OfferParser.extractKm("Bloco 120 M, apto 302"))
+        XCTAssertEqual(OfferParser.extractKm("3 min (800 m)"), 0.8)
+    }
+
+    func testNumberFormats() {
+        XCTAssertEqual(OfferParser.number("1.234,50"), 1234.5)
+        XCTAssertEqual(OfferParser.number("1,2"), 1.2)
+        XCTAssertEqual(OfferParser.number("1.2"), 1.2)
+        XCTAssertEqual(OfferParser.extractMinutes("1 h 05 min"), 65)
+    }
+}

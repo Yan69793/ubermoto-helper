@@ -1,0 +1,20 @@
+# Gerado pelo XcodeGen a partir do project.yml
+*.xcodeproj/
+UberMotoHelper/Info.plist
+
+# Build
+build/
+DerivedData/
+*.ipa
+*.xcresult
+
+# Sistema e editor
+.DS_Store
+.vscode/
+.idea/
+
+# Segredos: nunca no repositório
+.env
+*.p12
+*.mobileprovision
+*.p8

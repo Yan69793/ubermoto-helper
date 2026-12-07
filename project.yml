@@ -1,0 +1,47 @@
+# XcodeGen spec. No Mac: `brew install xcodegen && xcodegen generate` gera UberMotoHelper.xcodeproj.
+# Alternativa sem XcodeGen: criar projeto App SwiftUI no Xcode e arrastar as pastas UberMotoHelper/ e UberMotoHelperTests/.
+name: UberMotoHelper
+options:
+  bundleIdPrefix: com.szuchmacher
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"          # modo 5 para reduzir atrito de concorrência estrita no primeiro build
+    DEVELOPMENT_TEAM: ""          # preencher com o Team ID no Xcode (Signing & Capabilities)
+    TARGETED_DEVICE_FAMILY: "1"   # só iPhone
+targets:
+  UberMotoHelper:
+    type: application
+    platform: iOS
+    sources:
+      - path: UberMotoHelper
+    info:
+      path: UberMotoHelper/Info.plist
+      properties:
+        CFBundleDisplayName: UberMoto Helper
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # Exigido para a captura continuar com o app em segundo plano (iOS 27).
+        # Sem ele o SCStream para com SCStreamError.missingBackgroundMode (-3824).
+        UIBackgroundModes: [screen-capture]
+        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela só para encontrar o cartão de oferta do Uber ou da 99 e calcular se a corrida compensa. Nada sai do iPhone."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.szuchmacher.ubermotohelper
+        GENERATE_INFOPLIST_FILE: NO
+  UberMotoHelperTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: UberMotoHelperTests
+    dependencies:
+      - target: UberMotoHelper
+schemes:
+  UberMotoHelper:
+    build:
+      targets:
+        UberMotoHelper: all
+        UberMotoHelperTests: [test]
+    test:
+      targets: [UberMotoHelperTests]

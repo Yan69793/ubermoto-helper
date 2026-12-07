@@ -1,0 +1,53 @@
+import XCTest
+@testable import UberMotoHelper
+
+final class OfferCalculatorTests: XCTestCase {
+    let settings = CostSettings(costPerKm: 0.40, minRevenuePerKm: 1.20, minRevenuePerHour: 25)
+
+    // Conta feita à mão: total 7,5 km; custo busca 1,2×0,40 = 0,48; custo total 3,00;
+    // R$/km 12,50/7,5 = 1,6667; lucro 9,50; 19 min -> 12,50/(19/60) = 39,47/h.
+    func testUberExample() {
+        let offer = ParsedOffer(fare: 12.50, pickupKm: 1.2, tripKm: 6.3, pickupMin: 4, tripMin: 15)
+        let a = OfferCalculator.analyze(offer, settings: settings)
+        XCTAssertEqual(a.pickupCost, 0.48, accuracy: 0.0001)
+        XCTAssertEqual(a.totalKm, 7.5, accuracy: 0.0001)
+        XCTAssertEqual(a.revenuePerKm, 1.6667, accuracy: 0.0001)
+        XCTAssertEqual(a.profit, 9.50, accuracy: 0.0001)
+        XCTAssertEqual(a.grossPerHour ?? 0, 39.4737, accuracy: 0.001)
+        XCTAssertEqual(a.paidDistanceShare, 0.84, accuracy: 0.0001)
+        XCTAssertEqual(a.verdict, .green)
+    }
+
+    // Deadhead longo derruba a corrida: 4 km de busca para 3 km de viagem a R$ 6,00 -> 0,857/km (71% da meta).
+    func testLongPickupTurnsRed() {
+        let offer = ParsedOffer(fare: 6.00, pickupKm: 4.0, tripKm: 3.0, pickupMin: 10, tripMin: 8)
+        let a = OfferCalculator.analyze(offer, settings: settings)
+        XCTAssertEqual(a.pickupCost, 1.60, accuracy: 0.0001)
+        XCTAssertEqual(a.verdict, .red)
+    }
+
+    // 1,05/km = 87,5% da meta -> amarelo.
+    func testYellowBand() {
+        let offer = ParsedOffer(fare: 10.50, pickupKm: 2.0, tripKm: 8.0, pickupMin: nil, tripMin: nil)
+        let a = OfferCalculator.analyze(offer, settings: settings)
+        XCTAssertNil(a.grossPerHour)
+        XCTAssertEqual(a.verdict, .yellow)
+    }
+
+    // Cartão real de 07/12: R$ 7,02, busca 1,1 km/4 min, viagem 3,2 km/9 min.
+    // Busca 0,44; km total 4,3; R$/km 1,6326 (a Uber mostra 1,63); lucro 7,02 − 1,72 = 5,30; 13 min -> 32,40/h.
+    func testRealUberMotoCard() {
+        let offer = ParsedOffer(fare: 7.02, pickupKm: 1.1, tripKm: 3.2, pickupMin: 4, tripMin: 9)
+        let a = OfferCalculator.analyze(offer, settings: settings)
+        XCTAssertEqual(a.pickupCost, 0.44, accuracy: 0.0001)
+        XCTAssertEqual(a.revenuePerKm, 1.6326, accuracy: 0.0001)
+        XCTAssertEqual(a.profit, 5.30, accuracy: 0.0001)
+        XCTAssertEqual(a.grossPerHour ?? 0, 32.4, accuracy: 0.001)
+        XCTAssertEqual(a.verdict, .green)
+    }
+
+    func testLossIsRed() {
+        let offer = ParsedOffer(fare: 2.00, pickupKm: 3.0, tripKm: 3.0, pickupMin: 5, tripMin: 5)
+        XCTAssertEqual(OfferCalculator.analyze(offer, settings: settings).verdict, .red)
+    }
+}

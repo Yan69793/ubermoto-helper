@@ -1,0 +1,123 @@
+import SwiftData
+import SwiftUI
+
+struct MonitorView: View {
+    @Environment(MonitorController.self) private var monitor
+    @State private var manualText = ""
+    @State private var manualFailed = false
+    @State private var showOCR = false
+
+    /// Destino da oferta mais recente, lido do histórico: sobrevive ao cartão do Uber sumir e ao app reabrir.
+    @Query(OfferRecord.latest) private var latestRecords: [OfferRecord]
+    @AppStorage("destinationDismissedAt") private var destinationDismissedAt: Double = 0
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    pinnedDestination
+                    startButton
+                    statusLine
+
+                    if let analysis = monitor.lastAnalysis {
+                        AnalysisCard(analysis: analysis, date: monitor.lastAnalysisDate)
+                    } else {
+                        ContentUnavailableView("Nenhuma oferta ainda",
+                                               systemImage: "text.viewfinder",
+                                               description: Text("Inicie o monitoramento e abra o Uber ou a 99."))
+                    }
+
+                    manualTest
+                    if !monitor.lastOCRText.isEmpty { ocrDebug }
+                }
+                .padding()
+            }
+            // O processador ignora frames com este texto: impede o app de analisar a própria tela.
+            .navigationTitle("UberMoto Helper")
+        }
+    }
+
+    /// O Uber esconde o destino depois do aceite. Aqui ele fica fixado até chegar outra oferta ou o motorista limpar.
+    /// Não dá para saber qual oferta foi aceita (falta o texto da tela pós-aceite), então é a mais recente lida.
+    /// Sempre a oferta MAIS RECENTE lida. Se o destino dela não foi lido, diz isso, em vez de mostrar o de
+    /// uma oferta anterior. Some depois de `pinnedDestinationMaxHours` para oferta velha não parecer atual.
+    @ViewBuilder private var pinnedDestination: some View {
+        if let record = latestRecords.first,
+           record.date.timeIntervalSince1970 > destinationDismissedAt,
+           Date.now.timeIntervalSince(record.date) < SettingsKeys.pinnedDestinationMaxHours * 3_600 {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Destino da última oferta lida", systemImage: "mappin.and.ellipse").font(.caption.bold())
+                    Spacer()
+                    Text(record.date, style: .relative).font(.caption2)
+                    Button("Limpar", systemImage: "xmark.circle.fill") {
+                        destinationDismissedAt = record.date.timeIntervalSince1970
+                    }
+                    .labelStyle(.iconOnly)
+                }
+                .foregroundStyle(.secondary)
+                Text(record.destinationAddress ?? "Destino não lido nesta oferta")
+                    .font(.title3.bold())
+                    .foregroundStyle(record.destinationAddress == nil ? .secondary : .primary)
+                    .textSelection(.enabled)
+                Text("Pode não ser a corrida que você aceitou, se chegou outra oferta depois.")
+                    .font(.caption2).foregroundStyle(.secondary)
+                if let pickup = record.pickupAddress {
+                    Text("Busca em \(pickup)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private var startButton: some View {
+        Button {
+            monitor.toggle()
+        } label: {
+            Label(monitor.isRunning ? "Parar monitoramento" : "Iniciar monitoramento",
+                  systemImage: monitor.isRunning ? "stop.circle.fill" : "play.circle.fill")
+                .font(.title3.bold())
+                .frame(maxWidth: .infinity, minHeight: 56)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(monitor.isRunning ? .red : .accentColor)
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        switch monitor.state {
+        case .idle: Text("Parado").foregroundStyle(.secondary)
+        case .picking: Text("Escolha \"Tela inteira\" no seletor do sistema").foregroundStyle(.secondary)
+        case .running: Text("Captura ligada. A leitura pausa enquanto este app está aberto: vá para o Uber ou a 99. Ofertas lidas: \(monitor.offersSeen)")
+                .foregroundStyle(.green)
+        case .failed(let message): Text(message).foregroundStyle(.red)
+        }
+    }
+
+    /// Colar o texto de uma oferta (ou digitar) valida parser e cálculo sem depender da captura.
+    private var manualTest: some View {
+        DisclosureGroup("Testar com texto da oferta") {
+            TextEditor(text: $manualText)
+                .frame(minHeight: 110)
+                .font(.callout.monospaced())
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+            Button("Analisar texto") {
+                manualFailed = !monitor.analyzeManual(text: manualText)
+            }
+            .buttonStyle(.bordered)
+            if manualFailed {
+                Text("Não achei tarifa e as duas distâncias nesse texto.").font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private var ocrDebug: some View {
+        DisclosureGroup("Último texto lido (OCR)", isExpanded: $showOCR) {
+            Text(monitor.lastOCRText)
+                .font(.caption.monospaced())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        }
+    }
+}

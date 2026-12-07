@@ -1,0 +1,74 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @AppStorage(SettingsKeys.costPerKm) private var costPerKm = 0.40
+    @AppStorage(SettingsKeys.minRevenuePerKm) private var minRevenuePerKm = 1.20
+    @AppStorage(SettingsKeys.minRevenuePerHour) private var minRevenuePerHour = 25.0
+    @AppStorage(SettingsKeys.soundEnabled) private var soundEnabled = true
+    @AppStorage(SettingsKeys.notifyOnlyGreenYellow) private var notifyOnlyGreenYellow = false
+    @AppStorage(SettingsKeys.addressRetentionHours) private var addressRetentionHours = 24.0
+
+    // Calculadora de referência da NMAX, só para sugerir o custo/km.
+    @State private var kmPerLiter = 36.5
+    @State private var fuelPrice = 6.80
+    @State private var maintenancePerKm = 0.20
+
+    private var fuelPerKm: Double { fuelPrice / max(kmPerLiter, 1) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Custo da moto") {
+                    Stepper(value: $costPerKm, in: 0.10...1.50, step: 0.01) {
+                        LabeledContent("Custo por km", value: costPerKm.brl)
+                    }
+                }
+
+                Section("Metas") {
+                    Stepper(value: $minRevenuePerKm, in: 0.50...5.00, step: 0.05) {
+                        LabeledContent("Mínimo R$/km total", value: minRevenuePerKm.brl)
+                    }
+                    Stepper(value: $minRevenuePerHour, in: 5...150, step: 1) {
+                        LabeledContent("Mínimo R$/hora", value: minRevenuePerHour.brl)
+                    }
+                    Text("R$/km total conta o km até o passageiro. Amarelo vai de 80% a 100% da meta.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section("Aviso") {
+                    Toggle("Som e vibração", isOn: $soundEnabled)
+                    Toggle("Não avisar ofertas vermelhas", isOn: $notifyOnlyGreenYellow)
+                }
+
+                Section {
+                    Picker("Guardar endereços por", selection: $addressRetentionHours) {
+                        Text("6 horas").tag(6.0)
+                        Text("24 horas").tag(24.0)
+                        Text("7 dias").tag(168.0)
+                        Text("Sempre").tag(0.0)
+                    }
+                } header: {
+                    Text("Privacidade")
+                } footer: {
+                    Text("Endereços são do passageiro e ficam só neste iPhone. Depois do prazo, o histórico guarda só valores e km.")
+                }
+
+                Section("Calcular custo da NMAX") {
+                    Stepper(value: $kmPerLiter, in: 20...50, step: 0.5) {
+                        LabeledContent("Consumo", value: "\(kmPerLiter.br()) km/l")
+                    }
+                    Stepper(value: $fuelPrice, in: 4...10, step: 0.05) {
+                        LabeledContent("Gasolina", value: fuelPrice.brl)
+                    }
+                    Stepper(value: $maintenancePerKm, in: 0...0.60, step: 0.01) {
+                        LabeledContent("Manutenção e desgaste/km", value: maintenancePerKm.brl)
+                    }
+                    LabeledContent("Combustível/km", value: fuelPerKm.brl)
+                    LabeledContent("Total/km", value: (fuelPerKm + maintenancePerKm).brl)
+                    Button("Usar este custo") { costPerKm = ((fuelPerKm + maintenancePerKm) * 100).rounded() / 100 }
+                }
+            }
+            .navigationTitle("Ajustes")
+        }
+    }
+}

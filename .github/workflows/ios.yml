@@ -1,0 +1,86 @@
+# Compila e testa o app num Mac do GitHub (não há Mac local).
+# Saídas: resultado dos XCTest no simulador e um .ipa SEM assinatura (artefato), para sideload a partir do Windows.
+name: iOS build e testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    # Imagem com Xcode 27 e SDK do iOS 27 (GitHub, GA em 15/10/2026). Só Apple Silicon.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ferramentas
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Escolher simulador de iPhone com iOS 27
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ios27 = [d for k, v in devices.items() if "iOS-27" in k for d in v if d["name"].startswith("iPhone")]
+          print(ios27[0]["udid"] if ios27 else "")
+          ')
+          if [ -z "$UDID" ]; then
+            echo "::error::Nenhum simulador de iPhone com iOS 27 no runner."
+            xcrun simctl list runtimes
+            exit 1
+          fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Testes (XCTest no simulador)
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project UberMotoHelper.xcodeproj \
+            -scheme UberMotoHelper \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath build/Tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build para iPhone sem assinatura
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project UberMotoHelper.xcodeproj \
+            -scheme UberMotoHelper \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          mkdir -p build/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/UberMotoHelper.app build/Payload/
+          (cd build && zip -qr UberMotoHelper-unsigned.ipa Payload)
+
+      - name: Publicar .ipa sem assinatura
+        uses: actions/upload-artifact@v4
+        with:
+          name: UberMotoHelper-unsigned-ipa
+          path: build/UberMotoHelper-unsigned.ipa
+          retention-days: 7
+
+      - name: Publicar resultado dos testes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: build/Tests.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
