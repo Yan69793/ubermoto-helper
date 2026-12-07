@@ -31,7 +31,8 @@ struct ParsedOffer: Equatable {
 /// 99 Entrega (99Food), formato REAL conferido em print de 07/12/2026 (Rio):
 ///   "Entrega Food" / "R$9,09" / "Distância total 5,8 km" / nome da loja / endereço do cliente / "Aceitar pedido"
 ///   Só a distância total, sem tempo e sem separar a busca. Acima da tarifa fica o balão do mapa com o endereço
-///   da loja (ignorado, como todo o mapa). Se o total inclui o trecho até a loja ainda é HIPÓTESE.
+///   da loja (ignorado, como todo o mapa). O total JÁ INCLUI o trecho até a loja (confirmado pelo Yan em 07/12),
+///   então custo = total × custo/km cobre o trajeto inteiro, sem somar busca de novo.
 /// 99 Moto (passageiro): formato ainda HIPÓTESE ("1,5 km · 4 min" após "Embarque"). Afinar com print real.
 enum OfferParser {
 
