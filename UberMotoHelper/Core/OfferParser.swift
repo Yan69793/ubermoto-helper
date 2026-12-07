@@ -206,7 +206,7 @@ enum OfferParser {
         return joined.isEmpty ? nil : joined
     }
 
-    // Marcador de parada que o OCR pode ler como caractere ("• Badalado...").
+    // Marcador de parada que o OCR pode ler como caractere ("• Loja Exemplo...").
     private static let leadingBullet = try! NSRegularExpression(pattern: #"^[•·●○◦]\s*"#)
 
     /// Cartão só com distância total (99 Entrega): linhas até o botão, na ordem da tela.
