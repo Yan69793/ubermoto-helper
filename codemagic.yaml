@@ -1,0 +1,58 @@
+# Codemagic: alternativa ao GitHub Actions quando a fila de Mac do GitHub trava (07/12/2026).
+# Mesmo resultado do .github/workflows/ios.yml: XCTest no simulador e .ipa SEM assinatura para sideload.
+workflows:
+  ios-unsigned:
+    name: iOS build e testes (sem assinatura)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest            # precisa ser Xcode 27 (SDK do iOS 27); o primeiro passo imprime a versão
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+    scripts:
+      - name: Ferramentas
+        script: |
+          xcodebuild -version
+          xcodebuild -version | grep -q "Xcode 27" || { echo "ERRO: precisa de Xcode 27"; exit 1; }
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Testes (XCTest no simulador)
+        script: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ios27 = [d for k, v in devices.items() if "iOS-27" in k for d in v if d["name"].startswith("iPhone")]
+          print(ios27[0]["udid"] if ios27 else "")
+          ')
+          if [ -z "$UDID" ]; then
+            echo "ERRO: nenhum simulador de iPhone com iOS 27"
+            xcrun simctl list runtimes
+            exit 1
+          fi
+          xcodebuild test \
+            -project UberMotoHelper.xcodeproj \
+            -scheme UberMotoHelper \
+            -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build para iPhone sem assinatura
+        script: |
+          set -o pipefail
+          xcodebuild build \
+            -project UberMotoHelper.xcodeproj \
+            -scheme UberMotoHelper \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          mkdir -p build/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/UberMotoHelper.app build/Payload/
+          (cd build && zip -qr UberMotoHelper-unsigned.ipa Payload)
+
+    artifacts:
+      - build/UberMotoHelper-unsigned.ipa
