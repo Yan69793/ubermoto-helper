@@ -30,6 +30,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.szuchmacher.ubermotohelper
         GENERATE_INFOPLIST_FILE: NO
+        # Ícone gerado no Higgsfield (GPT Image 2.6) em 07/12/2026. Original em ../icone/preto2.png.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   UberMotoHelperTests:
     type: bundle.unit-test
     platform: iOS
