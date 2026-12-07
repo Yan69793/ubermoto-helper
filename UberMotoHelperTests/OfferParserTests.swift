@@ -48,7 +48,7 @@ final class OfferParserTests: XCTestCase {
 
     /// Cartão REAL do Uber Moto (print de 07/12/2026). Endereços trocados por genéricos (dado de terceiro).
     static let realUberMotoCard = [
-        "Cosme Velho", "14:11", "100", "Praça Corumbá", "Cemitério São", "João Batista",
+        "Bairro do Mapa", "14:11", "100", "Praça Exemplo", "Rótulo de", "Mapa",
         "Moto", "R$ 7,02", "Est. de R$1,63/km",
         "4 min • 1.1 km", "Rua Exemplo A, Bairro, Rio de", "Janeiro", "4,89 (1478)",
         "9 minutos • 3.2 km", "R. Exemplo B, 1, Bairro, Rio", "de Janeiro", "Tenho interesse",
