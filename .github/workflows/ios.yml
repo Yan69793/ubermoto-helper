@@ -17,11 +17,22 @@ concurrency:
 
 jobs:
   build-test:
-    # Imagem com Xcode 27 e SDK do iOS 27 (GitHub, GA em 15/10/2026). Só Apple Silicon.
-    runs-on: xcode-27
+    # O label "xcode-27" não foi atribuído nesta conta em 07/12/2026 ("job was not acquired").
+    # macos-26 (Apple Silicon) traz o Xcode 27 segundo o runner-images; selecionamos explicitamente abaixo.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - name: Selecionar Xcode 27
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            echo "::error::Xcode 27 não está instalado nesta imagem."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
 
       - name: Ferramentas
         run: |
