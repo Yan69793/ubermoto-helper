@@ -265,6 +265,46 @@ final class OfferParserTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard)).pickupUnknown)
     }
 
+    /// Quadro REAL do teste no iPhone (07/12 15:55), pego no meio da animação: banner do app por cima e dois
+    /// cartões sobrepostos. Endereços trocados por genéricos. Lia busca 5,4 km em vez de 1,6.
+    static let realTransitionFrame = [
+        "100", "15:55", "agora", "Vale a pena • busca custa 0,64", "1,44/km total — lucro 7,27 • 35,54/h",
+        "Destino final: Rua Exemplo E,", "274, Bairro E...", "Bairro do Mapa", "• Moto", "im", "15:58", "a", "m",
+        "xemplo F, Bairro, Rio de", "• Moto", "Verificado", "R$ 10,07", "Est. de R$1,44/km", "• 5.4 km",
+        "5 min • 1.6 km", "274, Bairro E,", "R. Exemplo F, Bairro, Ro", "Janeiro", "* 4,83 (473)",
+        "12 minutos • 5.4 km", "Rua Exemplo E, 274, Bairro E,", "Rio de Janeiro", "esse", "Tenho interesse",
+    ]
+
+    /// O mesmo cartão parado, com o selo "Verificado" saindo do OCR antes da nota.
+    static let realUberMotoCard2 = [
+        "Moto", "R$ 10,07", "Est. de R$1,44/km", "5 min • 1.6 km", "R. Exemplo F, Bairro, Rio de", "Janeiro",
+        "Verificado", "* 4,83 (473)", "12 minutos • 5.4 km", "Rua Exemplo E, 274, Bairro E,", "Rio de Janeiro",
+        "Tenho interesse",
+    ]
+
+    func testTransitionFrameWithThreeLegsIsRejected() {
+        var rejection: String?
+        XCTAssertNil(OfferParser.parse(lines: Self.realTransitionFrame, rejection: &rejection))
+        XCTAssertEqual(rejection, "mais de duas distâncias: tela em transição")
+    }
+
+    func testStableCardAndVerifiedBadge() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard2))
+        XCTAssertEqual(offer.pickupKm, 1.6, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 5.4, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupAddress, "R. Exemplo F, Bairro, Rio de Janeiro")   // sem "Verificado"
+        XCTAssertEqual(offer.destinationAddress, "Rua Exemplo E, 274, Bairro E, Rio de Janeiro")
+        XCTAssertEqual(try XCTUnwrap(offer.platformPerKm), 1.44, accuracy: 0.001)
+    }
+
+    func testSignatureIgnoresLegOrder() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard2))
+        let swapped = ParsedOffer(fare: 10.07, pickupKm: 5.4, tripKm: 1.6, pickupMin: nil, tripMin: 5)
+        let other = ParsedOffer(fare: 10.07, pickupKm: 1.6, tripKm: 5.9, pickupMin: 5, tripMin: 12)
+        XCTAssertEqual(offer.signature, swapped.signature)
+        XCTAssertNotEqual(offer.signature, other.signature)
+    }
+
     func testNumberFormats() {
         XCTAssertEqual(OfferParser.number("1.234,50"), 1234.5)
         XCTAssertEqual(OfferParser.number("1,2"), 1.2)

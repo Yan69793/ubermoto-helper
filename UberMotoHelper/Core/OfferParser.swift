@@ -15,8 +15,10 @@ struct ParsedOffer: Equatable {
     var pickupUnknown: Bool = false
 
     /// Assinatura para não notificar a mesma oferta várias vezes enquanto o cartão fica na tela.
+    /// Tarifa + km TOTAL, sem separar as pernas: um quadro mal lido que troca busca e viagem
+    /// (teste real de 07/12, busca 5,4 em vez de 1,6) cai na mesma assinatura e não vira segunda oferta.
     var signature: String {
-        String(format: "%.2f|%.2f|%.2f", fare, pickupKm, tripKm)
+        String(format: "%.2f|%.1f", fare, pickupKm + tripKm)
     }
 }
 
@@ -122,6 +124,10 @@ enum OfferParser {
 
         // Palavra-chave manda. Sem ela, vale a ordem da tela: primeiro o embarque, depois a viagem.
         let legs = segments.filter { $0.kind != .total }
+        // Cartão tem no máximo duas pernas. Três ou mais = quadro pego no meio da animação, com dois cartões
+        // sobrepostos (teste real de 07/12: "• 5.4 km" solto antes de "5 min • 1.6 km" trocou busca e viagem).
+        // O próximo quadro estável lê certo, então aqui é melhor não ler.
+        guard legs.count <= 2 else { rejection = "mais de duas distâncias: tela em transição"; return nil }
         let total = segments.first { $0.kind == .total }
         guard let pickup = legs.first(where: { $0.kind == .pickup }) ?? legs.first(where: { $0.kind != .trip })
                 ?? legs.first else { return nil }
@@ -167,7 +173,10 @@ enum OfferParser {
     // MARK: - Endereços
 
     /// Botões e textos de ação que encerram o bloco de endereço.
-    private static let stopWords = ["tenho interesse", "aceitar", "recusar", "aceite", "selecionar", "confirmar"]
+    /// "verificado" é o selo do passageiro, na mesma faixa da nota. O OCR às vezes o entrega antes da nota
+    /// e ele grudava no endereço ("..., Rio de Janeiro Verificado", teste real de 07/12).
+    private static let stopWords = ["tenho interesse", "aceitar", "recusar", "aceite", "selecionar", "confirmar",
+                                    "verificado"]
     // Nota do passageiro: "4,89 (1478)" ou "★ 4,92".
     private static let ratingRegex = try! NSRegularExpression(pattern: #"^[★*☆]?\s*\d[.,]\d{1,2}(\s*\(\d+\))?$"#)
 
