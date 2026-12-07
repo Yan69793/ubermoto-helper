@@ -17,9 +17,9 @@ concurrency:
 
 jobs:
   build-test:
-    # O label "xcode-27" não foi atribuído nesta conta em 07/12/2026 ("job was not acquired").
-    # macos-26 (Apple Silicon) traz o Xcode 27 segundo o runner-images; selecionamos explicitamente abaixo.
-    runs-on: macos-26
+    # Imagem com Xcode 27 (GitHub, GA em 15/10/2026). Com o repo privado ficou sem máquina ("not acquired");
+    # macos-26 pegou máquina mas só tem Xcode até 26.6 (medido em 07/12/2026). Repo agora é público.
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
