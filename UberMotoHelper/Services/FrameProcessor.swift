@@ -133,23 +133,33 @@ final class FrameProcessor: @unchecked Sendable {
 
     // MARK: - Detecção de mudança
 
-    /// Amostra uma grade de pixels BGRA e guarda a luminância. Custa microssegundos, não exige cópia do frame.
+    /// Amostra uma grade de pixels e guarda a luminância. Custa microssegundos, não exige cópia do frame.
+    /// No iOS o SCStream não deixa escolher o formato (sem `pixelFormat`), então aceita os dois casos:
+    /// YUV planar (lê o plano Y, 8 ou 16 bits) e BGRA de 4 bytes. Serve só para detectar mudança na tela.
     static func lumaSignature(_ buffer: CVPixelBuffer, cols: Int = 24, rows: Int = 48) -> [UInt8] {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return [] }
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        let planar = CVPixelBufferIsPlanar(buffer)
+        let baseAddress = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer)
+        guard let base = baseAddress else { return [] }
+        let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
+        let height = planar ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+        let bytesPerRow = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        guard width > 0, height > 0 else { return [] }
+        let bytesPerPixel = max(1, bytesPerRow / width)
+        guard planar || bytesPerPixel >= 4 else { return [] }   // formato desconhecido: sem assinatura
         let ptr = base.assumingMemoryBound(to: UInt8.self)
         var out = [UInt8](); out.reserveCapacity(cols * rows)
         for r in 0..<rows {
             let y = min(height - 1, (r * height + height / 2) / rows)
             for c in 0..<cols {
                 let x = min(width - 1, (c * width + width / 2) / cols)
-                let p = ptr + y * bytesPerRow + x * 4          // BGRA
-                let luma = (29 * Int(p[0]) + 150 * Int(p[1]) + 77 * Int(p[2])) >> 8
-                out.append(UInt8(luma))
+                let p = ptr + y * bytesPerRow + x * bytesPerPixel
+                if planar {
+                    out.append(p[bytesPerPixel - 1])          // Y de 8 bits, ou byte alto do Y de 16 bits
+                } else {
+                    out.append(UInt8((29 * Int(p[0]) + 150 * Int(p[1]) + 77 * Int(p[2])) >> 8))   // BGRA
+                }
             }
         }
         return out

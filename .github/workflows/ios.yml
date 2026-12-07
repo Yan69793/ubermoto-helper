@@ -16,52 +16,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Checagem parcial enquanto o runner xcode-27 não pega máquina ("not acquired" 3 vezes em 07/12/2026,
-  # repo privado e público). macos-26 pega máquina, mas só tem Xcode 26.x. Compila e roda os testes no
-  # SIMULADOR com alvo iOS 26: lá ScreenCaptureKit não entra (canImport), então isto valida parser,
-  # cálculo, SwiftData e telas, NÃO a captura. Erro de API só do iOS 27 aqui não é defeito real.
-  check-xcode26:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Selecionar Xcode 26 mais novo
-        run: |
-          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          echo "Usando $XCODE"
-          sudo xcode-select -s "$XCODE/Contents/Developer"
-          xcodebuild -version
-      - name: Gerar projeto
-        run: |
-          brew install xcodegen
-          xcodegen generate
-      - name: Testes no simulador iOS 26
-        run: |
-          set -o pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          ios = sorted([k for k in devices if "iOS-26" in k])
-          cand = [d for k in reversed(ios) for d in devices[k] if d["name"].startswith("iPhone")]
-          print(cand[0]["udid"] if cand else "")
-          ')
-          if [ -z "$UDID" ]; then echo "::error::Sem simulador iOS 26"; xcrun simctl list runtimes; exit 1; fi
-          xcodebuild test \
-            -project UberMotoHelper.xcodeproj \
-            -scheme UberMotoHelper \
-            -destination "id=$UDID" \
-            -resultBundlePath build/Tests26.xcresult \
-            IPHONEOS_DEPLOYMENT_TARGET=26.0 \
-            CODE_SIGNING_ALLOWED=NO
-      - name: Publicar resultado
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-xcode26
-          path: build/Tests26.xcresult
-          retention-days: 7
-          if-no-files-found: ignore
-
   build-test:
     # Imagem com Xcode 27 (GitHub, GA em 15/10/2026). Com o repo privado ficou sem máquina ("not acquired");
     # macos-26 pegou máquina mas só tem Xcode até 26.6 (medido em 07/12/2026). Repo agora é público.

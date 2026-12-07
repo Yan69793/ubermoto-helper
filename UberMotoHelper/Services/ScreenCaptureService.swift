@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import QuartzCore
 import UIKit
 
 #if canImport(ScreenCaptureKit)
@@ -12,19 +13,23 @@ import ScreenCaptureKit
 /// Fluxo: present() mostra o SCContentSharingPicker do sistema -> o usuário escolhe a tela inteira ->
 /// o observer recebe o SCContentFilter -> criamos o SCStream com fps baixo -> cada frame vai para `onFrame`.
 ///
-/// PONTO A CONFERIR NO PRIMEIRO BUILD: as assinaturas abaixo são as do ScreenCaptureKit do macOS 14+,
-/// que segundo o SDK do iOS 27 foi trazido para o iPhone. Se o Xcode acusar diferença, ajustar aqui,
-/// o resto do app não depende desses tipos.
+/// Primeiro build com Xcode 27 (07/12/2026) mostrou que no iOS NÃO existem `minimumFrameInterval`,
+/// `pixelFormat`, `queueDepth` (SCStreamConfiguration) nem `updateContentFilter` (SCStream).
+/// Por isso o fps é limitado aqui mesmo (minFrameGap) e o formato do frame é o padrão do sistema:
+/// FrameProcessor.lumaSignature aceita BGRA e YUV planar.
 final class ScreenCaptureService: NSObject, @unchecked Sendable {
 
     enum State: Equatable { case idle, picking, running, failed(String) }
 
-    /// Chamado na fila de captura (fora da main thread) com o frame BGRA.
+    /// Chamado na fila de captura (fora da main thread) com o frame no formato padrão do sistema.
     var onFrame: (@Sendable (CVPixelBuffer) -> Void)?
     /// Chamado na main thread quando o estado muda.
     var onStateChange: (@MainActor (State) -> Void)?
 
     private let sampleQueue = DispatchQueue(label: "ubermoto.capture", qos: .userInitiated)
+    /// Até 2 frames por segundo seguem para o processador. Só lido e escrito na sampleQueue (serial).
+    private let minFrameGap: CFTimeInterval = 0.5
+    private var lastFrameTime: CFTimeInterval = 0
 
     #if canImport(ScreenCaptureKit)
     // Estado só tocado na main thread. Os callbacks do picker e do stream chegam em outras threads
@@ -69,9 +74,6 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
         // Metade da resolução nativa basta para o OCR do cartão e corta CPU/bateria pela metade.
         config.width = Int(nativeSize.width / 2)
         config.height = Int(nativeSize.height / 2)
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 2)   // até 2 fps; o processador ainda filtra
-        config.pixelFormat = kCVPixelFormatType_32BGRA
-        config.queueDepth = 3
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         do {
@@ -121,11 +123,13 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
 #if canImport(ScreenCaptureKit)
 extension ScreenCaptureService: SCContentSharingPickerObserver {
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
-        if let stream {
-            // Usuário trocou o conteúdo de um stream já ativo.
-            Task { try? await stream.updateContentFilter(filter) }
-        } else {
-            Task { @MainActor in self.startStream(with: filter) }
+        // No iOS não há updateContentFilter: se já havia stream, para e cria outro com o filtro novo.
+        Task { @MainActor in
+            if let current = self.stream, stream == nil || current === stream {
+                self.stream = nil
+                try? await current.stopCapture()
+            }
+            self.startStream(with: filter)
         }
     }
 
@@ -150,6 +154,9 @@ extension ScreenCaptureService: SCStreamOutput {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid, isCompleteFrame(sampleBuffer),
               let pixelBuffer = sampleBuffer.imageBuffer else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastFrameTime >= minFrameGap else { return }
+        lastFrameTime = now
         onFrame?(pixelBuffer)
     }
 
