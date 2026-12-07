@@ -21,6 +21,7 @@ final class OfferRecord {
     // Opcionais novos: o SwiftData migra sozinho registros antigos (ficam nil).
     var pickupAddress: String?
     var destinationAddress: String?
+    var pickupUnknown: Bool?     // true = cartão só com distância total (99 Entrega)
 
     init(analysis a: OfferAnalysis, costPerKm: Double, rawText: String, date: Date = .now) {
         self.date = date
@@ -38,6 +39,7 @@ final class OfferRecord {
         self.rawText = rawText
         pickupAddress = a.offer.pickupAddress
         destinationAddress = a.offer.destinationAddress
+        pickupUnknown = a.offer.pickupUnknown ? true : nil
     }
 
     var verdict: Verdict { Verdict(rawValue: verdictRaw) ?? .yellow }

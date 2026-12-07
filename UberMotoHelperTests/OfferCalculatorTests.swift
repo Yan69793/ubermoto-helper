@@ -46,6 +46,19 @@ final class OfferCalculatorTests: XCTestCase {
         XCTAssertEqual(a.verdict, .green)
     }
 
+    // Cartão real da 99 Entrega: R$ 9,09, só "Distância total 5,8 km", sem tempo.
+    // Custo 5,8×0,40 = 2,32; lucro 6,77; R$/km 9,09/5,8 = 1,5672 (≥ 1,20) -> verde. Sem R$/h.
+    func testRealNinetyNineFoodCard() {
+        let offer = ParsedOffer(fare: 9.09, pickupKm: 0, tripKm: 5.8, pickupMin: nil, tripMin: nil,
+                                pickupUnknown: true)
+        let a = OfferCalculator.analyze(offer, settings: settings)
+        XCTAssertEqual(a.totalCost, 2.32, accuracy: 0.0001)
+        XCTAssertEqual(a.profit, 6.77, accuracy: 0.0001)
+        XCTAssertEqual(a.revenuePerKm, 1.5672, accuracy: 0.0001)
+        XCTAssertNil(a.grossPerHour)
+        XCTAssertEqual(a.verdict, .green)
+    }
+
     func testLossIsRed() {
         let offer = ParsedOffer(fare: 2.00, pickupKm: 3.0, tripKm: 3.0, pickupMin: 5, tripMin: 5)
         XCTAssertEqual(OfferCalculator.analyze(offer, settings: settings).verdict, .red)

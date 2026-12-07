@@ -24,13 +24,24 @@ struct AnalysisCard: View {
                 Text(analysis.offer.fare.brl).font(.title2.bold()).monospacedDigit()
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Custo até o passageiro").font(.caption).foregroundStyle(.secondary)
-                Text(analysis.pickupCost.brl)
-                    .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                Text("\(analysis.offer.pickupKm.br()) km sem receber"
-                     + (analysis.offer.pickupMin.map { " · \(Int($0)) min" } ?? ""))
-                    .font(.subheadline).foregroundStyle(.secondary)
+            if analysis.offer.pickupUnknown {
+                // 99 Entrega: só a distância total. O custo de todo o trajeto vira o número central.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custo do trajeto total").font(.caption).foregroundStyle(.secondary)
+                    Text(analysis.totalCost.brl)
+                        .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text("A plataforma não separou a busca. Conta feita sobre \(analysis.totalKm.br()) km.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Custo até o passageiro").font(.caption).foregroundStyle(.secondary)
+                    Text(analysis.pickupCost.brl)
+                        .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
+                    Text("\(analysis.offer.pickupKm.br()) km sem receber"
+                         + (analysis.offer.pickupMin.map { " · \(Int($0)) min" } ?? ""))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
 
             if analysis.offer.destinationAddress != nil || analysis.offer.pickupAddress != nil {
@@ -51,7 +62,8 @@ struct AnalysisCard: View {
                 }
                 GridRow {
                     metric("R$/hora", analysis.grossPerHour?.brl ?? "sem tempo")
-                    metric("Distância paga", "\(Int((analysis.paidDistanceShare * 100).rounded()))%")
+                    metric("Distância paga", analysis.offer.pickupUnknown
+                           ? "não informada" : "\(Int((analysis.paidDistanceShare * 100).rounded()))%")
                 }
                 GridRow {
                     metric("Km total", "\(analysis.totalKm.br()) km")

@@ -1,7 +1,8 @@
 import XCTest
 @testable import UberMotoHelper
 
-/// `realUberMotoCard` vem de print real. Os demais textos são SINTÉTICOS (formato da 99 ainda não visto).
+/// `realUberMotoCard` e `realNinetyNineFoodCard` vêm de print real. Os demais textos são SINTÉTICOS
+/// (99 Moto de passageiro ainda não visto).
 /// Adicionar texto real copiado da aba "Último texto lido (OCR)" conforme aparecerem capturas.
 final class OfferParserTests: XCTestCase {
 
@@ -228,6 +229,40 @@ final class OfferParserTests: XCTestCase {
     func testUppercaseMInAddressIsNotMeters() {
         XCTAssertNil(OfferParser.extractKm("Bloco 120 M, apto 302"))
         XCTAssertEqual(OfferParser.extractKm("3 min (800 m)"), 0.8)
+    }
+
+    /// Cartão REAL da 99 Entrega (print de 07/12/2026). Loja e endereços trocados por genéricos.
+    /// Acima da tarifa: estados do mapa e o balão com o endereço da loja. Só a distância total.
+    static let realNinetyNineFoodCard = [
+        "Dominicana", "15:26", "RR", "AP", "AM", "Loja Exemplo", "- Bairro",
+        "Av. Exemplo D, 200 - Bairro,", "Rio de Janeiro - RJ, 00000-000,", "Brasil", "RO", "Brazil",
+        "MS", "SP", "Argentina", "Semana", "Turbinada", "Entrega Food", "R$9,09",
+        "Distância total 5,8 km", "Loja Exemplo - Bairro", "R . Exemplo C, 100, Bairro", "Aceitar pedido",
+    ]
+
+    func testRealNinetyNineFoodCard() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realNinetyNineFoodCard))
+        XCTAssertEqual(offer.fare, 9.09, accuracy: 0.001)
+        XCTAssertTrue(offer.pickupUnknown)
+        XCTAssertEqual(offer.pickupKm, 0)
+        XCTAssertEqual(offer.tripKm, 5.8, accuracy: 0.001)     // decimal com VÍRGULA na 99
+        XCTAssertNil(offer.tripMin)
+        XCTAssertEqual(offer.pickupAddress, "Loja Exemplo - Bairro")
+        XCTAssertEqual(offer.destinationAddress, "R . Exemplo C, 100, Bairro")
+    }
+
+    func testNinetyNineFoodBulletsAndWrappedAddress() throws {
+        var lines = Self.realNinetyNineFoodCard
+        let i = try XCTUnwrap(lines.firstIndex(of: "R . Exemplo C, 100, Bairro"))
+        lines.replaceSubrange(i...i, with: ["• R . Exemplo C, 100,", "Bairro"])
+        lines[i - 1] = "• Loja Exemplo - Bairro"
+        let offer = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertEqual(offer.pickupAddress, "Loja Exemplo - Bairro")
+        XCTAssertEqual(offer.destinationAddress, "R . Exemplo C, 100, Bairro")
+    }
+
+    func testUberCardIsNotPickupUnknown() throws {
+        XCTAssertFalse(try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard)).pickupUnknown)
     }
 
     func testNumberFormats() {

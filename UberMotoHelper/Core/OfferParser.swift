@@ -10,6 +10,9 @@ struct ParsedOffer: Equatable {
     var platformPerKm: Double? = nil   // "Est. de R$1,63/km" que a própria Uber mostra, quando lido
     var pickupAddress: String? = nil   // onde buscar o passageiro
     var destinationAddress: String? = nil   // para onde levar. O Uber esconde depois do aceite; o app guarda.
+    /// A plataforma só mostrou a distância total (cartão da 99 Entrega, print de 07/12). Aí pickupKm = 0 e
+    /// tripKm = total: o custo de TODO o trajeto entra no cálculo, mas a busca não aparece separada.
+    var pickupUnknown: Bool = false
 
     /// Assinatura para não notificar a mesma oferta várias vezes enquanto o cartão fica na tela.
     var signature: String {
@@ -25,7 +28,11 @@ struct ParsedOffer: Equatable {
 ///   Primeira perna = até o passageiro, segunda = viagem, sem palavra-chave. Decimal com PONTO.
 ///   O R$/km da Uber é tarifa ÷ (busca + viagem): 7,02 ÷ 4,3 = 1,63. Serve de conferência do OCR
 ///   (faixa pela precisão exibida, ver platformPerKmRange). Fórmula apoiada num único print.
-/// 99 Moto: formato ainda HIPÓTESE ("1,5 km · 4 min" após "Embarque"). Afinar com print real.
+/// 99 Entrega (99Food), formato REAL conferido em print de 07/12/2026 (Rio):
+///   "Entrega Food" / "R$9,09" / "Distância total 5,8 km" / nome da loja / endereço do cliente / "Aceitar pedido"
+///   Só a distância total, sem tempo e sem separar a busca. Acima da tarifa fica o balão do mapa com o endereço
+///   da loja (ignorado, como todo o mapa). Se o total inclui o trecho até a loja ainda é HIPÓTESE.
+/// 99 Moto (passageiro): formato ainda HIPÓTESE ("1,5 km · 4 min" após "Embarque"). Afinar com print real.
 enum OfferParser {
 
     /// Faixa aceitável para o R$/km que a Uber mostra, derivada da PRECISÃO do que está na tela, não de um %.
@@ -66,7 +73,8 @@ enum OfferParser {
     /// "km total" sem a barra: se o OCR perder o "/" de "1,63/km total", a linha ainda é reconhecida.
     static let ownLineMarkers = ["ubermoto helper", "km total", "lucro", "custo até o passageiro",
                                  "· até o passageiro", "km sem receber", "+ viagem",
-                                 "vale a pena", "no limite", "não compensa", "busca custa", "destino final:"]
+                                 "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
+                                 "destino final:"]
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()
@@ -99,6 +107,15 @@ enum OfferParser {
             let previous = index > 0 ? lines[index - 1] : ""
             let next = index + 1 < lines.count ? lines[index + 1] : ""
             segments.append(Segment(km: km, min: min, kind: classify(line, previous: previous, next: next), line: index))
+        }
+        // 99 Entrega: uma linha só, "Distância total 5,8 km". Abaixo dela, loja e depois o cliente.
+        if segments.count == 1, let only = segments.first, only.kind == .total {
+            var result = ParsedOffer(fare: fare, pickupKm: 0, tripKm: only.km, pickupMin: nil, tripMin: only.min,
+                                     pickupUnknown: true)
+            let stops = totalOnlyStops(after: only.line, in: lines)
+            result.pickupAddress = stops.first
+            result.destinationAddress = stops.count > 1 ? stops.dropFirst().prefix(2).joined(separator: " ") : nil
+            return result
         }
         guard segments.count >= 2 else { rejection = "menos de duas distâncias abaixo da tarifa"; return nil }
 
@@ -177,6 +194,28 @@ enum OfferParser {
         }
         let joined = parts.joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return joined.isEmpty ? nil : joined
+    }
+
+    // Marcador de parada que o OCR pode ler como caractere ("• Badalado...").
+    private static let leadingBullet = try! NSRegularExpression(pattern: #"^[•·●○◦]\s*"#)
+
+    /// Cartão só com distância total (99 Entrega): linhas até o botão, na ordem da tela.
+    /// A primeira é a loja (busca). As seguintes são o cliente (destino), que pode quebrar em duas linhas.
+    /// Com uma linha só, ela fica como busca e o destino fica nil: melhor não ler do que ler errado.
+    static func totalOnlyStops(after totalLine: Int, in lines: [String]) -> [String] {
+        var stops: [String] = []
+        var index = totalLine + 1
+        while index < lines.count, stops.count < 3 {
+            defer { index += 1 }
+            var line = lines[index]
+            let lower = line.lowercased()
+            if stopWords.contains(where: lower.contains) || !matches(ratingRegex, in: line).isEmpty { break }
+            if line.rangeOfCharacter(from: .letters) == nil { break }
+            line = leadingBullet.stringByReplacingMatches(
+                in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "")
+            if !line.isEmpty { stops.append(line) }
+        }
+        return stops
     }
 
     /// OCR às vezes quebra "Est. de R$1,63" e "/km" em duas linhas. Junta para a conferência não sumir.

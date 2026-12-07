@@ -32,7 +32,9 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         // O banner aparece por cima do Uber e entra na captura. Se o OCR quebrar uma linha do banner,
         // um "R$ 9,50" solto viraria tarifa e um "6,3 km" solto viraria perna da corrida.
         // Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.ownLineMarkers.
-        content.title = "\(marker) \(a.verdict.label) · busca custa \(a.pickupCost.plainBRL)"
+        content.title = a.offer.pickupUnknown
+            ? "\(marker) \(a.verdict.label) · busca não informada"
+            : "\(marker) \(a.verdict.label) · busca custa \(a.pickupCost.plainBRL)"
         var body = "\(a.revenuePerKm.plainBRL)/km total · lucro \(a.profit.plainBRL)"
         if let h = a.grossPerHour { body += " · \(h.plainBRL)/h" }
         // Destino no corpo: a notificação fica na Central e continua consultável depois do aceite,

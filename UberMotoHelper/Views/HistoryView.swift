@@ -42,7 +42,9 @@ struct HistoryView: View {
             Circle().fill(r.verdict.color).frame(width: 10, height: 10)
             VStack(alignment: .leading) {
                 Text("\(r.fare.brl) · \(r.revenuePerKm.brl)/km").font(.body.weight(.semibold)).monospacedDigit()
-                Text("Busca \(r.pickupKm.br()) km (\(r.pickupCost.brl)) · viagem \(r.tripKm.br()) km")
+                Text(r.pickupUnknown == true
+                     ? "Distância total \(r.tripKm.br()) km · busca não informada"
+                     : "Busca \(r.pickupKm.br()) km (\(r.pickupCost.brl)) · viagem \(r.tripKm.br()) km")
                     .font(.caption).foregroundStyle(.secondary)
                 if let destination = r.destinationAddress {
                     Label(destination, systemImage: "flag.checkered").font(.caption).lineLimit(1)
@@ -63,7 +65,8 @@ struct HistoryView: View {
             }
             Section("Cálculo") {
                 LabeledContent("Tarifa", value: r.fare.brl)
-                LabeledContent("Custo até o passageiro", value: r.pickupCost.brl)
+                LabeledContent("Custo até o passageiro",
+                               value: r.pickupUnknown == true ? "não informado" : r.pickupCost.brl)
                 LabeledContent("R$/km total", value: r.revenuePerKm.brl)
                 LabeledContent("Lucro estimado", value: r.profit.brl)
                 LabeledContent("R$/hora", value: r.grossPerHour?.brl ?? "sem tempo")
