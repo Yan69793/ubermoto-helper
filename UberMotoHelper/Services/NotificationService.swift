@@ -7,19 +7,54 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     static let shared = NotificationService()
 
-    func requestAuthorization() async -> Bool {
+    /// Toque na notificação "Captura parou". Chamado na main thread.
+    var onRestartTapped: (@MainActor () -> Void)?
+
+    /// Precisa rodar no lançamento do app: o toque numa notificação só chega se o delegate já estiver posto.
+    func installDelegate() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         // O corpo tem o endereço do passageiro. Com "Mostrar pré-visualizações: Quando desbloqueado"
         // (Ajustes > Notificações), a tela bloqueada mostra só este texto.
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.category, actions: [], intentIdentifiers: [],
-                                   hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: [])
+                                   hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
+            UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: [])
         ])
-        return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+
+    func requestAuthorization() async -> Bool {
+        installDelegate()
+        return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
     }
 
     static let category = "oferta"
+    static let captureCategory = "captura"
+    /// Identificador fixo: um aviso novo substitui o anterior em vez de empilhar.
+    static let captureStoppedID = "captura-parou"
+
+    /// Aviso de que a leitura parou e não religou sozinha. Sem "R$" e sem número com "km" (regra do banner).
+    func notifyCaptureStopped() {
+        let content = UNMutableNotificationContent()
+        content.title = "Captura parou"
+        content.body = "A leitura das ofertas está desligada. Toque para religar."
+        content.sound = .default
+        content.interruptionLevel = .active
+        content.categoryIdentifier = Self.captureCategory
+        let request = UNNotificationRequest(identifier: Self.captureStoppedID, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    /// Tira o aviso da Central quando a captura volta.
+    func clearCaptureStopped() {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.notification.request.content.categoryIdentifier == Self.captureCategory,
+              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await MainActor.run { self.onRestartTapped?() }
+    }
 
     func notify(_ a: OfferAnalysis, sound: Bool) {
         let content = UNMutableNotificationContent()

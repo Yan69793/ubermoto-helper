@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftData
+import UIKit
 
 /// Liga captura -> processador -> cálculo -> notificação -> histórico. É o único estado que as views observam.
 @MainActor
@@ -19,9 +20,30 @@ final class MonitorController {
     private let processor = FrameProcessor()
     private var modelContext: ModelContext?
 
+    // Religamento depois do bloqueio de tela.
+    /// A captura caiu e há uma tentativa pendente para o próximo desbloqueio.
+    @ObservationIgnored private var waitingForUnlock = false
+    /// Tentativas automáticas desde a última captura estável. Teto evita laço de liga e cai.
+    @ObservationIgnored private var autoAttempts = 0
+    @ObservationIgnored private var lastResumeAt: Date?
+    @ObservationIgnored private var unlockObserver: NSObjectProtocol?
+    private static let maxAutoAttempts = 3
+    /// Stream que cai menos de 20 s depois de religar conta como tentativa falha.
+    private static let stableAfter: TimeInterval = 20
+
     init() {
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
-        capture.onStateChange = { [weak self] newState in self?.state = newState }
+        capture.onStateChange = { [weak self] newState in self?.stateChanged(newState) }
+        capture.onCaptureLost = { [weak self] afterResume in self?.captureLost(afterResume: afterResume) }
+        NotificationService.shared.installDelegate()
+        NotificationService.shared.onRestartTapped = { [weak self] in self?.restartFromNotification() }
+        // Com código no iPhone, este aviso chega logo depois do desbloqueio. Sem código, não chega:
+        // nesse caso só a notificação "Captura parou" cobre.
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.deviceUnlocked() }
+        }
         processor.onOffer = { [weak self] output in
             Task { @MainActor in self?.handle(output) }
         }
@@ -47,11 +69,82 @@ final class MonitorController {
 
     func start() async {
         _ = await NotificationService.shared.requestAuthorization()
+        resetRecovery()
         processor.reset()
         capture.start()
     }
 
-    func stop() { capture.stop() }
+    func stop() {
+        resetRecovery()
+        capture.stop()
+    }
+
+    // MARK: Religamento
+
+    private func stateChanged(_ newState: ScreenCaptureService.State) {
+        state = newState
+        if newState == .running {
+            waitingForUnlock = false
+            NotificationService.shared.clearCaptureStopped()
+        }
+    }
+
+    private func resetRecovery() {
+        waitingForUnlock = false
+        autoAttempts = 0
+        lastResumeAt = nil
+        NotificationService.shared.clearCaptureStopped()
+    }
+
+    /// A captura caiu sem stop(). Tenta religar no desbloqueio. Se já está desbloqueado, tenta em 3 s.
+    /// Falhou, ou caiu de novo logo depois de religar: avisa por notificação e ainda espera o próximo desbloqueio.
+    private func captureLost(afterResume: Bool) {
+        let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
+        if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
+        if afterResume || droppedRightAfterResume {
+            NotificationService.shared.notifyCaptureStopped()
+        }
+        guard autoAttempts < Self.maxAutoAttempts else {
+            waitingForUnlock = false
+            NotificationService.shared.notifyCaptureStopped()
+            return
+        }
+        waitingForUnlock = true
+        // Tentativa imediata só na primeira queda. Depois de uma falha, só o desbloqueio tenta de novo,
+        // senão as tentativas se gastam com a tela ainda bloqueada e o desbloqueio fica sem nenhuma.
+        if !afterResume && !droppedRightAfterResume && UIApplication.shared.isProtectedDataAvailable {
+            // Pode ser o começo do bloqueio (os dados só ficam indisponíveis alguns segundos depois).
+            // A espera curta dá tempo para isso. Se a tentativa falhar, o desbloqueio tenta outra vez.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, self.waitingForUnlock, UIApplication.shared.isProtectedDataAvailable else { return }
+                self.tryResume()
+            }
+        }
+    }
+
+    private func deviceUnlocked() {
+        guard waitingForUnlock else { return }
+        tryResume()
+    }
+
+    private func tryResume() {
+        guard capture.canResume, autoAttempts < Self.maxAutoAttempts else {
+            waitingForUnlock = false
+            NotificationService.shared.notifyCaptureStopped()
+            return
+        }
+        waitingForUnlock = false
+        autoAttempts += 1
+        lastResumeAt = .now
+        capture.resume()
+    }
+
+    /// Toque em "Captura parou": o app já está na frente, então o seletor do sistema funciona.
+    private func restartFromNotification() {
+        guard !isRunning else { return }
+        Task { await start() }
+    }
 
     /// `visible` = o app pode estar na tela (scenePhase diferente de .background). Nesse caso o OCR pausa,
     /// porque a tela do app tem R$ e km. A captura continua viva e a leitura volta quando o Uber vem para a frente.
