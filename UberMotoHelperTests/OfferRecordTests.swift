@@ -106,9 +106,14 @@ final class OfferRecordTests: XCTestCase {
 
     // MARK: Alerta de risco guardado no histórico
 
+    // XCTest cria uma instância por teste. O container precisa sobreviver à inserção e às consultas.
+    private var riskContainer: ModelContainer?
+
     private func makeContext() throws -> ModelContext {
-        try ModelContainer(for: OfferRecord.self,
-                           configurations: ModelConfiguration(isStoredInMemoryOnly: true)).mainContext
+        let container = try ModelContainer(for: OfferRecord.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        riskContainer = container
+        return container.mainContext
     }
 
     func testLegacyRecordHasNoRiskData() throws {
