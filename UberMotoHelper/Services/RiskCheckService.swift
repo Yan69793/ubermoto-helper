@@ -39,7 +39,7 @@ struct RouteAssessment: Equatable {
         }
         switch alternative {
         case .clear: parts.append("Há rota alternativa fora das áreas.")
-        case .touchesArea: parts.append("As alternativas também passam por áreas mapeadas ou perto delas.")
+        case .touchesArea: parts.append("As alternativas também passam por área de risco ou perto dela.")
         case .indeterminate: parts.append("Rota alternativa não verificada.")
         case nil: break
         }

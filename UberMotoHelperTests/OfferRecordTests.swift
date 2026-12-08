@@ -188,7 +188,7 @@ final class OfferRecordTests: XCTestCase {
                                    alternative: .touchesArea, approximate: false)
         r.setRoute(.done(near))
         XCTAssertEqual(r.routeLevel, "near")
-        XCTAssertEqual(r.routeRiskText, "Passa perto de C. Cobertura do trajeto de carro não confirmada. As alternativas também passam por áreas mapeadas ou perto delas.")
+        XCTAssertEqual(r.routeRiskText, "Passa perto de C. Cobertura do trajeto de carro não confirmada. As alternativas também passam por área de risco ou perto dela.")
 
         r.setRoute(.done(RouteAssessment(primary: .init(), alternative: nil, approximate: false)))
         XCTAssertEqual(r.routeLevel, "unverified")
