@@ -66,7 +66,27 @@ final class RiskCheckService {
     private struct Geocoded {
         let coordinate: CLLocationCoordinate2D
         let approximate: Bool
-        let outsideRio: Bool
+        let locality: Locality
+        var outsideRio: Bool { locality == .other }
+    }
+
+    /// Município que a Apple devolveu para o ponto. `.unknown` = sem `locality`.
+    enum Locality: Equatable { case rio, other, unknown }
+
+    nonisolated static func locality(from raw: String?) -> Locality {
+        guard let raw else { return .unknown }
+        return normalized(raw) == "rio de janeiro" ? .rio : .other
+    }
+
+    /// Identificação não depende de cobertura: `inside` e `near` sempre saem. `clear` só com município
+    /// confirmado como Rio. Sem município e sem área, nil (não dá para afirmar que está livre).
+    nonisolated static func destinationLevel(point: GeoPoint, locality: Locality, index: RiskZoneIndex) -> RiskLevel? {
+        if locality == .other { return .outsideCoverage }
+        let level = index.classify(point)
+        switch level {
+        case .inside, .near: return level
+        case .clear, .outsideCoverage: return locality == .rio ? level : nil
+        }
     }
 
     private var geoCache: [String: Geocoded] = [:]
@@ -86,8 +106,9 @@ final class RiskCheckService {
     func assess(destination address: String) async -> RiskAssessment? {
         guard let index = RiskZoneIndex.bundled, let g = await geocode(address) else { return nil }
         if g.outsideRio { return RiskAssessment(level: .outsideCoverage, approximate: false) }
-        return RiskAssessment(level: index.classify(GeoPoint(lat: g.coordinate.latitude, lon: g.coordinate.longitude)),
-                              approximate: g.approximate)
+        let point = GeoPoint(lat: g.coordinate.latitude, lon: g.coordinate.longitude)
+        guard let level = Self.destinationLevel(point: point, locality: g.locality, index: index) else { return nil }
+        return RiskAssessment(level: level, approximate: g.approximate)
     }
 
     // MARK: Rota
@@ -137,11 +158,10 @@ final class RiskCheckService {
 
         // `placemark` foi deprecado no iOS 26, mas é o caminho que a Apple ainda indica para cidade e rua.
         let placemark = item.placemark
-        let outside = placemark.locality.map { Self.normalized($0) != "rio de janeiro" } ?? false
         let result = Geocoded(coordinate: placemark.coordinate,
                               // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
                               approximate: placemark.thoroughfare == nil || placemark.locality == nil,
-                              outsideRio: outside)
+                              locality: Self.locality(from: placemark.locality))
         geoCache[key] = result
         geoOrder.append(key)
         if geoOrder.count > Self.cacheLimit { geoCache[geoOrder.removeFirst()] = nil }

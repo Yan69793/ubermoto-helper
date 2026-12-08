@@ -243,6 +243,42 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertTrue(OfferParser.isOwnLine("A leitura das ofertas está desligada. Toque para religar."))
     }
 
+    // MARK: Destino sem município confirmado
+
+    func testDestinationWithoutLocalityAndWithoutAreaIsNil() {
+        let index = syntheticIndex()
+        // Dentro do retângulo da base, mas sem área a 250 m.
+        XCTAssertNil(RiskCheckService.destinationLevel(point: GeoPoint(lat: -22.97, lon: -43.40), locality: .unknown, index: index))
+        // Fora do retângulo (baía, Niterói, Caxias): também nil, nunca clear.
+        XCTAssertNil(RiskCheckService.destinationLevel(point: GeoPoint(lat: -22.0, lon: -42.0), locality: .unknown, index: index))
+    }
+
+    func testDestinationWithoutLocalityInsideAreaIsInside() {
+        let level = RiskCheckService.destinationLevel(point: GeoPoint(lat: -22.95, lon: -43.25), locality: .unknown, index: syntheticIndex())
+        guard case .inside = level else { return XCTFail("esperava inside, veio \(String(describing: level))") }
+    }
+
+    func testDestinationWithoutLocalityNearAreaIsNear() {
+        let level = RiskCheckService.destinationLevel(
+            point: GeoPoint(lat: -22.95, lon: lonEast(of: -43.245, meters: 100)), locality: .unknown, index: syntheticIndex())
+        guard case .near = level else { return XCTFail("esperava near, veio \(String(describing: level))") }
+    }
+
+    func testDestinationInRioWithoutAreaIsClear() {
+        XCTAssertEqual(RiskCheckService.destinationLevel(point: GeoPoint(lat: -22.97, lon: -43.40), locality: .rio, index: syntheticIndex()), .clear)
+    }
+
+    func testDestinationInOtherMunicipalityIsOutsideCoverage() {
+        // Mesmo com o ponto dentro de uma área do índice, outro município segue como hoje.
+        XCTAssertEqual(RiskCheckService.destinationLevel(point: GeoPoint(lat: -22.95, lon: -43.25), locality: .other, index: syntheticIndex()), .outsideCoverage)
+    }
+
+    func testLocalityNormalization() {
+        XCTAssertEqual(RiskCheckService.locality(from: nil), .unknown)
+        XCTAssertEqual(RiskCheckService.locality(from: " RIO  de Janeiro "), .rio)
+        XCTAssertEqual(RiskCheckService.locality(from: "Niterói"), .other)
+    }
+
     func testGeocodingQueryAddsCityOnce() {
         XCTAssertEqual(RiskCheckService.query(for: "Rua Exemplo, 10, Bairro"),
                        "Rua Exemplo, 10, Bairro, Rio de Janeiro, RJ, Brasil")
