@@ -116,6 +116,32 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         return (title, body)
     }
 
+    /// Segundo aviso da oferta, com a volta vazia até casa. Chega alguns segundos depois do primeiro
+    /// (precisa da rota da Apple). Mesma regra do banner da oferta: sem "R$", sem "<n> km" e sem "<n> min",
+    /// por isso a distância e o tempo da volta ficam só no cartão. Linhas casam com ownLineMarkers.
+    func notifyReturn(_ r: ReturnTrip, sound: Bool) {
+        let banner = Self.returnBanner(r)
+        let content = UNMutableNotificationContent()
+        content.title = banner.title
+        content.body = banner.body
+        content.sound = sound ? .default : nil
+        content.interruptionLevel = .active
+        content.threadIdentifier = "ofertas"
+        content.categoryIdentifier = Self.riskCategory
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    static func returnBanner(_ r: ReturnTrip) -> (title: String, body: String) {
+        let marker: String = switch r.verdict {
+        case .green: "🟢"
+        case .yellow: "🟡"
+        case .red: "🔴"
+        }
+        return ("🏠 Volta para casa: \(marker) \(r.verdict.label)",
+                "Com a volta: \(r.revenuePerKm.plainBRL)/km total · lucro \(r.profit.plainBRL)")
+    }
+
     static func withoutDigits(_ text: String) -> String {
         bannerSafe(text).filter { !$0.isNumber }
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")

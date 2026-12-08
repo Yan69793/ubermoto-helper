@@ -37,6 +37,18 @@ final class ReturnTripTests: XCTestCase {
         XCTAssertEqual(r.revenuePerKm, 9.81 / 8.2, accuracy: 0.0001)
     }
 
+    /// O banner pode ser capturado por cima do Uber: nada nele pode virar tarifa, perna ou tempo.
+    func testReturnBannerIsOwnLineWithoutFareDistanceOrTime() {
+        let r = ReturnTrip.evaluate(offer(), returnKm: 6.0, returnMinutes: 15, settings: settings)
+        let banner = NotificationService.returnBanner(r)
+        XCTAssertEqual(banner.title, "🏠 Volta para casa: 🔴 Não compensa")
+        for line in [banner.title, banner.body] {
+            XCTAssertTrue(OfferParser.isOwnLine(line), line)
+            XCTAssertFalse(line.contains("R$"), line)
+            XCTAssertNil(line.range(of: #"\d\s*(km|min)\b"#, options: .regularExpression), line)
+        }
+    }
+
     func testNegativeReturnIsClampedToZero() {
         let r = ReturnTrip.evaluate(offer(), returnKm: -3, returnMinutes: nil, settings: settings)
         XCTAssertEqual(r.km, 0)

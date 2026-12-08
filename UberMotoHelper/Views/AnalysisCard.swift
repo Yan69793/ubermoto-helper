@@ -31,6 +31,9 @@ struct AnalysisCard: View {
                 Text(analysis.offer.fare.brl).font(.title2.bold()).monospacedDigit()
             }
 
+            // Logo abaixo do veredito: é a segunda decisão da oferta (pedido de 08/12, "o alerta tem que ser maior").
+            if returnTrip != .idle { returnRow }
+
             if analysis.offer.pickupUnknown {
                 // 99 Entrega: só a distância total. O custo de todo o trajeto vira o número central.
                 VStack(alignment: .leading, spacing: 2) {
@@ -82,8 +85,6 @@ struct AnalysisCard: View {
                     metric("Custo total", analysis.totalCost.brl)
                 }
             }
-
-            if returnTrip != .idle { returnRow }
 
             if let accepted, let onToggleAccepted {
                 Button(action: onToggleAccepted) {
@@ -175,18 +176,24 @@ struct AnalysisCard: View {
         switch returnTrip {
         case .idle:
             EmptyView()
+        case .noHome:
+            Label("Volta para casa: preencha o endereço de casa em Ajustes.", systemImage: "house")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .checking:
             Label("Calculando a volta para casa…", systemImage: "house")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .unverified:
             Label("Volta para casa não calculada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .done(let r):
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Circle().fill(r.verdict.color).frame(width: 10, height: 10)
-                    Text("Com a volta para casa: \(r.verdict.label)").font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "house.fill")
+                    Text("Com a volta: \(r.verdict.label)")
                 }
+                .font(.title2.bold()).foregroundStyle(r.verdict.color)
+                Text("\(r.revenuePerKm.brl)/km")
+                    .font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     GridRow {
                         metric("Volta vazia", "\(r.km.br()) km" + (r.minutes.map { " · \(Int($0.rounded())) min" } ?? ""))
@@ -200,8 +207,10 @@ struct AnalysisCard: View {
                 Text("Conta a volta inteira sem passageiro. Rota de carro, a moto pode fazer menos.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            .padding(8)
-            .background(r.verdict.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(r.verdict.color.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(r.verdict.color, lineWidth: 2))
         }
     }
 

@@ -45,7 +45,8 @@ final class MonitorController {
 
     /// Volta vazia do destino até a casa do motorista.
     enum ReturnStatus: Equatable {
-        case idle                       // sem endereço de casa ou sem destino
+        case idle                       // oferta sem destino
+        case noHome                     // endereço de casa não preenchido em Ajustes
         case checking
         case unverified
         case done(ReturnTrip)
@@ -232,14 +233,18 @@ final class MonitorController {
     private func checkReturn(of analysis: OfferAnalysis, settings: CostSettings) {
         returnTask?.cancel()
         let home = SettingsStore.homeAddress
-        guard !home.isEmpty, let destination = analysis.offer.destinationAddress else { returnStatus = .idle; return }
+        guard let destination = analysis.offer.destinationAddress else { returnStatus = .idle; return }
+        guard !home.isEmpty else { returnStatus = .noHome; return }
         returnStatus = .checking
         returnTask = Task { @MainActor [weak self] in
             let drive = await RiskCheckService.shared.drive(from: destination, to: home)
             guard let self, !Task.isCancelled else { return }
             guard let drive else { self.returnStatus = .unverified; return }
-            self.returnStatus = .done(ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes,
-                                                          settings: settings))
+            let trip = ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes, settings: settings)
+            self.returnStatus = .done(trip)
+            if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
+                NotificationService.shared.notifyReturn(trip, sound: SettingsStore.soundEnabled)
+            }
         }
     }
 
