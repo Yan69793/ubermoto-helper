@@ -187,8 +187,7 @@ final class RiskZonesTests: XCTestCase {
     func testRouteBannerWhenAlternativesAlsoTouchAreas() throws {
         // Rota completa: a linha da alternativa fica sozinha e precisa casar com ownLineMarkers por conta própria.
         let banner = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Rocinha")], alt: false), excluding: nil))
-        XCTAssertEqual(banner.body, "Área de risco: Rocinha
-As alternativas também passam por área de risco ou perto dela.")
+        XCTAssertEqual(banner.body, "Área de risco: Rocinha\nAs alternativas também passam por área de risco ou perto dela.")
         assertBanner(banner)
     }
 
