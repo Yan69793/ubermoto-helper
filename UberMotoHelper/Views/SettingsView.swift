@@ -49,7 +49,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Área de risco")
                 } footer: {
-                    Text("Usa o mapa de favelas do IPP (Limite de Favelas 2022, Data.Rio, licença CC BY 4.0), só do município do Rio. Não mostra qual grupo controla a área. Para localizar o destino, o texto do endereço vai para o serviço de mapas da Apple. Conferir o trajeto manda também o endereço de busca do passageiro e pede à Apple a rota de carro entre os dois pontos, a moto pode cortar caminho que o carro não corta.")
+                    Text("Usa o mapa de favelas do IPP (Limite de Favelas 2022, Data.Rio, licença CC BY 4.0), só do município do Rio. Não mostra qual grupo controla a área. Para localizar o destino, o texto do endereço vai para o serviço de mapas da Apple. Conferir o trajeto manda também o endereço de busca do passageiro e pede à Apple a rota de carro entre os dois pontos, a moto pode cortar caminho que o carro não corta. Ao desligar, uma checagem já iniciada pode continuar.")
                 }
 
                 Section {
@@ -62,7 +62,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacidade")
                 } footer: {
-                    Text("Endereços são do passageiro e ficam só neste iPhone. Depois do prazo, o histórico guarda só valores e km.")
+                    Text("O histórico fica neste iPhone. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
                 }
 
                 Section("Calcular custo da NMAX") {

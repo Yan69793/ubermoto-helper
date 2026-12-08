@@ -25,7 +25,7 @@ targets:
         # Exigido para a captura continuar com o app em segundo plano (iOS 27).
         # Sem ele o SCStream para com SCStreamError.missingBackgroundMode (-3824).
         UIBackgroundModes: [screen-capture]
-        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela só para encontrar o cartão de oferta do Uber ou da 99 e calcular se a corrida compensa. Nada sai do iPhone."
+        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela para analisar ofertas do Uber ou da 99. Se o alerta de área de risco estiver ligado, endereços são consultados no serviço de mapas da Apple."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.szuchmacher.ubermotohelper

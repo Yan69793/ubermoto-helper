@@ -2,6 +2,8 @@
 
 App iOS 27+ que lê o cartão de oferta do Uber Driver ou da 99 pela tela, calcula o custo de ir até o passageiro e avisa por notificação se a corrida vale a pena para a NMAX.
 
+Captura, OCR e histórico são locais. Com o alerta de área de risco ligado, o app envia à Apple o texto do endereço de destino para geocodificação. Se “Conferir também o trajeto” estiver ligado, o app envia também o texto do endereço de busca para geocodificação e as coordenadas dos dois pontos para obter rotas de carro. Você pode desligar essas opções em Ajustes, mas uma consulta já iniciada pode continuar.
+
 ## Rodar
 
 1. Mac com Xcode e SDK do iOS 27. `brew install xcodegen`, depois `xcodegen generate` nesta pasta.
