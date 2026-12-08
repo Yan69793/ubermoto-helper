@@ -14,6 +14,8 @@ extension Verdict {
 struct AnalysisCard: View {
     let analysis: OfferAnalysis
     var date: Date?
+    var risk: RiskAssessment? = nil
+    var riskUnverified = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -55,6 +57,10 @@ struct AnalysisCard: View {
                 }
             }
 
+            if analysis.offer.destinationAddress != nil, risk != nil || riskUnverified {
+                riskRow
+            }
+
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 GridRow {
                     metric("R$/km total", analysis.revenuePerKm.brl)
@@ -78,6 +84,33 @@ struct AnalysisCard: View {
         .padding()
         .background(analysis.verdict.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(analysis.verdict.color, lineWidth: 2))
+    }
+
+    @ViewBuilder private var riskRow: some View {
+        let approx = risk?.approximate == true ? " Endereço aproximado: a Apple só achou o bairro." : ""
+        switch risk?.level {
+        case .inside(let name, let bairro)?:
+            Label("Destino dentro de área de risco: \(place(name, bairro)).\(approx)",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
+        case .near(let name, let bairro, let meters)?:
+            Label("Destino perto de área de risco: \(place(name, bairro)), a \(Int(meters.rounded())) m.\(approx)",
+                  systemImage: "exclamationmark.triangle")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+        case .clear?:
+            Label("Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do destino.\(approx)",
+                  systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
+        case .outsideCoverage?:
+            Label("Destino fora do município do Rio: sem mapa de risco.", systemImage: "map")
+                .font(.caption).foregroundStyle(.secondary)
+        case nil:
+            Label("Área de risco não verificada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func place(_ name: String, _ bairro: String) -> String {
+        bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)"
     }
 
     private func metric(_ title: String, _ value: String) -> some View {

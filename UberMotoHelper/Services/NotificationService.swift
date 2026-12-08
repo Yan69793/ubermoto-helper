@@ -45,6 +45,34 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// Alerta de destino dentro ou perto de área mapeada. Só dispara nesses dois casos.
+    /// Regra do banner mais rígida que a da oferta: nenhum dígito, porque nome de área pode ter número
+    /// e o banner capturado não pode virar tarifa nem perna. Título casa com OfferParser.ownLineMarkers.
+    func notifyRisk(_ risk: RiskAssessment, sound: Bool) {
+        let name: String, bairro: String, title: String
+        switch risk.level {
+        case .inside(let n, let b): (name, bairro, title) = (n, b, "⚠️ Destino em área de risco")
+        case .near(let n, let b, _): (name, bairro, title) = (n, b, "⚠️ Destino perto de área de risco")
+        case .clear, .outsideCoverage: return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        var body = Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
+        if risk.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
+        content.body = body
+        content.sound = sound ? .default : nil
+        content.interruptionLevel = .active
+        content.threadIdentifier = "ofertas"
+        content.categoryIdentifier = Self.category
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    static func withoutDigits(_ text: String) -> String {
+        bannerSafe(text).filter { !$0.isNumber }
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     /// Tira o aviso da Central quando a captura volta.
     func clearCaptureStopped() {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])

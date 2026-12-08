@@ -9,6 +9,7 @@ enum SettingsKeys {
     static let soundEnabled = "soundEnabled"
     static let notifyOnlyGreenYellow = "notifyOnlyGreenYellow"
     static let addressRetentionHours = "addressRetentionHours"
+    static let riskAlertEnabled = "riskAlertEnabled"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
     static let pinnedDestinationMaxHours = 3.0
 }
@@ -23,6 +24,8 @@ enum SettingsStore {
             SettingsKeys.notifyOnlyGreenYellow: false,
             // Endereço é dado do passageiro. Padrão conservador: 24 h. 0 = guardar sempre.
             SettingsKeys.addressRetentionHours: 24.0,
+            // Pedido do Yan em 07/12: alerta de área de risco ligado por padrão.
+            SettingsKeys.riskAlertEnabled: true,
         ])
     }
 
@@ -38,5 +41,6 @@ enum SettingsStore {
     }
 
     static var soundEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.soundEnabled) }
+    static var riskAlertEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.riskAlertEnabled) }
     static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
 }

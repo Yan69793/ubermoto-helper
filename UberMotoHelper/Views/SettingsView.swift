@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.soundEnabled) private var soundEnabled = true
     @AppStorage(SettingsKeys.notifyOnlyGreenYellow) private var notifyOnlyGreenYellow = false
     @AppStorage(SettingsKeys.addressRetentionHours) private var addressRetentionHours = 24.0
+    @AppStorage(SettingsKeys.riskAlertEnabled) private var riskAlertEnabled = true
 
     // Calculadora de referência da NMAX, só para sugerir o custo/km.
     @State private var kmPerLiter = 36.5
@@ -38,6 +39,14 @@ struct SettingsView: View {
                 Section("Aviso") {
                     Toggle("Som e vibração", isOn: $soundEnabled)
                     Toggle("Não avisar ofertas vermelhas", isOn: $notifyOnlyGreenYellow)
+                }
+
+                Section {
+                    Toggle("Avisar destino em área de risco", isOn: $riskAlertEnabled)
+                } header: {
+                    Text("Área de risco")
+                } footer: {
+                    Text("Usa o mapa de favelas do IPP (Limite de Favelas 2022, Data.Rio, licença CC BY 4.0), só do município do Rio. Não mostra qual grupo controla a área. Para localizar o destino, o texto do endereço vai para o serviço de mapas da Apple.")
                 }
 
                 Section {

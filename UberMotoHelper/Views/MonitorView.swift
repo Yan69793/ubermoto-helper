@@ -20,7 +20,8 @@ struct MonitorView: View {
                     statusLine
 
                     if let analysis = monitor.lastAnalysis {
-                        AnalysisCard(analysis: analysis, date: monitor.lastAnalysisDate)
+                        AnalysisCard(analysis: analysis, date: monitor.lastAnalysisDate,
+                                     risk: monitor.lastRisk, riskUnverified: monitor.lastRiskUnverified)
                     } else {
                         ContentUnavailableView("Nenhuma oferta ainda",
                                                systemImage: "text.viewfinder",

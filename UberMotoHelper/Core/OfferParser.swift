@@ -77,7 +77,8 @@ enum OfferParser {
     static let ownLineMarkers = ["ubermoto helper", "km total", "lucro", "custo até o passageiro",
                                  "· até o passageiro", "km sem receber", "+ viagem",
                                  "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
-                                 "destino final:"]
+                                 "destino final:", "área de risco", "area de risco", "endereço aproximado",
+                                 "endereco aproximado"]
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()

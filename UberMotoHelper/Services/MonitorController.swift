@@ -11,6 +11,10 @@ final class MonitorController {
     private(set) var state: ScreenCaptureService.State = .idle
     private(set) var lastAnalysis: OfferAnalysis?
     private(set) var lastAnalysisDate: Date?
+    /// Área de risco do destino da última oferta. nil = ainda checando, desligado ou sem destino.
+    private(set) var lastRisk: RiskAssessment?
+    /// Verdadeiro quando a checagem rodou e não conseguiu resposta.
+    private(set) var lastRiskUnverified = false
     private(set) var offersSeen = 0
     private(set) var lastOCRText = ""          // para depurar o parser na tela
 
@@ -165,9 +169,27 @@ final class MonitorController {
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
             NotificationService.shared.notify(analysis, sound: SettingsStore.soundEnabled)
         }
+        checkRisk(of: analysis)
         if !simulated, let modelContext {
             modelContext.insert(OfferRecord(analysis: analysis, costPerKm: settings.costPerKm, rawText: output.rawText))
             try? modelContext.save()
+        }
+    }
+
+    /// Destino -> área de risco, em paralelo à notificação da oferta (a geocodificação leva rede).
+    /// Avisa de novo só se o destino estiver dentro ou perto, mesmo para oferta vermelha: segurança
+    /// não depende de a corrida compensar.
+    private func checkRisk(of analysis: OfferAnalysis) {
+        lastRisk = nil
+        lastRiskUnverified = false
+        guard SettingsStore.riskAlertEnabled, let destination = analysis.offer.destinationAddress else { return }
+        Task { @MainActor [weak self] in
+            let risk = await RiskCheckService.shared.assess(destination: destination)
+            // Chegou outra oferta enquanto geocodificava: o resultado velho não sobrescreve o cartão novo.
+            guard let self, self.lastAnalysis?.offer.destinationAddress == destination else { return }
+            self.lastRisk = risk
+            self.lastRiskUnverified = risk == nil
+            if let risk { NotificationService.shared.notifyRisk(risk, sound: SettingsStore.soundEnabled) }
         }
     }
 
