@@ -84,24 +84,36 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// Alerta do trajeto. `excludingZone` = a área do destino, que já foi avisada. Mesma regra do banner:
     /// nenhum dígito (por isso "e outras" no lugar de uma contagem). Título e linhas casam com
     /// OfferParser.ownLineMarkers ("rota passa", "área de risco", "rota alternativa", "endereço aproximado").
-    func notifyRoute(_ route: RouteAssessment, excludingZone: String?, sound: Bool) {
-        let hits = route.primary.hits.filter { $0.name != excludingZone }
-        guard !hits.isEmpty else { return }
-        let names = hits.prefix(3).map { Self.withoutDigits($0.name) }.filter { !$0.isEmpty }
+    func notifyRoute(_ route: RouteAssessment, excluding zone: (name: String, bairro: String)?, sound: Bool) {
+        guard let banner = Self.routeBanner(route, excluding: zone) else { return }
         let content = UNMutableNotificationContent()
-        content.title = hits.contains(where: \.inside) ? "⚠️ Rota passa por área de risco"
-                                                       : "⚠️ Rota passa perto de área de risco"
-        var body = "Área de risco: " + names.joined(separator: ", ")
-        if hits.count > names.count { body += " e outras" }
-        if route.alternativeClear == true { body += "\nHá rota alternativa fora das áreas." }
-        if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
-        content.body = body
+        content.title = banner.title
+        content.body = banner.body
         content.sound = sound ? .default : nil
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    /// Texto do alerta de rota, puro para teste. nil = nada a avisar (rota limpa ou só a área do destino).
+    /// A área do destino é excluída por nome E bairro: homônima em outro bairro continua avisando.
+    static func routeBanner(_ route: RouteAssessment,
+                            excluding zone: (name: String, bairro: String)?) -> (title: String, body: String)? {
+        let hits = route.primary.hits.filter { !(zone != nil && $0.name == zone?.name && $0.bairro == zone?.bairro) }
+        guard !hits.isEmpty else { return nil }
+        // Sem dígito, sem vazio e sem repetição ("Vila 1" e "Vila 2" viram a mesma "Vila").
+        var seen = Set<String>()
+        let all = hits.map { withoutDigits($0.name) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        let shown = Array(all.prefix(3))
+        var body = "Área de risco: " + (shown.isEmpty ? "comunidade mapeada" : shown.joined(separator: ", "))
+        if all.count > shown.count { body += " e outras" }
+        if route.alternativeClear == true { body += "\nHá rota alternativa fora das áreas." }
+        if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
+        let title = hits.contains(where: \.inside) ? "⚠️ Rota passa por área de risco"
+                                                    : "⚠️ Rota passa perto de área de risco"
+        return (title, body)
     }
 
     static func withoutDigits(_ text: String) -> String {

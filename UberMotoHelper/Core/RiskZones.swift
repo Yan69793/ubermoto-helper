@@ -209,6 +209,7 @@ final class RiskZoneIndex {
     /// Passo da amostragem ao longo do trajeto. Bem abaixo do raio de "perto" (250 m): uma área cruzada
     /// aparece como "perto" no mínimo, mesmo que o passo pule o miolo de uma área estreita.
     static let routeStepMeters = 25.0
+    static let maxStepsPerSegment = 4_000
 
     /// Percorre a polilinha em passos de `routeStepMeters` e classifica cada amostra.
     /// Custo: classify é de microssegundos, então uma rota de 10 km (400 amostras) leva poucos milissegundos.
@@ -244,7 +245,10 @@ final class RiskZoneIndex {
         for (a, b) in zip(path, path.dropFirst()) {
             let dx = (b.lon - a.lon) * Self.kx, dy = (b.lat - a.lat) * Self.ky
             let length = (dx * dx + dy * dy).squareRoot()
-            let steps = max(1, Int((length / Self.routeStepMeters).rounded(.up)))
+            // Coordenada inválida (NaN, infinito) não vira passo: pula o segmento em vez de dar trap em Int().
+            guard length.isFinite else { continue }
+            // Teto de 4.000 passos por segmento (100 km). Segmento de rota real é de dezenas de metros.
+            let steps = min(Self.maxStepsPerSegment, max(1, Int((length / Self.routeStepMeters).rounded(.up))))
             for s in 1...steps {
                 let t = Double(s) / Double(steps)
                 take(GeoPoint(lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t))

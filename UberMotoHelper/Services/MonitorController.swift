@@ -253,14 +253,29 @@ final class MonitorController {
         lastRisk = nil
         lastRiskUnverified = false
         routeStatus = .idle
+        // Cada oferta abre uma geração nova e cancela a checagem anterior. Resultado de geração velha é
+        // descartado, o que também impede aviso em dobro se a mesma oferta for relida pelo OCR.
+        riskTask?.cancel()
+        riskGeneration += 1
+        let generation = riskGeneration
         guard SettingsStore.riskAlertEnabled, let destination = analysis.offer.destinationAddress else { return }
         let pickup = analysis.offer.pickupAddress
         let wantsRoute = SettingsStore.routeCheckEnabled
         if wantsRoute { routeStatus = pickup == nil ? .noPickup : .checking }
-        Task { @MainActor [weak self] in
+
+        // Vigia: nem a geocodificação nem o MKDirections têm timeout próprio. Passou do prazo, o cartão
+        // deixa de dizer "conferindo". Se a resposta chegar depois, ela ainda atualiza o cartão.
+        if wantsRoute, pickup != nil {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(Self.routeCheckDeadline))
+                guard let self, self.riskGeneration == generation, self.routeStatus == .checking else { return }
+                self.routeStatus = .unverified
+            }
+        }
+
+        riskTask = Task { @MainActor [weak self] in
             let risk = await RiskCheckService.shared.assess(destination: destination)
-            // Chegou outra oferta enquanto geocodificava: o resultado velho não sobrescreve o cartão novo.
-            guard let self, self.lastAnalysis?.offer.destinationAddress == destination else { return }
+            guard let self, !Task.isCancelled, self.riskGeneration == generation else { return }
             self.lastRisk = risk
             self.lastRiskUnverified = risk == nil
             if let risk { NotificationService.shared.notifyRisk(risk, sound: SettingsStore.soundEnabled) }
@@ -268,20 +283,24 @@ final class MonitorController {
             // Fase 2: o trajeto busca -> destino. O aviso do destino já saiu, a rota leva mais alguns segundos.
             guard wantsRoute, let pickup else { return }
             let route = await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
-            guard self.lastAnalysis?.offer.destinationAddress == destination,
-                  self.lastAnalysis?.offer.pickupAddress == pickup else { return }
+            guard !Task.isCancelled, self.riskGeneration == generation else { return }
             guard let route else { self.routeStatus = .unverified; return }
             self.routeStatus = .done(route)
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
-            var destinationZone: String?
+            var destinationZone: (name: String, bairro: String)?
             switch risk?.level {
-            case .inside(let name, _)?, .near(let name, _, _)?: destinationZone = name
+            case .inside(let name, let bairro)?, .near(let name, let bairro, _)?: destinationZone = (name, bairro)
             default: break
             }
-            NotificationService.shared.notifyRoute(route, excludingZone: destinationZone,
+            NotificationService.shared.notifyRoute(route, excluding: destinationZone,
                                                    sound: SettingsStore.soundEnabled)
         }
     }
+
+    @ObservationIgnored private var riskTask: Task<Void, Never>?
+    @ObservationIgnored private var riskGeneration = 0
+    /// Segundos até o cartão desistir de "conferindo o trajeto". Premissa minha, a confirmar no aparelho.
+    private static let routeCheckDeadline: Double = 20
 
     /// Simula uma oferta a partir de texto colado. Serve para validar parser e cálculo sem sair de casa.
     func analyzeManual(text: String) -> Bool {

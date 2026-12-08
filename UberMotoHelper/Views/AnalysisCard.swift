@@ -136,13 +136,15 @@ struct AnalysisCard: View {
             Label("Trajeto não verificado: a oferta não traz o endereço de busca.", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .unverified:
-            Label("Trajeto não verificado (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
+            Label("Trajeto não verificado (sem rede, endereço não achado ou fora do município do Rio).",
+                  systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .done(let a):
             let hits = a.primary.hits
             let approx = a.approximate ? " Endereço aproximado: a Apple só achou o bairro." : ""
+            let partial = a.primary.samplesOutsideCoverage > 0 ? " Parte do trajeto fica fora do município, sem mapa." : ""
             if hits.isEmpty {
-                Label("Trajeto de carro sem favela a menos de \(Int(RiskZoneIndex.nearMeters)) m.\(approx) A moto pode cortar caminho.",
+                Label("Trajeto de carro sem favela a menos de \(Int(RiskZoneIndex.nearMeters)) m.\(approx)\(partial) A moto pode cortar caminho.",
                       systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
@@ -161,7 +163,8 @@ struct AnalysisCard: View {
                     } else if a.alternativeClear == false {
                         Text("As rotas alternativas também tocam áreas.").font(.caption).foregroundStyle(.secondary)
                     }
-                    if !approx.isEmpty { Text(approx.trimmingCharacters(in: .whitespaces)).font(.caption2).foregroundStyle(.secondary) }
+                    let notes = (approx + partial).trimmingCharacters(in: .whitespaces)
+                    if !notes.isEmpty { Text(notes).font(.caption2).foregroundStyle(.secondary) }
                 }
             }
         }

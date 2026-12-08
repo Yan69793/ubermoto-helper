@@ -117,12 +117,72 @@ final class RiskZonesTests: XCTestCase {
                                        GeoPoint(lat: -22.9715, lon: -43.1800)]).isClear)
     }
 
-    func testRouteBannerLinesAreOwnLinesAndHaveNoDigits() {
-        for line in ["⚠️ Rota passa por área de risco", "Rota passa perto de área de risco",
-                     "Há rota alternativa fora das áreas.", "Área de risco: Rocinha e outras"] {
-            XCTAssertTrue(OfferParser.isOwnLine(line), line)
-            XCTAssertFalse(line.contains { $0.isNumber }, line)
+    func testInvalidCoordinatesDoNotCrashAndLongSegmentIsCapped() {
+        let index = syntheticIndex()
+        // NaN: o segmento é pulado, sem trap em Int().
+        _ = index.routeRisk([GeoPoint(lat: .nan, lon: .nan), GeoPoint(lat: -22.95, lon: -43.25)])
+        _ = index.routeRisk([GeoPoint(lat: -22.95, lon: -43.25), GeoPoint(lat: .infinity, lon: 0)])
+        // Segmento de ~10.000 km: o teto de passos segura o laço.
+        let risk = index.routeRisk([GeoPoint(lat: -89, lon: -179), GeoPoint(lat: 89, lon: 179)])
+        XCTAssertLessThanOrEqual(risk.samplesOutsideCoverage, RiskZoneIndex.maxStepsPerSegment + 1)
+    }
+
+    // MARK: Texto do alerta de rota
+
+    private func hit(_ name: String, _ bairro: String = "B", inside: Bool = true) -> RiskZoneIndex.RouteRisk.Hit {
+        .init(name: name, bairro: bairro, inside: inside, closestMeters: inside ? 0 : 120)
+    }
+
+    private func assessment(_ hits: [RiskZoneIndex.RouteRisk.Hit], alt: Bool? = nil, approx: Bool = false) -> RouteAssessment {
+        RouteAssessment(primary: .init(hits: hits), alternativeClear: alt, approximate: approx)
+    }
+
+    private func assertBanner(_ banner: (title: String, body: String), file: StaticString = #filePath, line: UInt = #line) {
+        for text in [banner.title] + banner.body.components(separatedBy: "\n") {
+            XCTAssertTrue(OfferParser.isOwnLine(text), "não casa com ownLineMarkers: \(text)", file: file, line: line)
+            XCTAssertFalse(text.contains { $0.isNumber }, "tem dígito: \(text)", file: file, line: line)
+            XCTAssertFalse(text.contains("R$"), text, file: file, line: line)
         }
+    }
+
+    func testRouteBannerTextForInsideAndNear() throws {
+        let inside = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Rocinha")], alt: true, approx: true), excluding: nil))
+        XCTAssertEqual(inside.title, "⚠️ Rota passa por área de risco")
+        XCTAssertEqual(inside.body, "Área de risco: Rocinha\nHá rota alternativa fora das áreas.\nEndereço aproximado: a Apple só achou o bairro.")
+        assertBanner(inside)
+
+        let near = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Rocinha", inside: false)]), excluding: nil))
+        XCTAssertEqual(near.title, "⚠️ Rota passa perto de área de risco")
+        assertBanner(near)
+    }
+
+    func testRouteBannerSkipsDestinationZoneByNameAndBairro() throws {
+        let route = assessment([hit("Vila Alfa", "Bairro X"), hit("Vila Alfa", "Bairro Y")])
+        // Só a do bairro X é a do destino: a homônima do bairro Y continua avisando.
+        let banner = try XCTUnwrap(NotificationService.routeBanner(route, excluding: (name: "Vila Alfa", bairro: "Bairro X")))
+        XCTAssertEqual(banner.body, "Área de risco: Vila Alfa")
+        // As duas excluídas: nada a avisar.
+        XCTAssertNil(NotificationService.routeBanner(assessment([hit("Vila Alfa", "Bairro X")]),
+                                                     excluding: (name: "Vila Alfa", bairro: "Bairro X")))
+        XCTAssertNil(NotificationService.routeBanner(assessment([]), excluding: nil))
+    }
+
+    func testRouteBannerNamesAreDigitFreeDeduplicatedAndNeverEmpty() throws {
+        // "Vila 1" e "Vila 2" ficam iguais sem dígito: aparece uma vez. Nome só de número some.
+        let dup = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Vila 1"), hit("Vila 2"), hit("123")]), excluding: nil))
+        XCTAssertEqual(dup.body, "Área de risco: Vila")
+        // Tudo vazio: texto de reserva, sem "Área de risco:  e outras".
+        let empty = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("1"), hit("22")]), excluding: nil))
+        XCTAssertEqual(empty.body, "Área de risco: comunidade mapeada")
+        assertBanner(dup)
+        assertBanner(empty)
+    }
+
+    func testRouteBannerListsThreeNamesAndMarksTheRest() throws {
+        let many = try XCTUnwrap(NotificationService.routeBanner(
+            assessment([hit("A a"), hit("B b"), hit("C c"), hit("D d"), hit("E e")]), excluding: nil))
+        XCTAssertEqual(many.body, "Área de risco: A a, B b, C c e outras")
+        assertBanner(many)
     }
 
     // MARK: Base embutida (IPP Limite de Favelas 2022)
