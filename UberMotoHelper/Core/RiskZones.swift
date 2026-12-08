@@ -202,7 +202,11 @@ final class RiskZoneIndex {
         var hits: [Hit] = []
         /// Quantos pontos do trajeto caíram fora da cobertura da base (rota que sai do município).
         var samplesOutsideCoverage = 0
-        var isClear: Bool { hits.isEmpty }
+        var sampleCount = 0
+        var isComplete: Bool { sampleCount > 0 && samplesOutsideCoverage == 0 }
+        // O retângulo inclui outros municípios e a baía. A base atual não traz o limite municipal.
+        var municipalCoverageVerified = false
+        var isClear: Bool { isComplete && municipalCoverageVerified && hits.isEmpty }
         var entersAny: Bool { hits.contains(where: \.inside) }
     }
 
@@ -218,6 +222,7 @@ final class RiskZoneIndex {
         var byKey: [String: Int] = [:]           // chave nome|bairro -> posição em hits (ordem de aparição)
 
         func take(_ point: GeoPoint) {
+            result.sampleCount += 1
             switch classify(point) {
             case .outsideCoverage:
                 result.samplesOutsideCoverage += 1
@@ -246,7 +251,10 @@ final class RiskZoneIndex {
             let dx = (b.lon - a.lon) * Self.kx, dy = (b.lat - a.lat) * Self.ky
             let length = (dx * dx + dy * dy).squareRoot()
             // Coordenada inválida (NaN, infinito) não vira passo: pula o segmento em vez de dar trap em Int().
-            guard length.isFinite else { continue }
+            guard length.isFinite else {
+                result.samplesOutsideCoverage += 1
+                continue
+            }
             // Teto de 4.000 passos por segmento (100 km). Segmento de rota real é de dezenas de metros.
             let steps = min(Self.maxStepsPerSegment, max(1, Int((length / Self.routeStepMeters).rounded(.up))))
             for s in 1...steps {

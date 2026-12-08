@@ -36,7 +36,8 @@ final class OfferRecord {
     var riskApproximate: Bool?   // a Apple só achou o bairro
     var routeLevel: String?      // inside | near | clear | unverified | nopickup (trajeto de carro)
     var routeZones: String?      // áreas tocadas pelo trajeto, separadas por " | "
-    var routeAltClear: Bool?     // existe rota alternativa sem nenhuma área
+    var routeAltClear: Bool?     // nil se ausente ou indeterminada
+    var routeNotes: String?
 
     init(analysis a: OfferAnalysis, costPerKm: Double, rawText: String, date: Date = .now) {
         self.date = date
@@ -90,13 +91,24 @@ final class OfferRecord {
             break
         case .noPickup:
             routeLevel = "nopickup"; routeZones = nil; routeAltClear = nil
+            routeNotes = nil
         case .unverified:
             routeLevel = "unverified"; routeZones = nil; routeAltClear = nil
+            routeNotes = nil
         case .done(let a):
             let hits = a.primary.hits
-            routeLevel = hits.isEmpty ? "clear" : (a.primary.entersAny ? "inside" : "near")
+            switch a.state {
+            case .clear: routeLevel = "clear"
+            case .indeterminate: routeLevel = "unverified"
+            case .touchesArea: routeLevel = a.primary.entersAny ? "inside" : "near"
+            }
             routeZones = hits.isEmpty ? nil : hits.map { Self.place($0.name, $0.bairro) }.joined(separator: " | ")
-            routeAltClear = a.alternativeClear
+            routeNotes = a.state == .indeterminate ? RouteAssessment.unverifiedText : a.notes
+            switch a.alternative {
+            case .clear: routeAltClear = true
+            case .touchesArea: routeAltClear = false
+            case .indeterminate, nil: routeAltClear = nil
+            }
         }
     }
 
@@ -125,11 +137,15 @@ final class OfferRecord {
     var routeRiskText: String? {
         guard let routeLevel else { return nil }
         let zones = routeZones ?? "área mapeada"
-        let alt = routeAltClear == true && riskSeverity > 0 ? " Há rota alternativa fora das áreas." : ""
+        let alt = routeNotes.map { $0.isEmpty ? "" : " " + $0 } ?? ""
         switch routeLevel {
         case "inside": return "Passa por \(zones).\(alt)"
         case "near": return "Passa perto de \(zones).\(alt)"
-        case "clear": return "Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do trajeto de carro"
+        case "unverified": return routeNotes ?? "Não verificado"
+        case "clear":
+            // Registros antigos usavam apenas o retângulo de cobertura.
+            guard routeNotes != nil else { return RouteAssessment.unverifiedText }
+            return "Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do trajeto de carro"
         case "nopickup": return "Sem endereço de busca na oferta"
         default: return "Não verificado"
         }

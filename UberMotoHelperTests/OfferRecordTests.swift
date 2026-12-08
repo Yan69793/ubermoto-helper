@@ -161,21 +161,23 @@ final class OfferRecordTests: XCTestCase {
         let inside = RouteAssessment(
             primary: .init(hits: [Hit(name: "A", bairro: "B", inside: true, closestMeters: 0),
                                   Hit(name: "C", bairro: "C", inside: false, closestMeters: 90)]),
-            alternativeClear: true, approximate: false)
+            alternative: .indeterminate, approximate: false)
         r.setRoute(.done(inside))
         XCTAssertEqual(r.routeLevel, "inside")
         XCTAssertEqual(r.routeZones, "A, B | C")
-        XCTAssertEqual(r.routeRiskText, "Passa por A, B | C. Há rota alternativa fora das áreas.")
+        XCTAssertEqual(r.routeRiskText, "Passa por A, B | C. Cobertura do trajeto de carro não confirmada. Rota alternativa não verificada.")
+        XCTAssertNil(r.routeAltClear)
         XCTAssertTrue(r.hasRiskAlert)
 
         let near = RouteAssessment(primary: .init(hits: [Hit(name: "C", bairro: "C", inside: false, closestMeters: 90)]),
-                                   alternativeClear: false, approximate: false)
+                                   alternative: .touchesArea, approximate: false)
         r.setRoute(.done(near))
         XCTAssertEqual(r.routeLevel, "near")
-        XCTAssertEqual(r.routeRiskText, "Passa perto de C.")
+        XCTAssertEqual(r.routeRiskText, "Passa perto de C. Cobertura do trajeto de carro não confirmada. As alternativas também passam por áreas mapeadas ou perto delas.")
 
-        r.setRoute(.done(RouteAssessment(primary: .init(), alternativeClear: nil, approximate: false)))
-        XCTAssertEqual(r.routeLevel, "clear")
+        r.setRoute(.done(RouteAssessment(primary: .init(), alternative: nil, approximate: false)))
+        XCTAssertEqual(r.routeLevel, "unverified")
+        XCTAssertEqual(r.routeRiskText, RouteAssessment.unverifiedText)
         XCTAssertNil(r.routeZones)
         XCTAssertFalse(r.hasRiskAlert)
 

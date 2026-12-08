@@ -109,7 +109,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let shown = Array(all.prefix(3))
         var body = "Área de risco: " + (shown.isEmpty ? "comunidade mapeada" : shown.joined(separator: ", "))
         if all.count > shown.count { body += " e outras" }
-        if route.alternativeClear == true { body += "\nHá rota alternativa fora das áreas." }
+        if !route.notes.isEmpty { body += "\n" + route.notes }
         if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
         let title = hits.contains(where: \.inside) ? "⚠️ Rota passa por área de risco"
                                                     : "⚠️ Rota passa perto de área de risco"

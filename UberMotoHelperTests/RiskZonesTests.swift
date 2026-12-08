@@ -88,21 +88,46 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertFalse(risk.entersAny)
     }
 
-    func testRouteFarFromZonesIsClear() {
+    func testRouteWithoutHitsNeedsConfirmedCoverage() {
         let lon = lonEast(of: -43.245, meters: 400)
-        XCTAssertTrue(syntheticIndex().routeRisk([GeoPoint(lat: -22.97, lon: lon),
-                                                  GeoPoint(lat: -22.93, lon: lon)]).isClear)
+        var risk = syntheticIndex().routeRisk([GeoPoint(lat: -22.951, lon: lon),
+                                                GeoPoint(lat: -22.949, lon: lon)])
+        XCTAssertTrue(risk.isComplete)
+        XCTAssertTrue(risk.hits.isEmpty)
+        XCTAssertEqual(RouteAssessment.state(for: risk), .indeterminate)
+        risk.municipalCoverageVerified = true
+        XCTAssertEqual(RouteAssessment.state(for: risk), .clear)
     }
 
     func testRouteLeavingCoverageCountsOutsideSamples() {
         let risk = syntheticIndex().routeRisk([GeoPoint(lat: -22.95, lon: -43.25), GeoPoint(lat: -22.0, lon: -42.0)])
         XCTAssertEqual(risk.hits.count, 1)
         XCTAssertGreaterThan(risk.samplesOutsideCoverage, 0)
+        XCTAssertFalse(risk.isComplete)
+        XCTAssertEqual(RouteAssessment.state(for: risk), .touchesArea)
+    }
+
+    func testPartialAlternativeCannotBeRecommended() throws {
+        let partial = syntheticIndex().routeRisk([GeoPoint(lat: -22.95, lon: -43.24),
+                                                   GeoPoint(lat: -22.95, lon: -43.20)])
+        XCTAssertTrue(partial.hits.isEmpty)
+        XCTAssertGreaterThan(partial.samplesOutsideCoverage, 0)
+        XCTAssertFalse(partial.isComplete)
+        let primary = RiskZoneIndex.RouteRisk(hits: [hit("Vila")], sampleCount: 1)
+        let alt = RouteAssessment.bestAlternative([primary, partial])
+        XCTAssertEqual(alt, .indeterminate)
+        XCTAssertNil(RouteAssessment.bestAlternative([]))
+        let route = RouteAssessment(primary: primary, alternative: alt, approximate: false)
+        let banner = try XCTUnwrap(NotificationService.routeBanner(route, excluding: nil))
+        XCTAssertEqual(banner.body, "Área de risco: Vila\nCobertura do trajeto de carro não confirmada. Rota alternativa não verificada.")
     }
 
     func testEmptyAndSinglePointRoutes() {
         let index = syntheticIndex()
-        XCTAssertEqual(index.routeRisk([]), RiskZoneIndex.RouteRisk())
+        let empty = index.routeRisk([])
+        XCTAssertFalse(empty.isComplete)
+        XCTAssertFalse(empty.isClear)
+        XCTAssertEqual(RouteAssessment.state(for: empty), .indeterminate)
         XCTAssertTrue(index.routeRisk([GeoPoint(lat: -22.95, lon: -43.25)]).entersAny)   // um ponto dentro
     }
 
@@ -113,8 +138,10 @@ final class RiskZonesTests: XCTestCase {
                                        GeoPoint(lat: -22.98786, lon: -43.24858)])
         XCTAssertTrue(rocinha.hits.contains { $0.name == "Rocinha" && $0.inside })
         // Areia de Copacabana, 1 km de ponta a ponta: sem favela a menos de 250 m.
-        XCTAssertTrue(index.routeRisk([GeoPoint(lat: -22.9715, lon: -43.1900),
-                                       GeoPoint(lat: -22.9715, lon: -43.1800)]).isClear)
+        let beach = index.routeRisk([GeoPoint(lat: -22.9715, lon: -43.1900),
+                                     GeoPoint(lat: -22.9715, lon: -43.1800)])
+        XCTAssertTrue(beach.hits.isEmpty)
+        XCTAssertEqual(RouteAssessment.state(for: beach), .indeterminate)
     }
 
     func testInvalidCoordinatesDoNotCrashAndLongSegmentIsCapped() {
@@ -134,7 +161,8 @@ final class RiskZonesTests: XCTestCase {
     }
 
     private func assessment(_ hits: [RiskZoneIndex.RouteRisk.Hit], alt: Bool? = nil, approx: Bool = false) -> RouteAssessment {
-        RouteAssessment(primary: .init(hits: hits), alternativeClear: alt, approximate: approx)
+        RouteAssessment(primary: .init(hits: hits, sampleCount: 1, municipalCoverageVerified: true),
+                        alternative: alt.map { $0 ? .clear : .touchesArea }, approximate: approx)
     }
 
     private func assertBanner(_ banner: (title: String, body: String), file: StaticString = #filePath, line: UInt = #line) {

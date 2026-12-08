@@ -13,9 +13,38 @@ struct RiskAssessment: Equatable {
 struct RouteAssessment: Equatable {
     /// Rota principal devolvida pela Apple, de carro.
     let primary: RiskZoneIndex.RouteRisk
-    /// nil = a Apple devolveu uma rota só. true = existe alternativa sem nenhuma área (dentro ou perto).
-    /// false = todas as alternativas também tocam áreas.
-    let alternativeClear: Bool?
+    enum State: Equatable { case clear, touchesArea, indeterminate }
+
+    static func state(for risk: RiskZoneIndex.RouteRisk) -> State {
+        if !risk.hits.isEmpty { return .touchesArea }
+        return risk.isClear ? .clear : .indeterminate
+    }
+
+    var state: State { Self.state(for: primary) }
+    // nil significa que a Apple não ofereceu alternativa.
+    let alternative: State?
+
+    static func bestAlternative(_ routes: [RiskZoneIndex.RouteRisk]) -> State? {
+        let states = routes.map { state(for: $0) }
+        if states.contains(.clear) { return .clear }
+        if states.contains(.indeterminate) { return .indeterminate }
+        return states.first
+    }
+
+    static let unverifiedText = "Trajeto de carro não verificado por falta de cobertura confirmada."
+    var notes: String {
+        var parts: [String] = []
+        if !primary.isComplete || !primary.municipalCoverageVerified {
+            parts.append("Cobertura do trajeto de carro não confirmada.")
+        }
+        switch alternative {
+        case .clear: parts.append("Há rota alternativa fora das áreas.")
+        case .touchesArea: parts.append("As alternativas também passam por áreas mapeadas ou perto delas.")
+        case .indeterminate: parts.append("Rota alternativa não verificada.")
+        case nil: break
+        }
+        return parts.joined(separator: " ")
+    }
     /// Busca ou destino só foram achados no nível de bairro: o trajeto pode estar deslocado.
     let approximate: Bool
 }
@@ -86,7 +115,7 @@ final class RiskCheckService {
         let alternatives = response.routes.dropFirst().map { index.routeRisk($0.polyline.geoPoints) }
         let result = RouteAssessment(
             primary: primary,
-            alternativeClear: alternatives.isEmpty ? nil : alternatives.contains(where: \.isClear),
+            alternative: RouteAssessment.bestAlternative(alternatives),
             approximate: from.approximate || to.approximate)
         routeCache[key] = result
         routeOrder.append(key)
