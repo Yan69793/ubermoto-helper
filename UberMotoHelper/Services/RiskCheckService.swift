@@ -50,7 +50,8 @@ final class RiskCheckService {
         } else {
             let c = placemark.coordinate
             result = RiskAssessment(level: index.classify(GeoPoint(lat: c.latitude, lon: c.longitude)),
-                                    approximate: placemark.thoroughfare == nil)
+                                    // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
+                                    approximate: placemark.thoroughfare == nil || placemark.locality == nil)
         }
         remember(result, for: key)
         return result

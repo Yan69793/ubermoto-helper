@@ -35,6 +35,19 @@ final class RiskZonesTests: XCTestCase {
                        .clear)
     }
 
+    /// Ponto em outra célula da grade de 1 km, mas a 150 m da borda: precisa achar "perto".
+    func testNearAcrossGridCellBoundary() {
+        let square = [GeoPoint(lat: -22.955, lon: -43.255), GeoPoint(lat: -22.955, lon: -43.245),
+                      GeoPoint(lat: -22.945, lon: -43.245), GeoPoint(lat: -22.945, lon: -43.255),
+                      GeoPoint(lat: -22.955, lon: -43.255)]   // anel fechado: último vértice repete o primeiro
+        let index = RiskZoneIndex(testZones: [(name: "Fechado", rings: [square])])
+        for meters in stride(from: 10.0, through: 240.0, by: 10.0) {
+            let level = index.classify(GeoPoint(lat: -22.95, lon: lonEast(of: -43.245, meters: meters)))
+            guard case .near(_, _, let d) = level else { return XCTFail("\(meters) m deveria ser perto, veio \(level)") }
+            XCTAssertEqual(d, meters, accuracy: 1)
+        }
+    }
+
     func testOutsideCoverage() {
         XCTAssertEqual(syntheticIndex().classify(GeoPoint(lat: -22.0, lon: -42.0)), .outsideCoverage)
     }
@@ -72,6 +85,9 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertTrue(OfferParser.isOwnLine("⚠️ Destino em área de risco"))
         XCTAssertTrue(OfferParser.isOwnLine("Destino perto de area de risco"))
         XCTAssertTrue(OfferParser.isOwnLine("Endereço aproximado: a Apple só achou o bairro."))
+        XCTAssertTrue(OfferParser.isOwnLine("Área de risco: Vila de Maio, Bairro"))
+        XCTAssertTrue(OfferParser.isOwnLine("Captura parou"))
+        XCTAssertTrue(OfferParser.isOwnLine("A leitura das ofertas está desligada. Toque para religar."))
     }
 
     func testGeocodingQueryAddsCityOnce() {

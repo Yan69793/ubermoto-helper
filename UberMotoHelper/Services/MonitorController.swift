@@ -32,8 +32,10 @@ final class MonitorController {
     @ObservationIgnored private var lastResumeAt: Date?
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     private static let maxAutoAttempts = 3
-    /// Stream que cai menos de 20 s depois de religar conta como tentativa falha.
-    private static let stableAfter: TimeInterval = 20
+    /// Stream que cai menos de 2 min depois de religar conta como tentativa falha (evita laço liga e cai).
+    private static let stableAfter: TimeInterval = 120
+    /// Espera do aviso agendado na primeira queda. Cobre o desbloqueio rápido sem incomodar.
+    private static let firstDropGrace: TimeInterval = 15
 
     init() {
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
@@ -105,12 +107,15 @@ final class MonitorController {
     private func captureLost(afterResume: Bool) {
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
-        if afterResume || droppedRightAfterResume {
+        if afterResume || droppedRightAfterResume || autoAttempts >= Self.maxAutoAttempts {
             NotificationService.shared.notifyCaptureStopped()
+        } else {
+            // Primeira queda: o aviso fica agendado no sistema e sai sozinho em alguns segundos,
+            // mesmo que o app seja suspenso antes de tentar religar. Religar com sucesso cancela.
+            NotificationService.shared.notifyCaptureStopped(after: Self.firstDropGrace)
         }
         guard autoAttempts < Self.maxAutoAttempts else {
             waitingForUnlock = false
-            NotificationService.shared.notifyCaptureStopped()
             return
         }
         waitingForUnlock = true

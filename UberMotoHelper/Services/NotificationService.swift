@@ -34,14 +34,16 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     static let captureStoppedID = "captura-parou"
 
     /// Aviso de que a leitura parou e não religou sozinha. Sem "R$" e sem número com "km" (regra do banner).
-    func notifyCaptureStopped() {
+    /// `after` = agenda no sistema (sai mesmo com o app suspenso). nil = agora.
+    func notifyCaptureStopped(after delay: TimeInterval? = nil) {
         let content = UNMutableNotificationContent()
         content.title = "Captura parou"
         content.body = "A leitura das ofertas está desligada. Toque para religar."
         content.sound = .default
         content.interruptionLevel = .active
         content.categoryIdentifier = Self.captureCategory
-        let request = UNNotificationRequest(identifier: Self.captureStoppedID, content: content, trigger: nil)
+        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max($0, 1), repeats: false) }
+        let request = UNNotificationRequest(identifier: Self.captureStoppedID, content: content, trigger: trigger)
         UNUserNotificationCenter.current().add(request)
     }
 
@@ -57,7 +59,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
         let content = UNMutableNotificationContent()
         content.title = title
-        var body = Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
+        // "Área de risco:" na frente marca a linha como do próprio app se o banner for capturado.
+        var body = "Área de risco: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
         if risk.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
         content.body = body
         content.sound = sound ? .default : nil
@@ -73,9 +76,11 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    /// Tira o aviso da Central quando a captura volta.
+    /// Tira o aviso da Central e cancela o agendado quando a captura volta.
     func clearCaptureStopped() {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [Self.captureStoppedID])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

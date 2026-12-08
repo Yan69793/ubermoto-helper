@@ -161,7 +161,7 @@ extension ScreenCaptureService: SCContentSharingPickerObserver {
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         // No iOS não há updateContentFilter: se já havia stream, para e cria outro com o filtro novo.
         Task { @MainActor in
-            self.lastFilter = filter
+            if self.wantsCapture { self.lastFilter = filter }
             if let current = self.stream, stream == nil || current === stream {
                 self.stream = nil
                 try? await current.stopCapture()

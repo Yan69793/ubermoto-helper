@@ -101,7 +101,7 @@ struct AnalysisCard: View {
             Label("Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do destino.\(approx)",
                   systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
         case .outsideCoverage?:
-            Label("Destino fora do município do Rio: sem mapa de risco.", systemImage: "map")
+            Label("Destino fora da área coberta pelo mapa (só município do Rio).", systemImage: "map")
                 .font(.caption).foregroundStyle(.secondary)
         case nil:
             Label("Área de risco não verificada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
