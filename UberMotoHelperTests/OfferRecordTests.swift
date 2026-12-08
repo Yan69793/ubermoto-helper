@@ -34,6 +34,21 @@ final class OfferRecordTests: XCTestCase {
         XCTAssertEqual(recent.destinationAddress, "R. Exemplo B")
     }
 
+    func testPurgeReturnsOnlyNewlyPurgedUIDs() throws {
+        let context = try makeContext()
+        let now = Date()
+        let old = makeRecord(hoursAgo: 25, in: context, now: now)
+        let other = makeRecord(hoursAgo: 48, in: context, now: now)
+        _ = makeRecord(hoursAgo: 24, in: context, now: now)
+        _ = makeRecord(hoursAgo: 2, in: context, now: now)
+        let expected = try [XCTUnwrap(old.uid), XCTUnwrap(other.uid)]
+        XCTAssertTrue(OfferRecord.purgeAddresses(olderThan: 0, in: context, now: now).isEmpty)
+        let purged = OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now)
+        XCTAssertEqual(purged.count, 2)
+        XCTAssertEqual(Set(purged), Set(expected))
+        XCTAssertTrue(OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now).isEmpty)
+    }
+
     // MARK: Corridas aceitas
 
     func testNewRecordIsNotAcceptedAndHasUID() throws {

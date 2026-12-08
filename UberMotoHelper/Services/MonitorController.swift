@@ -95,7 +95,8 @@ final class MonitorController {
     /// Retenção do endereço do passageiro (Ajustes). Roda ao abrir o app e sempre que ele volta para a tela.
     func purgeOldAddresses() {
         guard let modelContext else { return }
-        OfferRecord.purgeAddresses(olderThan: SettingsStore.addressRetentionHours, in: modelContext)
+        let purged = OfferRecord.purgeAddresses(olderThan: SettingsStore.addressRetentionHours, in: modelContext)
+        NotificationService.shared.removeDeliveredOffers(for: purged)
     }
 
     func toggle() {

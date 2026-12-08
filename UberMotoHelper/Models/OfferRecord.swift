@@ -219,18 +219,22 @@ final class OfferRecord {
     /// Apaga endereços e texto bruto (que também contém endereço) de ofertas mais velhas que `hours`.
     /// Mantém tarifa, km e cálculo. `hours <= 0` = guardar sempre.
     @MainActor
-    static func purgeAddresses(olderThan hours: Double, in context: ModelContext, now: Date = .now) {
-        guard hours > 0 else { return }
+    @discardableResult
+    static func purgeAddresses(olderThan hours: Double, in context: ModelContext, now: Date = .now) -> [UUID] {
+        guard hours > 0 else { return [] }
         let cutoff = now.addingTimeInterval(-hours * 3_600)
         let old = FetchDescriptor<OfferRecord>(predicate: #Predicate { $0.date < cutoff })
-        guard let records = try? context.fetch(old) else { return }
+        guard let records = try? context.fetch(old) else { return [] }
+        var purged: [UUID] = []
         var changed = false
         for r in records where r.pickupAddress != nil || r.destinationAddress != nil || !r.rawText.isEmpty {
             r.pickupAddress = nil
             r.destinationAddress = nil
             r.rawText = ""
             changed = true
+            if let uid = r.uid { purged.append(uid) }
         }
         if changed { try? context.save() }
+        return purged
     }
 }

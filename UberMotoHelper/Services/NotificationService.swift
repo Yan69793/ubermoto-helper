@@ -159,7 +159,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         if let h = a.grossPerHour { body += " · \(h.plainBRL)/h" }
         // Destino no corpo: a notificação fica na Central e continua consultável depois do aceite,
         // quando o Uber já escondeu o endereço. Limpo de "R$" e de "<n> km/m" pela mesma regra acima.
-        if let destination = a.offer.destinationAddress {
+        if recordUID != nil, let destination = a.offer.destinationAddress {
             body += "\nDestino final: \(Self.bannerSafe(destination))"
         }
         content.body = body
@@ -175,8 +175,29 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             content.categoryIdentifier = "oferta-teste"   // sem categoria registrada: sem botão "Aceitei"
         }
 
-        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
+                                            content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+    }
+
+    func removeDeliveredOffers(for uids: [UUID]) {
+        guard !uids.isEmpty else { return }
+        let ids = Set(uids.map(\.uuidString))
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+        // Versões anteriores usavam um identificador aleatório, mas já gravavam o UID em userInfo.
+        center.getDeliveredNotifications { delivered in
+            let legacy = delivered.compactMap { notification -> String? in
+                let request = notification.request
+                guard request.content.categoryIdentifier == Self.category,
+                      let uid = request.content.userInfo["recordUID"] as? String,
+                      ids.contains(uid), request.identifier != uid else { return nil }
+                return request.identifier
+            }
+            if !legacy.isEmpty {
+                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: legacy)
+            }
+        }
     }
 
     // "R$", "RS" antes de número (o parser lê "RS 040" como R$) e "<n> km/m".
