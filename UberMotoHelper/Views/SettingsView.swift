@@ -9,6 +9,10 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.addressRetentionHours) private var addressRetentionHours = 24.0
     @AppStorage(SettingsKeys.riskAlertEnabled) private var riskAlertEnabled = true
     @AppStorage(SettingsKeys.routeCheckEnabled) private var routeCheckEnabled = true
+    @AppStorage(SettingsKeys.homeAddress) private var homeAddress = ""
+    @State private var ignoredZones = SettingsStore.ignoredZones
+    @State private var newIgnoredZone = ""
+    @State private var ignoredZoneError: String?
 
     // Calculadora de referência da NMAX, só para sugerir o custo/km.
     @State private var kmPerLiter = 36.5
@@ -37,6 +41,16 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                Section {
+                    TextField("Rua, número, bairro", text: $homeAddress, axis: .vertical)
+                        .textContentType(.fullStreetAddress)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Volta para casa")
+                } footer: {
+                    Text("Com o endereço preenchido, o cartão mostra a oferta contando a volta vazia do destino até aqui. O endereço fica só neste iPhone e vai para o serviço de mapas da Apple para calcular a rota. Vazio desliga.")
+                }
+
                 Section("Aviso") {
                     Toggle("Som e vibração", isOn: $soundEnabled)
                     Toggle("Não avisar ofertas vermelhas", isOn: $notifyOnlyGreenYellow)
@@ -50,6 +64,25 @@ struct SettingsView: View {
                     Text("Área de risco")
                 } footer: {
                     Text("Usa o mapa de favelas do IPP (Limite de Favelas 2022, Data.Rio, licença CC BY 4.0), só do município do Rio. Não mostra qual grupo controla a área. Para localizar o destino, o texto do endereço vai para o serviço de mapas da Apple. Conferir o trajeto manda também o endereço de busca do passageiro e pede à Apple a rota de carro entre os dois pontos, a moto pode cortar caminho que o carro não corta. Ao desligar, uma checagem já iniciada pode continuar.")
+                }
+
+                Section {
+                    ForEach(ignoredZones, id: \.self) { Text($0) }
+                        .onDelete { offsets in
+                            ignoredZones.remove(atOffsets: offsets)
+                            SettingsStore.ignoredZones = ignoredZones
+                        }
+                    HStack {
+                        TextField("Nome da área", text: $newIgnoredZone).autocorrectionDisabled()
+                        Button("Ignorar") { addIgnoredZone() }.disabled(newIgnoredZone.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if let ignoredZoneError {
+                        Text(ignoredZoneError).font(.caption).foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Áreas ignoradas")
+                } footer: {
+                    Text("Áreas do mapa do IPP que você não considera de risco. Elas não geram alerta de destino nem de trajeto. Use o nome como aparece no aviso. Arraste para a esquerda para voltar a avisar.")
                 }
 
                 Section {
@@ -82,5 +115,18 @@ struct SettingsView: View {
             }
             .navigationTitle("Ajustes")
         }
+    }
+
+    /// Só aceita nome que existe na base, para um erro de digitação não virar falsa sensação de filtro.
+    private func addIgnoredZone() {
+        guard let name = RiskZoneIndex.bundled?.zoneName(matching: newIgnoredZone) else {
+            ignoredZoneError = "Nenhuma área com esse nome no mapa."
+            return
+        }
+        ignoredZoneError = nil
+        newIgnoredZone = ""
+        guard !ignoredZones.contains(where: { RiskZoneIndex.zoneKey($0) == RiskZoneIndex.zoneKey(name) }) else { return }
+        ignoredZones.append(name)
+        SettingsStore.ignoredZones = ignoredZones
     }
 }

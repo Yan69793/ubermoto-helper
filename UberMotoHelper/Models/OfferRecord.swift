@@ -145,7 +145,7 @@ final class OfferRecord {
         case "clear":
             // Registros antigos usavam apenas o retângulo de cobertura.
             guard routeNotes != nil else { return RouteAssessment.unverifiedText }
-            return "Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do trajeto de carro"
+            return "Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.routeNearMeters)) m do trajeto de carro"
         case "nopickup": return "Sem endereço de busca na oferta"
         default: return "Não verificado"
         }

@@ -11,6 +11,10 @@ enum SettingsKeys {
     static let addressRetentionHours = "addressRetentionHours"
     static let riskAlertEnabled = "riskAlertEnabled"
     static let routeCheckEnabled = "routeCheckEnabled"
+    /// Endereço de casa do motorista, para o cálculo da volta vazia. Só neste iPhone.
+    static let homeAddress = "homeAddress"
+    /// Nomes de áreas da base que o motorista marcou como não sendo de risco.
+    static let ignoredRiskZones = "ignoredRiskZones"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
     static let pinnedDestinationMaxHours = 3.0
 }
@@ -29,8 +33,23 @@ enum SettingsStore {
             SettingsKeys.riskAlertEnabled: true,
             // Fase 2 (pedido do Yan em 08/12): checar também o trajeto. Manda o endereço de busca à Apple.
             SettingsKeys.routeCheckEnabled: true,
+            SettingsKeys.homeAddress: "",
+            // Pedido do Yan em 08/12: o polígono "Humaitá" do IPP (4,6 mil m², colado na Rua Humaitá)
+            // não é área de risco para ele. Editável em Ajustes.
+            SettingsKeys.ignoredRiskZones: ["Humaitá"],
         ])
     }
+
+    static var homeAddress: String {
+        (UserDefaults.standard.string(forKey: SettingsKeys.homeAddress) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static var ignoredZones: [String] {
+        get { UserDefaults.standard.stringArray(forKey: SettingsKeys.ignoredRiskZones) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: SettingsKeys.ignoredRiskZones) }
+    }
+
+    static var ignoredZoneKeys: Set<String> { Set(ignoredZones.map(RiskZoneIndex.zoneKey)) }
 
     static var addressRetentionHours: Double { UserDefaults.standard.double(forKey: SettingsKeys.addressRetentionHours) }
 

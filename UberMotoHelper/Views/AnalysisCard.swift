@@ -17,6 +17,7 @@ struct AnalysisCard: View {
     var risk: RiskAssessment? = nil
     var riskUnverified = false
     var route: MonitorController.RouteStatus = .idle
+    var returnTrip: MonitorController.ReturnStatus = .idle
     /// nil = oferta sem registro (teste manual): o botão não aparece.
     var accepted: Bool? = nil
     var onToggleAccepted: (() -> Void)? = nil
@@ -82,6 +83,8 @@ struct AnalysisCard: View {
                 }
             }
 
+            if returnTrip != .idle { returnRow }
+
             if let accepted, let onToggleAccepted {
                 Button(action: onToggleAccepted) {
                     Label(accepted ? "Aceita (toque para desmarcar)" : "Aceitei esta corrida",
@@ -146,7 +149,7 @@ struct AnalysisCard: View {
                 Label(RouteAssessment.unverifiedText + approx, systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             } else if a.state == .clear {
-                Label("Trajeto de carro sem área mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m.\(approx) A moto pode cortar caminho.",
+                Label("Trajeto de carro sem área mapeada a menos de \(Int(RiskZoneIndex.routeNearMeters)) m.\(approx) A moto pode cortar caminho.",
                       systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
@@ -164,6 +167,41 @@ struct AnalysisCard: View {
                     if !notes.isEmpty { Text(notes).font(.caption2).foregroundStyle(.secondary) }
                 }
             }
+        }
+    }
+
+    /// A oferta contando a volta vazia até casa. Rota de carro da Apple, a moto pode fazer menos.
+    @ViewBuilder private var returnRow: some View {
+        switch returnTrip {
+        case .idle:
+            EmptyView()
+        case .checking:
+            Label("Calculando a volta para casa…", systemImage: "house")
+                .font(.caption).foregroundStyle(.secondary)
+        case .unverified:
+            Label("Volta para casa não calculada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        case .done(let r):
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle().fill(r.verdict.color).frame(width: 10, height: 10)
+                    Text("Com a volta para casa: \(r.verdict.label)").font(.subheadline.weight(.semibold))
+                }
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                    GridRow {
+                        metric("Volta vazia", "\(r.km.br()) km" + (r.minutes.map { " · \(Int($0.rounded())) min" } ?? ""))
+                        metric("Custo da volta", r.cost.brl)
+                    }
+                    GridRow {
+                        metric("R$/km com volta", r.revenuePerKm.brl)
+                        metric("Lucro com volta", r.profit.brl)
+                    }
+                }
+                Text("Conta a volta inteira sem passageiro. Rota de carro, a moto pode fazer menos.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .background(r.verdict.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

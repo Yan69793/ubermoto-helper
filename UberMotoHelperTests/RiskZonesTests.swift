@@ -292,4 +292,53 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertEqual(RiskCheckService.query(for: "Rua Exemplo, Bairro, Rio de Janeiro"),
                        "Rua Exemplo, Bairro, Rio de Janeiro")
     }
+
+    // MARK: Filtro de rota e áreas ignoradas (08/12)
+
+    func testRouteFilterDropsNearHitsBeyondRouteRadius() {
+        let lon100 = lonEast(of: -43.245, meters: 100)
+        let far = syntheticIndex().routeRisk([GeoPoint(lat: -22.97, lon: lon100), GeoPoint(lat: -22.93, lon: lon100)])
+        XCTAssertEqual(far.hits.count, 1)
+        XCTAssertTrue(far.keepingHits(within: RiskZoneIndex.routeNearMeters).hits.isEmpty)
+
+        let lon30 = lonEast(of: -43.245, meters: 30)
+        let close = syntheticIndex().routeRisk([GeoPoint(lat: -22.97, lon: lon30), GeoPoint(lat: -22.93, lon: lon30)])
+        XCTAssertEqual(close.keepingHits(within: RiskZoneIndex.routeNearMeters).hits.map(\.name), ["Quadrado"])
+    }
+
+    func testRouteFilterKeepsCrossedAreaAndOnlyChangesHits() {
+        let crossing = syntheticIndex().routeRisk([GeoPoint(lat: -22.95, lon: -43.27), GeoPoint(lat: -22.95, lon: -43.23)])
+        let filtered = crossing.keepingHits(within: RiskZoneIndex.routeNearMeters)
+        XCTAssertEqual(filtered.hits.map(\.name), ["Quadrado"])
+        XCTAssertTrue(filtered.entersAny)
+        XCTAssertEqual(filtered.sampleCount, crossing.sampleCount)
+        XCTAssertEqual(filtered.samplesOutsideCoverage, crossing.samplesOutsideCoverage)
+    }
+
+    func testIgnoredZoneIsSkippedForPointAndRoute() {
+        let index = syntheticIndex()
+        let inside = GeoPoint(lat: -22.95, lon: -43.25)
+        XCTAssertEqual(index.classify(inside, ignoring: [RiskZoneIndex.zoneKey("QUADRADO")]), .clear)
+        XCTAssertEqual(index.classify(inside, ignoring: [RiskZoneIndex.zoneKey("Outra")]), .inside(name: "Quadrado", bairro: ""))
+        let route = index.routeRisk([GeoPoint(lat: -22.95, lon: -43.27), GeoPoint(lat: -22.95, lon: -43.23)],
+                                    ignoring: ["quadrado"])
+        XCTAssertTrue(route.hits.isEmpty)
+        XCTAssertNil(RiskCheckService.destinationLevel(point: inside, locality: .unknown, index: index, ignoring: ["quadrado"]))
+        XCTAssertEqual(RiskCheckService.destinationLevel(point: inside, locality: .rio, index: index, ignoring: ["quadrado"]), .clear)
+    }
+
+    func testHumaitaOnBundledBaseCanBeIgnored() throws {
+        let index = try XCTUnwrap(RiskZoneIndex.bundled)
+        XCTAssertEqual(index.zoneName(matching: " humaita "), "Humaitá")
+        XCTAssertNil(index.zoneName(matching: "Humaitá Inventado"))
+        let point = GeoPoint(lat: -22.9589, lon: -43.2022)
+        func name(_ level: RiskLevel) -> String? {
+            switch level {
+            case .inside(let n, _), .near(let n, _, _): return n
+            default: return nil
+            }
+        }
+        XCTAssertEqual(name(index.classify(point)), "Humaitá")
+        XCTAssertNotEqual(name(index.classify(point, ignoring: [RiskZoneIndex.zoneKey("Humaitá")])), "Humaitá")
+    }
 }

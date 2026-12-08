@@ -80,9 +80,10 @@ final class RiskCheckService {
 
     /// Identificação não depende de cobertura: `inside` e `near` sempre saem. `clear` só com município
     /// confirmado como Rio. Sem município e sem área, nil (não dá para afirmar que está livre).
-    nonisolated static func destinationLevel(point: GeoPoint, locality: Locality, index: RiskZoneIndex) -> RiskLevel? {
+    nonisolated static func destinationLevel(point: GeoPoint, locality: Locality, index: RiskZoneIndex,
+                                             ignoring: Set<String> = []) -> RiskLevel? {
         if locality == .other { return .outsideCoverage }
-        let level = index.classify(point)
+        let level = index.classify(point, ignoring: ignoring)
         switch level {
         case .inside, .near: return level
         case .clear, .outsideCoverage: return locality == .rio ? level : nil
@@ -93,6 +94,8 @@ final class RiskCheckService {
     private var geoOrder: [String] = []
     private var routeCache: [String: RouteAssessment] = [:]
     private var routeOrder: [String] = []
+    private var driveCache: [String: Drive] = [:]
+    private var driveOrder: [String] = []
     private static let cacheLimit = 50
 
     // Retângulo do município do Rio para guiar a geocodificação.
@@ -107,8 +110,31 @@ final class RiskCheckService {
         guard let index = RiskZoneIndex.bundled, let g = await geocode(address) else { return nil }
         if g.outsideRio { return RiskAssessment(level: .outsideCoverage, approximate: false) }
         let point = GeoPoint(lat: g.coordinate.latitude, lon: g.coordinate.longitude)
-        guard let level = Self.destinationLevel(point: point, locality: g.locality, index: index) else { return nil }
+        guard let level = Self.destinationLevel(point: point, locality: g.locality, index: index,
+                                                ignoring: SettingsStore.ignoredZoneKeys) else { return nil }
         return RiskAssessment(level: level, approximate: g.approximate)
+    }
+
+    // MARK: Volta para casa
+
+    struct Drive: Equatable { let km: Double; let minutes: Double }
+
+    /// Rota de carro entre dois endereços. nil = não deu (sem rede, endereço não achado, Apple recusou).
+    func drive(from origin: String, to destination: String) async -> Drive? {
+        let key = Self.normalized(origin) + ">" + Self.normalized(destination)
+        guard !Self.normalized(origin).isEmpty, !Self.normalized(destination).isEmpty else { return nil }
+        if let hit = driveCache[key] { return hit }
+        guard let from = await geocode(origin), let to = await geocode(destination) else { return nil }
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: from.coordinate))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to.coordinate))
+        request.transportType = .automobile
+        guard let route = try? await MKDirections(request: request).calculate().routes.first else { return nil }
+        let result = Drive(km: route.distance / 1000, minutes: route.expectedTravelTime / 60)
+        driveCache[key] = result
+        driveOrder.append(key)
+        if driveOrder.count > Self.cacheLimit { driveCache[driveOrder.removeFirst()] = nil }
+        return result
     }
 
     // MARK: Rota
@@ -116,7 +142,9 @@ final class RiskCheckService {
     /// Trajeto de carro busca -> destino contra as áreas. nil = não deu para verificar.
     /// Só o trecho pago: o app não sabe onde o motorista está.
     func assessRoute(pickup: String, destination: String) async -> RouteAssessment? {
-        let key = Self.normalized(pickup) + ">" + Self.normalized(destination)
+        let ignored = SettingsStore.ignoredZoneKeys
+        // A lista de ignoradas entra na chave: mudar a lista não pode servir resultado velho.
+        let key = Self.normalized(pickup) + ">" + Self.normalized(destination) + "|" + ignored.sorted().joined(separator: ",")
         guard !Self.normalized(pickup).isEmpty, !Self.normalized(destination).isEmpty,
               let index = RiskZoneIndex.bundled else { return nil }
         if let hit = routeCache[key] { return hit }
@@ -132,8 +160,11 @@ final class RiskCheckService {
         guard let response = try? await MKDirections(request: request).calculate(),
               let first = response.routes.first else { return nil }
 
-        let primary = index.routeRisk(first.polyline.geoPoints)
-        let alternatives = response.routes.dropFirst().map { index.routeRisk($0.polyline.geoPoints) }
+        let near = RiskZoneIndex.routeNearMeters
+        let primary = index.routeRisk(first.polyline.geoPoints, ignoring: ignored).keepingHits(within: near)
+        let alternatives = response.routes.dropFirst().map {
+            index.routeRisk($0.polyline.geoPoints, ignoring: ignored).keepingHits(within: near)
+        }
         let result = RouteAssessment(
             primary: primary,
             alternative: RouteAssessment.bestAlternative(alternatives),

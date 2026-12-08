@@ -42,6 +42,16 @@ final class MonitorController {
         case done(RouteAssessment)
     }
     private(set) var routeStatus: RouteStatus = .idle
+
+    /// Volta vazia do destino até a casa do motorista.
+    enum ReturnStatus: Equatable {
+        case idle                       // sem endereço de casa ou sem destino
+        case checking
+        case unverified
+        case done(ReturnTrip)
+    }
+    private(set) var returnStatus: ReturnStatus = .idle
+    @ObservationIgnored private var returnTask: Task<Void, Never>?
     private(set) var offersSeen = 0
     private(set) var lastOCRText = ""          // para depurar o parser na tela
 
@@ -215,6 +225,22 @@ final class MonitorController {
             NotificationService.shared.notify(analysis, sound: SettingsStore.soundEnabled, recordUID: record?.uid)
         }
         checkRisk(of: analysis, recordUID: record?.uid)
+        checkReturn(of: analysis, settings: settings)
+    }
+
+    /// Distância do destino até casa, para mostrar a oferta com a volta vazia. Não depende do alerta de risco.
+    private func checkReturn(of analysis: OfferAnalysis, settings: CostSettings) {
+        returnTask?.cancel()
+        let home = SettingsStore.homeAddress
+        guard !home.isEmpty, let destination = analysis.offer.destinationAddress else { returnStatus = .idle; return }
+        returnStatus = .checking
+        returnTask = Task { @MainActor [weak self] in
+            let drive = await RiskCheckService.shared.drive(from: destination, to: home)
+            guard let self, !Task.isCancelled else { return }
+            guard let drive else { self.returnStatus = .unverified; return }
+            self.returnStatus = .done(ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes,
+                                                          settings: settings))
+        }
     }
 
     // MARK: Corrida aceita

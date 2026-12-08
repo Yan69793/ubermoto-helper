@@ -129,8 +129,22 @@ final class RiskZoneIndex {
 
     // MARK: Consulta
 
+    /// Chave de uma área para a lista de ignoradas: nome sem acento e sem caixa.
+    static func zoneKey(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_BR"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Nome oficial da área cujo nome bate com `text` (sem acento e sem caixa). nil = não existe na base.
+    func zoneName(matching text: String) -> String? {
+        let key = Self.zoneKey(text)
+        guard !key.isEmpty else { return nil }
+        return zones.first { Self.zoneKey($0.name) == key }?.name
+    }
+
     /// Classifica um ponto: dentro, perto (com a distância da borda mais próxima), limpo ou fora da cobertura.
-    func classify(_ point: GeoPoint) -> RiskLevel {
+    /// `ignoring` = chaves (`zoneKey`) de áreas que o usuário marcou como não sendo de risco.
+    func classify(_ point: GeoPoint, ignoring: Set<String> = []) -> RiskLevel {
         let px = point.lon * Self.kx, py = point.lat * Self.ky
         guard px >= coverMinX, px <= coverMaxX, py >= coverMinY, py <= coverMaxY else { return .outsideCoverage }
         guard let candidates = grid[Self.key(Self.cell(px), Self.cell(py))] else { return .clear }
@@ -138,6 +152,7 @@ final class RiskZoneIndex {
         var nearest: (zone: Zone, meters: Double)?
         for index in candidates {
             let zone = zones[index]
+            if !ignoring.isEmpty, ignoring.contains(Self.zoneKey(zone.name)) { continue }
             let inBox = px >= zone.minX && px <= zone.maxX && py >= zone.minY && py <= zone.maxY
             if inBox, zone.rings.contains(where: { Self.ringContains($0, px, py) }) {
                 return .inside(name: zone.name, bairro: zone.bairro)
@@ -208,7 +223,18 @@ final class RiskZoneIndex {
         var municipalCoverageVerified = false
         var isClear: Bool { isComplete && municipalCoverageVerified && hits.isEmpty }
         var entersAny: Bool { hits.contains(where: \.inside) }
+
+        /// Só o que importa para a rota: áreas em que o trajeto entra ou passa a até `meters` da borda.
+        /// Passar a 200 m de uma área pequena numa avenida não é passar pela área (caso Humaitá, 08/12).
+        func keepingHits(within meters: Double) -> RouteRisk {
+            var copy = self
+            copy.hits = hits.filter { $0.inside || $0.closestMeters <= meters }
+            return copy
+        }
     }
+
+    /// Distância máxima da borda para uma área entrar no alerta de rota. O destino continua com `nearMeters`.
+    static let routeNearMeters = 50.0
 
     /// Passo da amostragem ao longo do trajeto. Bem abaixo do raio de "perto" (250 m): uma área cruzada
     /// aparece como "perto" no mínimo, mesmo que o passo pule o miolo de uma área estreita.
@@ -217,13 +243,13 @@ final class RiskZoneIndex {
 
     /// Percorre a polilinha em passos de `routeStepMeters` e classifica cada amostra.
     /// Custo: classify é de microssegundos, então uma rota de 10 km (400 amostras) leva poucos milissegundos.
-    func routeRisk(_ path: [GeoPoint]) -> RouteRisk {
+    func routeRisk(_ path: [GeoPoint], ignoring: Set<String> = []) -> RouteRisk {
         var result = RouteRisk()
         var byKey: [String: Int] = [:]           // chave nome|bairro -> posição em hits (ordem de aparição)
 
         func take(_ point: GeoPoint) {
             result.sampleCount += 1
-            switch classify(point) {
+            switch classify(point, ignoring: ignoring) {
             case .outsideCoverage:
                 result.samplesOutsideCoverage += 1
             case .clear:
