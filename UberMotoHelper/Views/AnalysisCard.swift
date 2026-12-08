@@ -16,6 +16,7 @@ struct AnalysisCard: View {
     var date: Date?
     var risk: RiskAssessment? = nil
     var riskUnverified = false
+    var route: MonitorController.RouteStatus = .idle
     /// nil = oferta sem registro (teste manual): o botão não aparece.
     var accepted: Bool? = nil
     var onToggleAccepted: (() -> Void)? = nil
@@ -63,6 +64,7 @@ struct AnalysisCard: View {
             if analysis.offer.destinationAddress != nil, risk != nil || riskUnverified {
                 riskRow
             }
+            if route != .idle { routeRow }
 
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 GridRow {
@@ -119,6 +121,49 @@ struct AnalysisCard: View {
         case nil:
             Label("Área de risco não verificada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Trajeto de carro busca -> destino. A moto pode cortar caminho que o carro não corta.
+    @ViewBuilder private var routeRow: some View {
+        switch route {
+        case .idle:
+            EmptyView()
+        case .checking:
+            Label("Conferindo o trajeto de carro até o destino…", systemImage: "arrow.triangle.turn.up.right.diamond")
+                .font(.caption).foregroundStyle(.secondary)
+        case .noPickup:
+            Label("Trajeto não verificado: a oferta não traz o endereço de busca.", systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        case .unverified:
+            Label("Trajeto não verificado (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        case .done(let a):
+            let hits = a.primary.hits
+            let approx = a.approximate ? " Endereço aproximado: a Apple só achou o bairro." : ""
+            if hits.isEmpty {
+                Label("Trajeto de carro sem favela a menos de \(Int(RiskZoneIndex.nearMeters)) m.\(approx) A moto pode cortar caminho.",
+                      systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(a.primary.entersAny ? "Trajeto de carro passa por área de risco:"
+                                               : "Trajeto de carro passa perto de área de risco:",
+                          systemImage: a.primary.entersAny ? "exclamationmark.triangle.fill" : "exclamationmark.triangle")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(a.primary.entersAny ? .red : .orange)
+                    ForEach(Array(hits.prefix(4).enumerated()), id: \.offset) { _, hit in
+                        Text("• " + place(hit.name, hit.bairro) + (hit.inside ? "" : ", a \(Int(hit.closestMeters.rounded())) m"))
+                            .font(.caption)
+                    }
+                    if hits.count > 4 { Text("e outras \(hits.count - 4)").font(.caption).foregroundStyle(.secondary) }
+                    if a.alternativeClear == true {
+                        Text("A Apple tem uma rota alternativa fora das áreas.").font(.caption).foregroundStyle(.green)
+                    } else if a.alternativeClear == false {
+                        Text("As rotas alternativas também tocam áreas.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !approx.isEmpty { Text(approx.trimmingCharacters(in: .whitespaces)).font(.caption2).foregroundStyle(.secondary) }
+                }
+            }
         }
     }
 

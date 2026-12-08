@@ -32,6 +32,16 @@ final class MonitorController {
     private(set) var lastRisk: RiskAssessment?
     /// Verdadeiro quando a checagem rodou e não conseguiu resposta.
     private(set) var lastRiskUnverified = false
+
+    /// Fase 2: situação da checagem do trajeto busca -> destino da última oferta.
+    enum RouteStatus: Equatable {
+        case idle                       // desligado ou sem destino
+        case checking
+        case noPickup                   // oferta sem endereço de busca (ex.: 99 Entrega)
+        case unverified                 // sem rede, Apple recusou ou endereço não achado
+        case done(RouteAssessment)
+    }
+    private(set) var routeStatus: RouteStatus = .idle
     private(set) var offersSeen = 0
     private(set) var lastOCRText = ""          // para depurar o parser na tela
 
@@ -242,7 +252,11 @@ final class MonitorController {
     private func checkRisk(of analysis: OfferAnalysis) {
         lastRisk = nil
         lastRiskUnverified = false
+        routeStatus = .idle
         guard SettingsStore.riskAlertEnabled, let destination = analysis.offer.destinationAddress else { return }
+        let pickup = analysis.offer.pickupAddress
+        let wantsRoute = SettingsStore.routeCheckEnabled
+        if wantsRoute { routeStatus = pickup == nil ? .noPickup : .checking }
         Task { @MainActor [weak self] in
             let risk = await RiskCheckService.shared.assess(destination: destination)
             // Chegou outra oferta enquanto geocodificava: o resultado velho não sobrescreve o cartão novo.
@@ -250,6 +264,22 @@ final class MonitorController {
             self.lastRisk = risk
             self.lastRiskUnverified = risk == nil
             if let risk { NotificationService.shared.notifyRisk(risk, sound: SettingsStore.soundEnabled) }
+
+            // Fase 2: o trajeto busca -> destino. O aviso do destino já saiu, a rota leva mais alguns segundos.
+            guard wantsRoute, let pickup else { return }
+            let route = await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
+            guard self.lastAnalysis?.offer.destinationAddress == destination,
+                  self.lastAnalysis?.offer.pickupAddress == pickup else { return }
+            guard let route else { self.routeStatus = .unverified; return }
+            self.routeStatus = .done(route)
+            // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
+            var destinationZone: String?
+            switch risk?.level {
+            case .inside(let name, _)?, .near(let name, _, _)?: destinationZone = name
+            default: break
+            }
+            NotificationService.shared.notifyRoute(route, excludingZone: destinationZone,
+                                                   sound: SettingsStore.soundEnabled)
         }
     }
 

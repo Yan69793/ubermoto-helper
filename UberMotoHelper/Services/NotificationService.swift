@@ -81,6 +81,29 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// Alerta do trajeto. `excludingZone` = a área do destino, que já foi avisada. Mesma regra do banner:
+    /// nenhum dígito (por isso "e outras" no lugar de uma contagem). Título e linhas casam com
+    /// OfferParser.ownLineMarkers ("rota passa", "área de risco", "rota alternativa", "endereço aproximado").
+    func notifyRoute(_ route: RouteAssessment, excludingZone: String?, sound: Bool) {
+        let hits = route.primary.hits.filter { $0.name != excludingZone }
+        guard !hits.isEmpty else { return }
+        let names = hits.prefix(3).map { Self.withoutDigits($0.name) }.filter { !$0.isEmpty }
+        let content = UNMutableNotificationContent()
+        content.title = hits.contains(where: \.inside) ? "⚠️ Rota passa por área de risco"
+                                                       : "⚠️ Rota passa perto de área de risco"
+        var body = "Área de risco: " + names.joined(separator: ", ")
+        if hits.count > names.count { body += " e outras" }
+        if route.alternativeClear == true { body += "\nHá rota alternativa fora das áreas." }
+        if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
+        content.body = body
+        content.sound = sound ? .default : nil
+        content.interruptionLevel = .active
+        content.threadIdentifier = "ofertas"
+        content.categoryIdentifier = Self.riskCategory
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
     static func withoutDigits(_ text: String) -> String {
         bannerSafe(text).filter { !$0.isNumber }
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")

@@ -78,7 +78,8 @@ enum OfferParser {
                                  "· até o passageiro", "km sem receber", "+ viagem",
                                  "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
                                  "destino final:", "área de risco", "area de risco", "endereço aproximado",
-                                 "endereco aproximado", "captura parou", "leitura das ofertas"]
+                                 "endereco aproximado", "captura parou", "leitura das ofertas",
+                                 "rota passa", "rota alternativa", "trajeto de carro"]
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()

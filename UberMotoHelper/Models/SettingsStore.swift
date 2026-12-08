@@ -10,6 +10,7 @@ enum SettingsKeys {
     static let notifyOnlyGreenYellow = "notifyOnlyGreenYellow"
     static let addressRetentionHours = "addressRetentionHours"
     static let riskAlertEnabled = "riskAlertEnabled"
+    static let routeCheckEnabled = "routeCheckEnabled"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
     static let pinnedDestinationMaxHours = 3.0
 }
@@ -26,6 +27,8 @@ enum SettingsStore {
             SettingsKeys.addressRetentionHours: 24.0,
             // Pedido do Yan em 07/12: alerta de área de risco ligado por padrão.
             SettingsKeys.riskAlertEnabled: true,
+            // Fase 2 (pedido do Yan em 08/12): checar também o trajeto. Manda o endereço de busca à Apple.
+            SettingsKeys.routeCheckEnabled: true,
         ])
     }
 
@@ -42,5 +45,6 @@ enum SettingsStore {
 
     static var soundEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.soundEnabled) }
     static var riskAlertEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.riskAlertEnabled) }
+    static var routeCheckEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.routeCheckEnabled) }
     static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
 }

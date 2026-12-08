@@ -60,6 +60,71 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertTrue(RiskZoneIndex.ringContains(u, 15, 5))
     }
 
+    // MARK: Rota (fase 2). Mesmos casos do porte Python, 12 OK em 08/12/2026.
+
+    private func squareRing(lonFrom: Double, lonTo: Double) -> [GeoPoint] {
+        [GeoPoint(lat: -22.955, lon: lonFrom), GeoPoint(lat: -22.955, lon: lonTo),
+         GeoPoint(lat: -22.945, lon: lonTo), GeoPoint(lat: -22.945, lon: lonFrom)]
+    }
+
+    func testRouteCrossingTwoZonesKeepsOrderAndDoesNotDuplicate() {
+        let index = RiskZoneIndex(testZones: [
+            (name: "A", rings: [squareRing(lonFrom: -43.255, lonTo: -43.245)]),
+            (name: "B", rings: [squareRing(lonFrom: -43.235, lonTo: -43.225)])])
+        let risk = index.routeRisk([GeoPoint(lat: -22.95, lon: -43.27), GeoPoint(lat: -22.95, lon: -43.21)])
+        XCTAssertEqual(risk.hits.map(\.name), ["A", "B"])
+        XCTAssertTrue(risk.hits.allSatisfy(\.inside))
+        XCTAssertTrue(risk.entersAny)
+        XCTAssertFalse(risk.isClear)
+    }
+
+    func testRouteBesideZoneIsNearWithDistance() throws {
+        let lon = lonEast(of: -43.245, meters: 100)
+        let risk = syntheticIndex().routeRisk([GeoPoint(lat: -22.97, lon: lon), GeoPoint(lat: -22.93, lon: lon)])
+        let hit = try XCTUnwrap(risk.hits.first)
+        XCTAssertEqual(risk.hits.count, 1)
+        XCTAssertFalse(hit.inside)
+        XCTAssertEqual(hit.closestMeters, 100, accuracy: 1)
+        XCTAssertFalse(risk.entersAny)
+    }
+
+    func testRouteFarFromZonesIsClear() {
+        let lon = lonEast(of: -43.245, meters: 400)
+        XCTAssertTrue(syntheticIndex().routeRisk([GeoPoint(lat: -22.97, lon: lon),
+                                                  GeoPoint(lat: -22.93, lon: lon)]).isClear)
+    }
+
+    func testRouteLeavingCoverageCountsOutsideSamples() {
+        let risk = syntheticIndex().routeRisk([GeoPoint(lat: -22.95, lon: -43.25), GeoPoint(lat: -22.0, lon: -42.0)])
+        XCTAssertEqual(risk.hits.count, 1)
+        XCTAssertGreaterThan(risk.samplesOutsideCoverage, 0)
+    }
+
+    func testEmptyAndSinglePointRoutes() {
+        let index = syntheticIndex()
+        XCTAssertEqual(index.routeRisk([]), RiskZoneIndex.RouteRisk())
+        XCTAssertTrue(index.routeRisk([GeoPoint(lat: -22.95, lon: -43.25)]).entersAny)   // um ponto dentro
+    }
+
+    func testRouteOnBundledBase() throws {
+        let index = try XCTUnwrap(RiskZoneIndex.bundled)
+        // Do miolo da Rocinha para 200 m ao norte: sai de dentro da área.
+        let rocinha = index.routeRisk([GeoPoint(lat: -22.98966, lon: -43.24858),
+                                       GeoPoint(lat: -22.98786, lon: -43.24858)])
+        XCTAssertTrue(rocinha.hits.contains { $0.name == "Rocinha" && $0.inside })
+        // Areia de Copacabana, 1 km de ponta a ponta: sem favela a menos de 250 m.
+        XCTAssertTrue(index.routeRisk([GeoPoint(lat: -22.9715, lon: -43.1900),
+                                       GeoPoint(lat: -22.9715, lon: -43.1800)]).isClear)
+    }
+
+    func testRouteBannerLinesAreOwnLinesAndHaveNoDigits() {
+        for line in ["⚠️ Rota passa por área de risco", "Rota passa perto de área de risco",
+                     "Há rota alternativa fora das áreas.", "Área de risco: Rocinha e outras"] {
+            XCTAssertTrue(OfferParser.isOwnLine(line), line)
+            XCTAssertFalse(line.contains { $0.isNumber }, line)
+        }
+    }
+
     // MARK: Base embutida (IPP Limite de Favelas 2022)
 
     func testBundledBaseLoadsAllZones() throws {

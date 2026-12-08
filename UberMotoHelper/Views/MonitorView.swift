@@ -22,6 +22,7 @@ struct MonitorView: View {
                     if let analysis = monitor.lastAnalysis {
                         AnalysisCard(analysis: analysis, date: monitor.lastAnalysisDate,
                                      risk: monitor.lastRisk, riskUnverified: monitor.lastRiskUnverified,
+                                     route: monitor.routeStatus,
                                      accepted: monitor.lastRecordUID == nil ? nil : monitor.lastAccepted,
                                      onToggleAccepted: { monitor.toggleLastAccepted() })
                     } else {

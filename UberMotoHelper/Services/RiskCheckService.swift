@@ -9,21 +9,41 @@ struct RiskAssessment: Equatable {
     let approximate: Bool
 }
 
-/// Endereço do destino -> coordenada (MapKit, servidor da Apple) -> índice local de áreas.
+/// Resultado da checagem do trajeto busca -> destino.
+struct RouteAssessment: Equatable {
+    /// Rota principal devolvida pela Apple, de carro.
+    let primary: RiskZoneIndex.RouteRisk
+    /// nil = a Apple devolveu uma rota só. true = existe alternativa sem nenhuma área (dentro ou perto).
+    /// false = todas as alternativas também tocam áreas.
+    let alternativeClear: Bool?
+    /// Busca ou destino só foram achados no nível de bairro: o trajeto pode estar deslocado.
+    let approximate: Bool
+}
+
+/// Endereço -> coordenada (MapKit, servidor da Apple) -> índice local de áreas. Fase 2 acrescenta o trajeto.
 ///
-/// Privacidade: o texto do endereço do passageiro sai do iPhone para a Apple na geocodificação.
-/// Só o texto do destino, uma vez por endereço (cache em memória, nunca gravado). Desligável em Ajustes.
+/// Privacidade: o texto do endereço do passageiro sai do iPhone para a Apple na geocodificação, e a rota
+/// pede à Apple o caminho entre as duas coordenadas. Os endereços de busca e de destino, uma vez cada,
+/// com cache em memória, nunca gravado. Desligável em Ajustes.
 ///
-/// HIPÓTESE não testada no aparelho (07/12/2026): a doc do CLGeocoder recomenda não iniciar geocodificação
-/// com o app em segundo plano, mas não documenta bloqueio. Se a Apple recusar, o resultado vem nil e o
-/// cartão mostra "não verificado".
+/// HIPÓTESES não testadas no aparelho (08/12/2026): a Apple aceita geocodificar e pedir rota com o app em
+/// segundo plano, e `MKDirections` demora poucos segundos. Se falhar, o resultado vem nil e o cartão mostra
+/// "não verificada". A Apple não tem rota de moto: `.automobile` é aproximação, a moto pode cortar caminho.
 @MainActor
 final class RiskCheckService {
 
     static let shared = RiskCheckService()
 
-    private var cache: [String: RiskAssessment] = [:]
-    private var cacheOrder: [String] = []
+    private struct Geocoded {
+        let coordinate: CLLocationCoordinate2D
+        let approximate: Bool
+        let outsideRio: Bool
+    }
+
+    private var geoCache: [String: Geocoded] = [:]
+    private var geoOrder: [String] = []
+    private var routeCache: [String: RouteAssessment] = [:]
+    private var routeOrder: [String] = []
     private static let cacheLimit = 50
 
     // Retângulo do município do Rio para guiar a geocodificação.
@@ -31,11 +51,55 @@ final class RiskCheckService {
         center: CLLocationCoordinate2D(latitude: -22.91, longitude: -43.45),
         span: MKCoordinateSpan(latitudeDelta: 0.5, longitudeDelta: 0.8))
 
+    // MARK: Destino
+
     /// nil = não deu para verificar (sem base, sem rede, Apple recusou ou endereço não achado).
     func assess(destination address: String) async -> RiskAssessment? {
+        guard let index = RiskZoneIndex.bundled, let g = await geocode(address) else { return nil }
+        if g.outsideRio { return RiskAssessment(level: .outsideCoverage, approximate: false) }
+        return RiskAssessment(level: index.classify(GeoPoint(lat: g.coordinate.latitude, lon: g.coordinate.longitude)),
+                              approximate: g.approximate)
+    }
+
+    // MARK: Rota
+
+    /// Trajeto de carro busca -> destino contra as áreas. nil = não deu para verificar.
+    /// Só o trecho pago: o app não sabe onde o motorista está.
+    func assessRoute(pickup: String, destination: String) async -> RouteAssessment? {
+        let key = Self.normalized(pickup) + ">" + Self.normalized(destination)
+        guard !Self.normalized(pickup).isEmpty, !Self.normalized(destination).isEmpty,
+              let index = RiskZoneIndex.bundled else { return nil }
+        if let hit = routeCache[key] { return hit }
+
+        guard let from = await geocode(pickup), let to = await geocode(destination),
+              !from.outsideRio, !to.outsideRio else { return nil }
+
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: from.coordinate))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to.coordinate))
+        request.transportType = .automobile
+        request.requestsAlternateRoutes = true
+        guard let response = try? await MKDirections(request: request).calculate(),
+              let first = response.routes.first else { return nil }
+
+        let primary = index.routeRisk(first.polyline.geoPoints)
+        let alternatives = response.routes.dropFirst().map { index.routeRisk($0.polyline.geoPoints) }
+        let result = RouteAssessment(
+            primary: primary,
+            alternativeClear: alternatives.isEmpty ? nil : alternatives.contains(where: \.isClear),
+            approximate: from.approximate || to.approximate)
+        routeCache[key] = result
+        routeOrder.append(key)
+        if routeOrder.count > Self.cacheLimit { routeCache[routeOrder.removeFirst()] = nil }
+        return result
+    }
+
+    // MARK: Geocodificação
+
+    private func geocode(_ address: String) async -> Geocoded? {
         let key = Self.normalized(address)
-        guard !key.isEmpty, let index = RiskZoneIndex.bundled else { return nil }
-        if let hit = cache[key] { return hit }
+        guard !key.isEmpty else { return nil }
+        if let hit = geoCache[key] { return hit }
 
         guard let request = MKGeocodingRequest(addressString: Self.query(for: address)) else { return nil }
         request.region = Self.rioRegion
@@ -44,25 +108,15 @@ final class RiskCheckService {
 
         // `placemark` foi deprecado no iOS 26, mas é o caminho que a Apple ainda indica para cidade e rua.
         let placemark = item.placemark
-        let result: RiskAssessment
-        if let city = placemark.locality, Self.normalized(city) != "rio de janeiro" {
-            result = RiskAssessment(level: .outsideCoverage, approximate: false)
-        } else {
-            let c = placemark.coordinate
-            result = RiskAssessment(level: index.classify(GeoPoint(lat: c.latitude, lon: c.longitude)),
-                                    // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
-                                    approximate: placemark.thoroughfare == nil || placemark.locality == nil)
-        }
-        remember(result, for: key)
+        let outside = placemark.locality.map { Self.normalized($0) != "rio de janeiro" } ?? false
+        let result = Geocoded(coordinate: placemark.coordinate,
+                              // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
+                              approximate: placemark.thoroughfare == nil || placemark.locality == nil,
+                              outsideRio: outside)
+        geoCache[key] = result
+        geoOrder.append(key)
+        if geoOrder.count > Self.cacheLimit { geoCache[geoOrder.removeFirst()] = nil }
         return result
-    }
-
-    private func remember(_ value: RiskAssessment, for key: String) {
-        cache[key] = value
-        cacheOrder.append(key)
-        if cacheOrder.count > Self.cacheLimit {
-            cache[cacheOrder.removeFirst()] = nil
-        }
     }
 
     /// Acrescenta a cidade quando o OCR não trouxe, para o bairro homônimo de outra cidade não ganhar.
@@ -73,5 +127,15 @@ final class RiskCheckService {
     nonisolated static func normalized(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_BR"))
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+extension MKPolyline {
+    /// Vértices da polilinha como pontos geográficos simples.
+    var geoPoints: [GeoPoint] {
+        guard pointCount > 0 else { return [] }
+        var coords = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(), count: pointCount)
+        getCoordinates(&coords, range: NSRange(location: 0, length: pointCount))
+        return coords.map { GeoPoint(lat: $0.latitude, lon: $0.longitude) }
     }
 }

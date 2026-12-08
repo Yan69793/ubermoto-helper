@@ -187,6 +187,72 @@ final class RiskZoneIndex {
         return best
     }
 
+    // MARK: Rota
+
+    /// Áreas tocadas por um trajeto, na ordem em que aparecem ao longo dele.
+    struct RouteRisk: Equatable {
+        struct Hit: Equatable {
+            let name: String
+            let bairro: String
+            /// true = o trajeto entra no contorno. false = só passa a até `nearMeters` da borda.
+            var inside: Bool
+            /// Menor distância à borda entre as amostras. 0 quando entra.
+            var closestMeters: Double
+        }
+        var hits: [Hit] = []
+        /// Quantos pontos do trajeto caíram fora da cobertura da base (rota que sai do município).
+        var samplesOutsideCoverage = 0
+        var isClear: Bool { hits.isEmpty }
+        var entersAny: Bool { hits.contains(where: \.inside) }
+    }
+
+    /// Passo da amostragem ao longo do trajeto. Bem abaixo do raio de "perto" (250 m): uma área cruzada
+    /// aparece como "perto" no mínimo, mesmo que o passo pule o miolo de uma área estreita.
+    static let routeStepMeters = 25.0
+
+    /// Percorre a polilinha em passos de `routeStepMeters` e classifica cada amostra.
+    /// Custo: classify é de microssegundos, então uma rota de 10 km (400 amostras) leva poucos milissegundos.
+    func routeRisk(_ path: [GeoPoint]) -> RouteRisk {
+        var result = RouteRisk()
+        var byKey: [String: Int] = [:]           // chave nome|bairro -> posição em hits (ordem de aparição)
+
+        func take(_ point: GeoPoint) {
+            switch classify(point) {
+            case .outsideCoverage:
+                result.samplesOutsideCoverage += 1
+            case .clear:
+                break
+            case .inside(let name, let bairro):
+                record(name, bairro, inside: true, meters: 0)
+            case .near(let name, let bairro, let meters):
+                record(name, bairro, inside: false, meters: meters)
+            }
+        }
+        func record(_ name: String, _ bairro: String, inside: Bool, meters: Double) {
+            let key = name + "|" + bairro
+            if let i = byKey[key] {
+                result.hits[i].inside = result.hits[i].inside || inside
+                result.hits[i].closestMeters = min(result.hits[i].closestMeters, meters)
+            } else {
+                byKey[key] = result.hits.count
+                result.hits.append(.init(name: name, bairro: bairro, inside: inside, closestMeters: meters))
+            }
+        }
+
+        guard let first = path.first else { return result }
+        take(first)
+        for (a, b) in zip(path, path.dropFirst()) {
+            let dx = (b.lon - a.lon) * Self.kx, dy = (b.lat - a.lat) * Self.ky
+            let length = (dx * dx + dy * dy).squareRoot()
+            let steps = max(1, Int((length / Self.routeStepMeters).rounded(.up)))
+            for s in 1...steps {
+                let t = Double(s) / Double(steps)
+                take(GeoPoint(lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t))
+            }
+        }
+        return result
+    }
+
     // MARK: Base embutida
 
     /// Carrega `areas_risco_rio.json` do pacote do app uma vez. nil se o arquivo faltar ou não decodificar.
