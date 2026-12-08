@@ -213,7 +213,7 @@ final class MonitorController {
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
             NotificationService.shared.notify(analysis, sound: SettingsStore.soundEnabled, recordUID: record?.uid)
         }
-        checkRisk(of: analysis)
+        checkRisk(of: analysis, recordUID: record?.uid)
     }
 
     // MARK: Corrida aceita
@@ -249,7 +249,8 @@ final class MonitorController {
     /// Destino -> área de risco, em paralelo à notificação da oferta (a geocodificação leva rede).
     /// Avisa de novo só se o destino estiver dentro ou perto, mesmo para oferta vermelha: segurança
     /// não depende de a corrida compensar.
-    private func checkRisk(of analysis: OfferAnalysis) {
+    /// `recordUID` = registro do histórico desta oferta, onde o resultado fica guardado (nil em oferta simulada).
+    private func checkRisk(of analysis: OfferAnalysis, recordUID: UUID?) {
         lastRisk = nil
         lastRiskUnverified = false
         routeStatus = .idle
@@ -262,6 +263,7 @@ final class MonitorController {
         let pickup = analysis.offer.pickupAddress
         let wantsRoute = SettingsStore.routeCheckEnabled
         if wantsRoute { routeStatus = pickup == nil ? .noPickup : .checking }
+        if wantsRoute, pickup == nil { saveToHistory(recordUID) { $0.setRoute(.noPickup) } }
 
         // Vigia: nem a geocodificação nem o MKDirections têm timeout próprio. Passou do prazo, o cartão
         // deixa de dizer "conferindo". Se a resposta chegar depois, ela ainda atualiza o cartão.
@@ -275,7 +277,10 @@ final class MonitorController {
 
         riskTask = Task { @MainActor [weak self] in
             let risk = await RiskCheckService.shared.assess(destination: destination)
-            guard let self, !Task.isCancelled, self.riskGeneration == generation else { return }
+            guard let self, !Task.isCancelled else { return }
+            // O resultado pertence a ESTA oferta: grava no histórico mesmo que outra já tenha chegado.
+            self.saveToHistory(recordUID) { $0.setRisk(risk) }
+            guard self.riskGeneration == generation else { return }
             self.lastRisk = risk
             self.lastRiskUnverified = risk == nil
             if let risk { NotificationService.shared.notifyRisk(risk, sound: SettingsStore.soundEnabled) }
@@ -283,7 +288,10 @@ final class MonitorController {
             // Fase 2: o trajeto busca -> destino. O aviso do destino já saiu, a rota leva mais alguns segundos.
             guard wantsRoute, let pickup else { return }
             let route = await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
-            guard !Task.isCancelled, self.riskGeneration == generation else { return }
+            guard !Task.isCancelled else { return }
+            let status: RouteStatus = route.map { RouteStatus.done($0) } ?? .unverified
+            self.saveToHistory(recordUID) { $0.setRoute(status) }
+            guard self.riskGeneration == generation else { return }
             guard let route else { self.routeStatus = .unverified; return }
             self.routeStatus = .done(route)
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
@@ -295,6 +303,13 @@ final class MonitorController {
             NotificationService.shared.notifyRoute(route, excluding: destinationZone,
                                                    sound: SettingsStore.soundEnabled)
         }
+    }
+
+    /// Aplica `change` ao registro da oferta e salva. Sem registro (oferta simulada) ou sem banco, não faz nada.
+    private func saveToHistory(_ uid: UUID?, _ change: (OfferRecord) -> Void) {
+        guard let uid, let modelContext, let record = OfferRecord.record(uid: uid, in: modelContext) else { return }
+        change(record)
+        try? modelContext.save()
     }
 
     @ObservationIgnored private var riskTask: Task<Void, Never>?

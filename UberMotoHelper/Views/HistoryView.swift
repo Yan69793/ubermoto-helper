@@ -58,6 +58,8 @@ struct HistoryView: View {
                 LabeledContent("Ganho bruto", value: s.totalFare.brl)
                 LabeledContent("Lucro estimado", value: s.totalProfit.brl)
             }
+            let alerts = records.filter(\.hasRiskAlert).count
+            if alerts > 0 { LabeledContent("Com alerta de área de risco", value: "\(alerts)") }
             LabeledContent("Verdes", value: "\(Int((s.greenShare * 100).rounded()))%")
             LabeledContent("Custo médio até o passageiro", value: s.avgPickupCost.brl)
             LabeledContent("R$/km total médio", value: s.avgRevenuePerKm.brl)
@@ -68,6 +70,10 @@ struct HistoryView: View {
         HStack {
             if r.isAccepted {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
+            }
+            if r.hasRiskAlert {
+                Image(systemName: "exclamationmark.triangle.fill").font(.caption)
+                    .foregroundStyle(r.riskSeverity == 2 ? .red : .orange)
             }
             Circle().fill(r.verdict.color).frame(width: 10, height: 10)
             VStack(alignment: .leading) {
@@ -91,6 +97,12 @@ struct HistoryView: View {
                 Section("Endereços") {
                     LabeledContent("Destino", value: r.destinationAddress ?? "não lido")
                     LabeledContent("Busca", value: r.pickupAddress ?? "não lido")
+                }
+            }
+            if r.destinationRiskText != nil || r.routeRiskText != nil {
+                Section("Área de risco") {
+                    if let text = r.destinationRiskText { LabeledContent("Destino", value: text) }
+                    if let text = r.routeRiskText { LabeledContent("Trajeto de carro", value: text) }
                 }
             }
             Section("Cálculo") {

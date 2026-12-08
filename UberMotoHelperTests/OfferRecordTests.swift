@@ -104,6 +104,114 @@ final class OfferRecordTests: XCTestCase {
         XCTAssertEqual(PendingAccepts.drain(), [])
     }
 
+    // MARK: Alerta de risco guardado no histórico
+
+    private func makeContext() throws -> ModelContext {
+        try ModelContainer(for: OfferRecord.self,
+                           configurations: ModelConfiguration(isStoredInMemoryOnly: true)).mainContext
+    }
+
+    func testLegacyRecordHasNoRiskData() throws {
+        let r = makeRecord(hoursAgo: 1, in: try makeContext(), now: Date())
+        XCTAssertNil(r.riskLevel)
+        XCTAssertNil(r.routeLevel)
+        XCTAssertNil(r.destinationRiskText)
+        XCTAssertNil(r.routeRiskText)
+        XCTAssertFalse(r.hasRiskAlert)
+        XCTAssertEqual(r.riskSeverity, 0)
+    }
+
+    func testDestinationRiskStates() throws {
+        let r = makeRecord(hoursAgo: 0, in: try makeContext(), now: Date())
+
+        r.setRisk(RiskAssessment(level: .inside(name: "Rocinha", bairro: "Rocinha"), approximate: false))
+        XCTAssertEqual(r.destinationRiskText, "Dentro de Rocinha")
+        XCTAssertEqual(r.riskSeverity, 2)
+
+        r.setRisk(RiskAssessment(level: .near(name: "Vila Alfa", bairro: "Bairro X", meters: 119.6), approximate: true))
+        XCTAssertEqual(r.destinationRiskText, "Perto de Vila Alfa, Bairro X, a 120 m (endereço aproximado)")
+        XCTAssertEqual(r.riskSeverity, 1)
+
+        r.setRisk(RiskAssessment(level: .clear, approximate: false))
+        XCTAssertEqual(r.destinationRiskText, "Nenhuma favela mapeada a menos de 250 m")
+        XCTAssertNil(r.riskZone)
+        XCTAssertNil(r.riskMeters)       // limpa o resto da checagem anterior
+        XCTAssertFalse(r.hasRiskAlert)
+
+        r.setRisk(RiskAssessment(level: .outsideCoverage, approximate: false))
+        XCTAssertEqual(r.destinationRiskText, "Fora do município do Rio, sem mapa")
+
+        r.setRisk(nil)
+        XCTAssertEqual(r.destinationRiskText, "Não verificado")
+        XCTAssertFalse(r.hasRiskAlert)
+    }
+
+    func testRouteRiskStates() throws {
+        let r = makeRecord(hoursAgo: 0, in: try makeContext(), now: Date())
+        typealias Hit = RiskZoneIndex.RouteRisk.Hit
+
+        r.setRoute(.checking)                       // provisório não grava
+        XCTAssertNil(r.routeLevel)
+
+        let inside = RouteAssessment(
+            primary: .init(hits: [Hit(name: "A", bairro: "B", inside: true, closestMeters: 0),
+                                  Hit(name: "C", bairro: "C", inside: false, closestMeters: 90)]),
+            alternativeClear: true, approximate: false)
+        r.setRoute(.done(inside))
+        XCTAssertEqual(r.routeLevel, "inside")
+        XCTAssertEqual(r.routeZones, "A, B | C")
+        XCTAssertEqual(r.routeRiskText, "Passa por A, B | C. Há rota alternativa fora das áreas.")
+        XCTAssertTrue(r.hasRiskAlert)
+
+        let near = RouteAssessment(primary: .init(hits: [Hit(name: "C", bairro: "C", inside: false, closestMeters: 90)]),
+                                   alternativeClear: false, approximate: false)
+        r.setRoute(.done(near))
+        XCTAssertEqual(r.routeLevel, "near")
+        XCTAssertEqual(r.routeRiskText, "Passa perto de C.")
+
+        r.setRoute(.done(RouteAssessment(primary: .init(), alternativeClear: nil, approximate: false)))
+        XCTAssertEqual(r.routeLevel, "clear")
+        XCTAssertNil(r.routeZones)
+        XCTAssertFalse(r.hasRiskAlert)
+
+        r.setRoute(.noPickup)
+        XCTAssertEqual(r.routeRiskText, "Sem endereço de busca na oferta")
+        r.setRoute(.unverified)
+        XCTAssertEqual(r.routeRiskText, "Não verificado")
+    }
+
+    func testSeverityTakesTheWorseOfDestinationAndRoute() throws {
+        let r = makeRecord(hoursAgo: 0, in: try makeContext(), now: Date())
+        r.riskLevel = "near"
+        r.routeLevel = "inside"
+        XCTAssertEqual(r.riskSeverity, 2)
+        r.routeLevel = "clear"
+        XCTAssertEqual(r.riskSeverity, 1)
+    }
+
+    func testSaveByUIDTargetsOnlyThatRecordAndSurvivesAddressPurge() throws {
+        let context = try makeContext()
+        let now = Date()
+        let a = makeRecord(hoursAgo: 30, in: context, now: now)
+        let b = makeRecord(hoursAgo: 1, in: context, now: now)
+        try context.save()
+
+        OfferRecord.saveRisk(RiskAssessment(level: .inside(name: "Rocinha", bairro: "Rocinha"), approximate: false),
+                             uid: try XCTUnwrap(a.uid), in: context)
+        OfferRecord.saveRoute(.unverified, uid: try XCTUnwrap(a.uid), in: context)
+        XCTAssertEqual(a.riskLevel, "inside")
+        XCTAssertEqual(a.routeLevel, "unverified")
+        XCTAssertNil(b.riskLevel)                    // a outra oferta não é tocada
+        OfferRecord.saveRisk(nil, uid: UUID(), in: context)   // uid inexistente: não quebra
+        XCTAssertNil(b.riskLevel)
+
+        // A limpeza de endereços apaga endereço e texto, mas o resultado do alerta (dado público) fica.
+        OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now)
+        XCTAssertNil(a.destinationAddress)
+        XCTAssertEqual(a.riskLevel, "inside")
+        XCTAssertEqual(a.riskZone, "Rocinha")
+    }
+
     func testZeroMeansKeepForever() throws {
         let container = try ModelContainer(for: OfferRecord.self,
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))

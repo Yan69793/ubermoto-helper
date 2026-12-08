@@ -28,6 +28,16 @@ final class OfferRecord {
     /// Liga a notificação ao registro, para o botão "Aceitei" achar a oferta certa.
     var uid: UUID?
 
+    // Alerta de área de risco (fases 1 e 2). Nome de comunidade é dado público do IPP, não do passageiro,
+    // então estes campos não entram na limpeza de endereços. Opcionais: registro antigo fica nil.
+    var riskLevel: String?       // inside | near | clear | outside | unverified (destino)
+    var riskZone: String?        // "Nome, Bairro" da área do destino
+    var riskMeters: Double?      // distância da borda quando near
+    var riskApproximate: Bool?   // a Apple só achou o bairro
+    var routeLevel: String?      // inside | near | clear | unverified | nopickup (trajeto de carro)
+    var routeZones: String?      // áreas tocadas pelo trajeto, separadas por " | "
+    var routeAltClear: Bool?     // existe rota alternativa sem nenhuma área
+
     init(analysis a: OfferAnalysis, costPerKm: Double, rawText: String, date: Date = .now) {
         self.date = date
         fare = a.offer.fare
@@ -50,6 +60,102 @@ final class OfferRecord {
 
     var verdict: Verdict { Verdict(rawValue: verdictRaw) ?? .yellow }
     var isAccepted: Bool { accepted == true }
+
+    // MARK: Alerta de risco
+
+    private static func place(_ name: String, _ bairro: String) -> String {
+        bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)"
+    }
+
+    /// Guarda o resultado da checagem do destino. nil = não deu para verificar.
+    func setRisk(_ r: RiskAssessment?) {
+        riskApproximate = r?.approximate
+        riskZone = nil
+        riskMeters = nil
+        guard let r else { riskLevel = "unverified"; return }
+        switch r.level {
+        case .inside(let name, let bairro):
+            riskLevel = "inside"; riskZone = Self.place(name, bairro)
+        case .near(let name, let bairro, let meters):
+            riskLevel = "near"; riskZone = Self.place(name, bairro); riskMeters = meters
+        case .clear: riskLevel = "clear"
+        case .outsideCoverage: riskLevel = "outside"
+        }
+    }
+
+    /// Guarda o resultado da checagem do trajeto. Estado provisório (.idle, .checking) não é gravado.
+    func setRoute(_ status: MonitorController.RouteStatus) {
+        switch status {
+        case .idle, .checking:
+            break
+        case .noPickup:
+            routeLevel = "nopickup"; routeZones = nil; routeAltClear = nil
+        case .unverified:
+            routeLevel = "unverified"; routeZones = nil; routeAltClear = nil
+        case .done(let a):
+            let hits = a.primary.hits
+            routeLevel = hits.isEmpty ? "clear" : (a.primary.entersAny ? "inside" : "near")
+            routeZones = hits.isEmpty ? nil : hits.map { Self.place($0.name, $0.bairro) }.joined(separator: " | ")
+            routeAltClear = a.alternativeClear
+        }
+    }
+
+    /// 0 = sem alerta, 1 = perto, 2 = dentro. O maior entre o destino e o trajeto.
+    var riskSeverity: Int {
+        func rank(_ level: String?) -> Int { level == "inside" ? 2 : level == "near" ? 1 : 0 }
+        return max(rank(riskLevel), rank(routeLevel))
+    }
+    var hasRiskAlert: Bool { riskSeverity > 0 }
+
+    /// Texto do destino para o detalhe do histórico. nil = a checagem não rodou nesta oferta.
+    var destinationRiskText: String? {
+        guard let riskLevel else { return nil }
+        let zone = riskZone ?? "área mapeada"
+        let approx = riskApproximate == true ? " (endereço aproximado)" : ""
+        switch riskLevel {
+        case "inside": return "Dentro de \(zone)\(approx)"
+        case "near": return "Perto de \(zone), a \(Int((riskMeters ?? RiskZoneIndex.nearMeters).rounded())) m\(approx)"
+        case "clear": return "Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m\(approx)"
+        case "outside": return "Fora do município do Rio, sem mapa"
+        default: return "Não verificado"
+        }
+    }
+
+    /// Texto do trajeto de carro para o detalhe do histórico. nil = a checagem não rodou nesta oferta.
+    var routeRiskText: String? {
+        guard let routeLevel else { return nil }
+        let zones = routeZones ?? "área mapeada"
+        let alt = routeAltClear == true && riskSeverity > 0 ? " Há rota alternativa fora das áreas." : ""
+        switch routeLevel {
+        case "inside": return "Passa por \(zones).\(alt)"
+        case "near": return "Passa perto de \(zones).\(alt)"
+        case "clear": return "Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do trajeto de carro"
+        case "nopickup": return "Sem endereço de busca na oferta"
+        default: return "Não verificado"
+        }
+    }
+
+    @MainActor
+    static func record(uid: UUID, in context: ModelContext) -> OfferRecord? {
+        let wanted: UUID? = uid
+        var d = FetchDescriptor<OfferRecord>(predicate: #Predicate { $0.uid == wanted })
+        d.fetchLimit = 1
+        return try? context.fetch(d).first
+    }
+
+    @MainActor
+    static func saveRisk(_ risk: RiskAssessment?, uid: UUID, in context: ModelContext) {
+        guard let r = record(uid: uid, in: context) else { return }
+        r.setRisk(risk)
+        try? context.save()
+    }
+
+    @MainActor
+    static func saveRoute(_ status: MonitorController.RouteStatus, uid: UUID, in context: ModelContext) {
+        guard let r = record(uid: uid, in: context) else { return }
+        r.setRoute(status)
+        try? context.save()
+    }
 
     /// Resumo do histórico. Função pura para teste: a view só escolhe quais registros entram.
     struct Summary: Equatable {
