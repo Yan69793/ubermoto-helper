@@ -21,7 +21,9 @@ struct MonitorView: View {
 
                     if let analysis = monitor.lastAnalysis {
                         AnalysisCard(analysis: analysis, date: monitor.lastAnalysisDate,
-                                     risk: monitor.lastRisk, riskUnverified: monitor.lastRiskUnverified)
+                                     risk: monitor.lastRisk, riskUnverified: monitor.lastRiskUnverified,
+                                     accepted: monitor.lastRecordUID == nil ? nil : monitor.lastAccepted,
+                                     onToggleAccepted: { monitor.toggleLastAccepted() })
                     } else {
                         ContentUnavailableView("Nenhuma oferta ainda",
                                                systemImage: "text.viewfinder",

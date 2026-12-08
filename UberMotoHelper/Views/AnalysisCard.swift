@@ -16,6 +16,9 @@ struct AnalysisCard: View {
     var date: Date?
     var risk: RiskAssessment? = nil
     var riskUnverified = false
+    /// nil = oferta sem registro (teste manual): o botão não aparece.
+    var accepted: Bool? = nil
+    var onToggleAccepted: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -75,6 +78,16 @@ struct AnalysisCard: View {
                     metric("Km total", "\(analysis.totalKm.br()) km")
                     metric("Custo total", analysis.totalCost.brl)
                 }
+            }
+
+            if let accepted, let onToggleAccepted {
+                Button(action: onToggleAccepted) {
+                    Label(accepted ? "Aceita (toque para desmarcar)" : "Aceitei esta corrida",
+                          systemImage: accepted ? "checkmark.circle.fill" : "checkmark.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(accepted ? .green : .accentColor)
             }
 
             if let date {

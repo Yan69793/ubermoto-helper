@@ -9,6 +9,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     /// Toque na notificação "Captura parou". Chamado na main thread.
     var onRestartTapped: (@MainActor () -> Void)?
+    /// Botão "Aceitei" da notificação de oferta, com o uid do registro. Chamado na main thread.
+    var onAcceptTapped: (@MainActor (UUID) -> Void)?
+    static let acceptAction = "aceitei"
+    static let riskCategory = "risco"
 
     /// Precisa rodar no lançamento do app: o toque numa notificação só chega se o delegate já estiver posto.
     func installDelegate() {
@@ -17,9 +21,15 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         // O corpo tem o endereço do passageiro. Com "Mostrar pré-visualizações: Quando desbloqueado"
         // (Ajustes > Notificações), a tela bloqueada mostra só este texto.
         center.setNotificationCategories([
-            UNNotificationCategory(identifier: Self.category, actions: [], intentIdentifiers: [],
+            // "Aceitei" sem abrir o app: o sistema entrega a ação em segundo plano.
+            UNNotificationCategory(identifier: Self.category,
+                                   actions: [UNNotificationAction(identifier: Self.acceptAction, title: "Aceitei",
+                                                                  options: [])],
+                                   intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
-            UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: [])
+            UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.riskCategory, actions: [], intentIdentifiers: [],
+                                   hiddenPreviewsBodyPlaceholder: "Área de risco", options: [])
         ])
     }
 
@@ -66,7 +76,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.sound = sound ? .default : nil
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
-        content.categoryIdentifier = Self.category
+        content.categoryIdentifier = Self.riskCategory
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -84,12 +94,19 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard response.notification.request.content.categoryIdentifier == Self.captureCategory,
+        let content = response.notification.request.content
+        if response.actionIdentifier == Self.acceptAction,
+           let raw = content.userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw) {
+            await MainActor.run { self.onAcceptTapped?(uid) }
+            return
+        }
+        guard content.categoryIdentifier == Self.captureCategory,
               response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         await MainActor.run { self.onRestartTapped?() }
     }
 
-    func notify(_ a: OfferAnalysis, sound: Bool) {
+    /// `recordUID` = registro do histórico desta oferta. Sem ele (teste manual), o botão "Aceitei" não aparece.
+    func notify(_ a: OfferAnalysis, sound: Bool, recordUID: UUID? = nil) {
         let content = UNMutableNotificationContent()
         let marker: String = switch a.verdict {
         case .green: "🟢"
@@ -116,7 +133,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         // .timeSensitive exige a capability Time Sensitive Notifications; sem ela cai para .active em silêncio.
         content.interruptionLevel = a.verdict == .red ? .passive : .active
         content.threadIdentifier = "ofertas"
-        content.categoryIdentifier = Self.category
+        if let recordUID {
+            content.categoryIdentifier = Self.category
+            content.userInfo = ["recordUID": recordUID.uuidString]
+        } else {
+            content.categoryIdentifier = "oferta-teste"   // sem categoria registrada: sem botão "Aceitei"
+        }
 
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)

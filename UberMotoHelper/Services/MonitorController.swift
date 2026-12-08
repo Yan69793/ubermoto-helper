@@ -3,6 +3,23 @@ import Observation
 import SwiftData
 import UIKit
 
+/// uids marcados como aceitos enquanto o banco ainda não estava aberto. Sobrevive a o app ser encerrado.
+enum PendingAccepts {
+    private static let key = "pendingAcceptedUIDs"
+
+    static func add(_ uid: UUID) {
+        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        if !list.contains(uid.uuidString) { list.append(uid.uuidString) }
+        UserDefaults.standard.set(Array(list.suffix(50)), forKey: key)
+    }
+
+    static func drain() -> [UUID] {
+        let list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        UserDefaults.standard.removeObject(forKey: key)
+        return list.compactMap(UUID.init(uuidString:))
+    }
+}
+
 /// Liga captura -> processador -> cálculo -> notificação -> histórico. É o único estado que as views observam.
 @MainActor
 @Observable
@@ -43,6 +60,7 @@ final class MonitorController {
         capture.onCaptureLost = { [weak self] afterResume in self?.captureLost(afterResume: afterResume) }
         NotificationService.shared.installDelegate()
         NotificationService.shared.onRestartTapped = { [weak self] in self?.restartFromNotification() }
+        NotificationService.shared.onAcceptTapped = { [weak self] uid in self?.setAccepted(true, uid: uid) }
         // Com código no iPhone, este aviso chega logo depois do desbloqueio. Sem código, não chega:
         // nesse caso só a notificação "Captura parou" cobre.
         unlockObserver = NotificationCenter.default.addObserver(
@@ -60,6 +78,7 @@ final class MonitorController {
 
     func attach(_ context: ModelContext) {
         modelContext = context
+        applyPendingAccepts()
         purgeOldAddresses()
     }
 
@@ -171,13 +190,49 @@ final class MonitorController {
         lastAnalysisDate = .now
         if !simulated { offersSeen += 1 }
 
+        // Grava antes de notificar: o botão "Aceitei" da notificação precisa do uid do registro.
+        var record: OfferRecord?
+        if !simulated, let modelContext {
+            let r = OfferRecord(analysis: analysis, costPerKm: settings.costPerKm, rawText: output.rawText)
+            modelContext.insert(r)
+            try? modelContext.save()
+            record = r
+        }
+        lastRecordUID = record?.uid
+        lastAccepted = false
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-            NotificationService.shared.notify(analysis, sound: SettingsStore.soundEnabled)
+            NotificationService.shared.notify(analysis, sound: SettingsStore.soundEnabled, recordUID: record?.uid)
         }
         checkRisk(of: analysis)
-        if !simulated, let modelContext {
-            modelContext.insert(OfferRecord(analysis: analysis, costPerKm: settings.costPerKm, rawText: output.rawText))
-            try? modelContext.save()
+    }
+
+    // MARK: Corrida aceita
+
+    /// Registro da última oferta. nil em oferta simulada (teste manual não entra no histórico).
+    private(set) var lastRecordUID: UUID?
+    private(set) var lastAccepted = false
+
+    /// Botão "Aceitei" do cartão. Alterna.
+    func toggleLastAccepted() {
+        guard let uid = lastRecordUID else { return }
+        setAccepted(!lastAccepted, uid: uid)
+    }
+
+    /// Vale para o cartão e para o botão da notificação. Sem contexto ainda (app aberto em segundo plano
+    /// só para tratar a ação), guarda o uid e aplica em `attach`.
+    func setAccepted(_ value: Bool, uid: UUID) {
+        if let modelContext, OfferRecord.setAccepted(value, uid: uid, in: modelContext) {
+            if uid == lastRecordUID { lastAccepted = value }
+        } else if value {
+            PendingAccepts.add(uid)
+        }
+    }
+
+    private func applyPendingAccepts() {
+        guard let modelContext else { return }
+        for uid in PendingAccepts.drain() {
+            OfferRecord.setAccepted(true, uid: uid, in: modelContext)
+            if uid == lastRecordUID { lastAccepted = true }
         }
     }
 

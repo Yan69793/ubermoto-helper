@@ -2,22 +2,46 @@ import SwiftData
 import SwiftUI
 
 struct HistoryView: View {
-    @Query(sort: \OfferRecord.date, order: .reverse) private var records: [OfferRecord]
+    @Query(sort: \OfferRecord.date, order: .reverse) private var allRecords: [OfferRecord]
     @Environment(\.modelContext) private var context
+    /// Padrão "Aceitas": o resumo é das corridas feitas, não de tudo que passou pela tela.
+    @AppStorage("historyShowAll") private var showAll = false
+
+    private var records: [OfferRecord] { showAll ? allRecords : allRecords.filter(\.isAccepted) }
 
     var body: some View {
         NavigationStack {
             List {
+                Picker("Mostrar", selection: $showAll) {
+                    Text("Aceitas").tag(false)
+                    Text("Todas as ofertas").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+
                 if !records.isEmpty { summary }
                 ForEach(records) { record in
                     NavigationLink { detail(record) } label: { row(record) }
+                        .swipeActions(edge: .leading) {
+                            Button(record.isAccepted ? "Desmarcar" : "Aceitei",
+                                   systemImage: record.isAccepted ? "xmark.circle" : "checkmark.circle") {
+                                record.accepted = record.isAccepted ? nil : true
+                                try? context.save()
+                            }
+                            .tint(record.isAccepted ? .gray : .green)
+                        }
                 }
                 .onDelete { offsets in offsets.map { records[$0] }.forEach(context.delete) }
             }
             .overlay {
                 if records.isEmpty {
-                    ContentUnavailableView("Histórico vazio", systemImage: "clock",
-                                           description: Text("As ofertas analisadas aparecem aqui."))
+                    if showAll {
+                        ContentUnavailableView("Histórico vazio", systemImage: "clock",
+                                               description: Text("As ofertas analisadas aparecem aqui."))
+                    } else {
+                        ContentUnavailableView("Nenhuma corrida aceita", systemImage: "checkmark.circle",
+                                               description: Text("Toque em \"Aceitei\" na notificação ou no cartão. Em \"Todas as ofertas\", arraste uma oferta para a direita para marcar."))
+                    }
                 }
             }
             .navigationTitle("Histórico")
@@ -25,20 +49,26 @@ struct HistoryView: View {
     }
 
     private var summary: some View {
-        let total = Double(records.count)
-        let green = Double(records.filter { $0.verdict == .green }.count)
-        let avgPickupCost = records.map(\.pickupCost).reduce(0, +) / total
-        let avgPerKm = records.map(\.revenuePerKm).reduce(0, +) / total
-        return Section("Resumo") {
-            LabeledContent("Ofertas", value: "\(records.count)")
-            LabeledContent("Verdes", value: "\(Int((green / total * 100).rounded()))%")
-            LabeledContent("Custo médio até o passageiro", value: avgPickupCost.brl)
-            LabeledContent("R$/km total médio", value: avgPerKm.brl)
+        let s = OfferRecord.summary(of: records)
+        return Section(showAll ? "Resumo de todas as ofertas" : "Resumo das corridas aceitas") {
+            LabeledContent(showAll ? "Ofertas" : "Corridas", value: "\(s.count)")
+            if showAll {
+                LabeledContent("Aceitas", value: "\(allRecords.filter(\.isAccepted).count)")
+            } else {
+                LabeledContent("Ganho bruto", value: s.totalFare.brl)
+                LabeledContent("Lucro estimado", value: s.totalProfit.brl)
+            }
+            LabeledContent("Verdes", value: "\(Int((s.greenShare * 100).rounded()))%")
+            LabeledContent("Custo médio até o passageiro", value: s.avgPickupCost.brl)
+            LabeledContent("R$/km total médio", value: s.avgRevenuePerKm.brl)
         }
     }
 
     private func row(_ r: OfferRecord) -> some View {
         HStack {
+            if r.isAccepted {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
+            }
             Circle().fill(r.verdict.color).frame(width: 10, height: 10)
             VStack(alignment: .leading) {
                 Text("\(r.fare.brl) · \(r.revenuePerKm.brl)/km").font(.body.weight(.semibold)).monospacedDigit()
