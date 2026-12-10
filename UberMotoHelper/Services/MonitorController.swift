@@ -71,7 +71,10 @@ final class MonitorController {
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
-    /// Desde quando a captura está fora sem o motorista ter pedido stop.
+    /// Há uma queda aberta (a captura caiu sem o motorista pedir stop e ainda não voltou).
+    @ObservationIgnored private var dropOpen = false
+    /// Início do tempo cego da queda aberta: o desbloqueio, ou a própria queda se o aparelho já estava
+    /// desbloqueado. nil enquanto o aparelho segue bloqueado, para tela apagada não contar como falha.
     @ObservationIgnored private var blindSince: Date?
     /// A subida em curso veio do religamento automático (true) ou do seletor (false).
     @ObservationIgnored private var startIsResume = false
@@ -141,7 +144,9 @@ final class MonitorController {
 
     func stop() {
         resetRecovery()
-        blindSince = nil          // parada pedida pelo motorista não é tempo cego
+        if dropOpen { metrics.record(.dropClosedByStop) }   // parada pedida pelo motorista não é tempo cego
+        dropOpen = false
+        blindSince = nil
         capture.stop()
         metrics.flush()
     }
@@ -153,8 +158,10 @@ final class MonitorController {
         if newState == .running {
             waitingForUnlock = false
             NotificationService.shared.clearCaptureStopped()
-            if let since = blindSince {
-                metrics.record(.captureBack(blindSeconds: Date.now.timeIntervalSince(since), automatic: startIsResume))
+            if dropOpen {
+                let blind = blindSince.map { Date.now.timeIntervalSince($0) } ?? 0
+                metrics.record(.captureBack(blindSeconds: blind, automatic: startIsResume))
+                dropOpen = false
                 blindSince = nil
             }
         }
@@ -172,7 +179,10 @@ final class MonitorController {
     private func captureLost(afterResume: Bool) {
         if !afterResume {
             metrics.record(.streamDrop)
-            if blindSince == nil { blindSince = .now }
+            if !dropOpen {
+                dropOpen = true
+                blindSince = UIApplication.shared.isProtectedDataAvailable ? .now : nil
+            }
         }
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
@@ -202,6 +212,7 @@ final class MonitorController {
     }
 
     private func deviceUnlocked() {
+        if dropOpen && blindSince == nil { blindSince = .now }
         guard waitingForUnlock else { return }
         tryResume()
     }
