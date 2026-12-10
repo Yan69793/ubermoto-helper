@@ -29,10 +29,25 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     /// sistema encerrou o stream) ou quando uma tentativa de `resume()` falha (`afterResume` = true).
     var onCaptureLost: (@MainActor (_ afterResume: Bool) -> Void)?
 
+    /// Lote de contagem de quadros para a telemetria, chamado na fila de captura a cada `statsInterval`
+    /// e quando o stream para. Conta TODOS os quadros, antes do filtro de quadro completo.
+    struct FrameStats: Sendable {
+        var complete = 0, idle = 0, other = 0
+        /// Maior intervalo entre dois quadros quaisquer, e entre dois quadros completos, em segundos.
+        var longestGapAny: Double = 0, longestGapComplete: Double = 0
+    }
+    var onFrameStats: (@Sendable (FrameStats) -> Void)?
+
     private let sampleQueue = DispatchQueue(label: "ubermoto.capture", qos: .userInitiated)
     /// Até 2 frames por segundo seguem para o processador. Só lido e escrito na sampleQueue (serial).
     private let minFrameGap: CFTimeInterval = 0.5
     private var lastFrameTime: CFTimeInterval = 0
+    // Telemetria, só na sampleQueue. 0 = ainda sem quadro nesta subida do stream.
+    private let statsInterval: CFTimeInterval = 10
+    private var stats = FrameStats()
+    private var statsSince: CFTimeInterval = 0
+    private var lastAnyFrameAt: CFTimeInterval = 0
+    private var lastCompleteFrameAt: CFTimeInterval = 0
 
     #if canImport(ScreenCaptureKit)
     // Estado só tocado na main thread. Os callbacks do picker e do stream chegam em outras threads
@@ -87,6 +102,7 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
         lastFilter = nil
         let current = stream
         stream = nil
+        if current != nil { sampleQueue.async { [weak self] in self?.flushStats(closing: true) } }
         Task { try? await current?.stopCapture() }
         SCContentSharingPicker.shared.remove(self)
         SCContentSharingPicker.shared.isActive = false
@@ -122,6 +138,7 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
                     return
                 }
                 self.resuming = false
+                self.sampleQueue.async { [weak self] in self?.resetStatsClock() }
                 self.onStateChange?(.running)
             } catch {
                 if self.stream === stream { self.stream = nil }
@@ -138,6 +155,7 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     private func streamDidStop(_ stream: SCStream, error: Error) {
         guard self.stream === stream else { return }
         self.stream = nil
+        sampleQueue.async { [weak self] in self?.flushStats(closing: true) }
         // -3824 = missingBackgroundMode: falta "screen-capture" em UIBackgroundModes.
         // Bloquear a tela costuma derrubar o stream (iOS 27 tem SCStreamError.systemStoppedStream).
         onStateChange?(.failed("A captura parou: \(error.localizedDescription). Tento religar ao desbloquear."))
@@ -189,21 +207,64 @@ extension ScreenCaptureService: SCStreamDelegate {
 
 extension ScreenCaptureService: SCStreamOutput {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid, isCompleteFrame(sampleBuffer),
-              let pixelBuffer = sampleBuffer.imageBuffer else { return }
+        guard type == .screen, sampleBuffer.isValid else { return }
+        let status = frameStatus(sampleBuffer)
         let now = CACurrentMediaTime()
+        countFrame(status, at: now)
+        guard status == .complete, let pixelBuffer = sampleBuffer.imageBuffer else { return }
         guard now - lastFrameTime >= minFrameGap else { return }
         lastFrameTime = now
         onFrame?(pixelBuffer)
     }
 
     /// O SCStream manda frames "idle" quando nada mudou na tela. Só os completos têm imagem nova.
-    private func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {
+    private func frameStatus(_ sampleBuffer: CMSampleBuffer) -> SCFrameStatus? {
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]],
-              let raw = attachments.first?[.status] as? Int,
-              let status = SCFrameStatus(rawValue: raw) else { return false }
-        return status == .complete
+              let raw = attachments.first?[.status] as? Int else { return nil }
+        return SCFrameStatus(rawValue: raw)
+    }
+
+    // MARK: Telemetria (só na sampleQueue)
+
+    private func countFrame(_ status: SCFrameStatus?, at now: CFTimeInterval) {
+        if statsSince == 0 { statsSince = now }
+        if lastAnyFrameAt > 0 { stats.longestGapAny = max(stats.longestGapAny, now - lastAnyFrameAt) }
+        lastAnyFrameAt = now
+        switch status {
+        case .complete?:
+            stats.complete += 1
+            if lastCompleteFrameAt > 0 {
+                stats.longestGapComplete = max(stats.longestGapComplete, now - lastCompleteFrameAt)
+            }
+            lastCompleteFrameAt = now
+        case .idle?:
+            stats.idle += 1
+        default:
+            stats.other += 1
+        }
+        if now - statsSince >= statsInterval { flushStats(closing: false) }
+    }
+
+    /// `closing` = o stream parou: o silêncio desde o último quadro também conta.
+    private func flushStats(closing: Bool) {
+        let now = CACurrentMediaTime()
+        if closing {
+            if lastAnyFrameAt > 0 { stats.longestGapAny = max(stats.longestGapAny, now - lastAnyFrameAt) }
+            if lastCompleteFrameAt > 0 { stats.longestGapComplete = max(stats.longestGapComplete, now - lastCompleteFrameAt) }
+        }
+        let batch = stats
+        stats = FrameStats()
+        statsSince = closing ? 0 : now
+        if closing { lastAnyFrameAt = 0; lastCompleteFrameAt = 0 }
+        if batch.complete + batch.idle + batch.other > 0 || batch.longestGapAny > 0 { onFrameStats?(batch) }
+    }
+
+    /// Stream novo: o intervalo até o primeiro quadro não é silêncio do stream anterior.
+    private func resetStatsClock() {
+        statsSince = 0
+        lastAnyFrameAt = 0
+        lastCompleteFrameAt = 0
     }
 }
 #endif
