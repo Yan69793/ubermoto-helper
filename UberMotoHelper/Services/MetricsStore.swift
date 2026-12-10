@@ -91,10 +91,16 @@ final class MetricsStore: @unchecked Sendable {
         }
     }
 
+    /// Arquivo do dia que existe mas não decodifica é renomeado para `<dia>.ilegivel-<instante>.txt`,
+    /// para o próximo save não apagar a evidência. O dia recomeça do zero.
     private static func load(day: String, from directory: URL?) -> CaptureMetrics? {
-        guard let directory,
-              let data = try? Data(contentsOf: directory.appendingPathComponent(day + ".json")) else { return nil }
-        return try? JSONDecoder().decode(CaptureMetrics.self, from: data)
+        guard let directory else { return nil }
+        let file = directory.appendingPathComponent(day + ".json")
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        if let metrics = try? JSONDecoder().decode(CaptureMetrics.self, from: data) { return metrics }
+        let aside = directory.appendingPathComponent("\(day).ilegivel-\(Int(Date().timeIntervalSince1970)).txt")
+        try? FileManager.default.moveItem(at: file, to: aside)
+        return nil
     }
 
     static func defaultDirectory() -> URL? {
