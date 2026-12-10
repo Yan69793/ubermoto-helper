@@ -71,11 +71,21 @@ final class MonitorController {
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
+    @ObservationIgnored private var lockObserver: NSObjectProtocol?
     /// Há uma queda aberta (a captura caiu sem o motorista pedir stop e ainda não voltou).
-    @ObservationIgnored private var dropOpen = false
-    /// Início do tempo cego da queda aberta: o desbloqueio, ou a própria queda se o aparelho já estava
-    /// desbloqueado. nil enquanto o aparelho segue bloqueado, para tela apagada não contar como falha.
+    /// Também fica em UserDefaults: queda aberta quando o app morre conta como queda sem volta no próximo início.
+    @ObservationIgnored private var dropOpen = false {
+        didSet { UserDefaults.standard.set(dropOpen, forKey: Self.openDropKey) }
+    }
+    /// Início do tempo cego da queda aberta. Começa na queda, é anulado pelo aviso de bloqueio e recomeça
+    /// no desbloqueio. Assim a tela bloqueada não conta como falha da captura.
     @ObservationIgnored private var blindSince: Date?
+    /// A queda aberta viu bloqueio ou desbloqueio. Sem isso, e sem senha já observada no aparelho,
+    /// não dá para saber se o tempo foi de tela bloqueada, e a volta conta à parte.
+    @ObservationIgnored private var dropSawLock = false
+    private static let openDropKey = "telemetryOpenDrop"
+    /// O aviso de bloqueio já chegou alguma vez: o iPhone tem senha e os avisos são confiáveis.
+    private static let passcodeSeenKey = "telemetryPasscodeSeen"
     /// A subida em curso veio do religamento automático (true) ou do seletor (false).
     @ObservationIgnored private var startIsResume = false
     private static let maxAutoAttempts = 3
@@ -97,6 +107,16 @@ final class MonitorController {
             forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.deviceUnlocked() }
+        }
+        // Só para a telemetria: com senha, chega alguns segundos depois do bloqueio.
+        lockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.deviceLocked() }
+        }
+        if UserDefaults.standard.bool(forKey: Self.openDropKey) {
+            metrics.record(.dropAbandoned)          // app encerrado com a captura caída
+            UserDefaults.standard.set(false, forKey: Self.openDropKey)
         }
         processor.onOffer = { [weak self] output in
             Task { @MainActor in self?.handle(output) }
@@ -144,10 +164,7 @@ final class MonitorController {
 
     func stop() {
         resetRecovery()
-        if dropOpen { metrics.record(.dropClosedByStop) }   // parada pedida pelo motorista não é tempo cego
-        dropOpen = false
-        blindSince = nil
-        capture.stop()
+        capture.stop()            // vai para .idle, que fecha a queda aberta como sem volta
         metrics.flush()
     }
 
@@ -160,11 +177,22 @@ final class MonitorController {
             NotificationService.shared.clearCaptureStopped()
             if dropOpen {
                 let blind = blindSince.map { Date.now.timeIntervalSince($0) } ?? 0
-                metrics.record(.captureBack(blindSeconds: blind, automatic: startIsResume))
-                dropOpen = false
-                blindSince = nil
+                let verifiable = dropSawLock || UserDefaults.standard.bool(forKey: Self.passcodeSeenKey)
+                metrics.record(verifiable ? .captureBack(blindSeconds: blind, automatic: startIsResume)
+                                          : .captureBackUnverified(seconds: blind, automatic: startIsResume))
+                closeDrop()
             }
+        } else if newState == .idle, dropOpen {
+            // Parar, ou o seletor cancelado depois de uma queda: a captura não voltou.
+            metrics.record(.dropAbandoned)
+            closeDrop()
         }
+    }
+
+    private func closeDrop() {
+        dropOpen = false
+        dropSawLock = false
+        blindSince = nil
     }
 
     private func resetRecovery() {
@@ -181,7 +209,9 @@ final class MonitorController {
             metrics.record(.streamDrop)
             if !dropOpen {
                 dropOpen = true
-                blindSince = UIApplication.shared.isProtectedDataAvailable ? .now : nil
+                let unlocked = UIApplication.shared.isProtectedDataAvailable
+                dropSawLock = !unlocked
+                blindSince = unlocked ? .now : nil
             }
         }
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
@@ -211,8 +241,19 @@ final class MonitorController {
         }
     }
 
+    /// Telemetria: a tela bloqueada não é tempo cego. Zera o início até o desbloqueio.
+    private func deviceLocked() {
+        UserDefaults.standard.set(true, forKey: Self.passcodeSeenKey)
+        guard dropOpen else { return }
+        dropSawLock = true
+        blindSince = nil
+    }
+
     private func deviceUnlocked() {
-        if dropOpen && blindSince == nil { blindSince = .now }
+        if dropOpen {
+            dropSawLock = true
+            blindSince = .now     // sempre recomeça: a queda pode ter sido o próprio bloqueio
+        }
         guard waitingForUnlock else { return }
         tryResume()
     }
