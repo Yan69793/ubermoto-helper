@@ -50,13 +50,24 @@ final class CaptureMetricsTests: XCTestCase {
         m.record(.resumeAttempt)
         m.record(.captureBack(blindSeconds: 42, automatic: true))
         m.record(.captureBack(blindSeconds: 300, automatic: false))
-        m.record(.dropClosedByStop)
+        m.record(.dropAbandoned)
         XCTAssertEqual(m.value(.blindSecondsAuto), 42)
         XCTAssertEqual(m.value(.blindSecondsManual), 300)
         XCTAssertEqual(m.value(.longestBlind), 300)
         XCTAssertEqual(m.value(.captureBackAuto), 1)
         XCTAssertEqual(m.value(.captureBackManual), 1)
-        XCTAssertEqual(m.value(.dropClosedByStop), 1)
+        XCTAssertEqual(m.value(.dropAbandoned), 1)
+    }
+
+    /// iPhone sem senha: a volta conta, mas o tempo fica fora do tempo cego (achado da 2ª revisão de 10/12).
+    func testUnverifiedReturnIsNotBlindTime() {
+        var m = CaptureMetrics(day: "2026-12-10")
+        m.record(.captureBackUnverified(seconds: 600, automatic: true))
+        XCTAssertEqual(m.value(.captureBackAuto), 1)
+        XCTAssertEqual(m.value(.backUnverified), 1)
+        XCTAssertEqual(m.value(.secondsUnverified), 600)
+        XCTAssertEqual(m.value(.blindSecondsAuto), 0)
+        XCTAssertEqual(m.value(.longestBlind), 0)
     }
 
     /// Almoço com a captura caída: volta depois de 40 min não vira tempo cego (achado Alto da revisão de 10/12).

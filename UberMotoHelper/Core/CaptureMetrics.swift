@@ -22,8 +22,11 @@ enum CaptureEvent: Equatable, Sendable {
     /// `blindSeconds` conta a partir do desbloqueio (ou da queda, se o aparelho já estava desbloqueado),
     /// para o tempo com a tela bloqueada não virar falha da captura.
     case captureBack(blindSeconds: Double, automatic: Bool)
-    /// A queda terminou com "Parar", sem a captura voltar.
-    case dropClosedByStop
+    /// Volta de uma queda sem bloqueio nem desbloqueio observado, num iPhone em que o aviso de bloqueio
+    /// nunca chegou (provavelmente sem senha). Pode ter sido tela bloqueada, então não soma no tempo cego.
+    case captureBackUnverified(seconds: Double, automatic: Bool)
+    /// A queda terminou sem a captura voltar: Parar, seletor cancelado ou app encerrado.
+    case dropAbandoned
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
 }
@@ -37,7 +40,8 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case offerDelivered, offerRepeated, missedByUser
         case consensusFirst, consensusConfirmed, consensusConflict
         case streamDrop, resumeAttempt, captureBackAuto, captureBackManual
-        case blindSecondsAuto, blindSecondsManual, backAfterLongBreak, dropClosedByStop
+        case blindSecondsAuto, blindSecondsManual, backAfterLongBreak, dropAbandoned
+        case backUnverified, secondsUnverified
     }
 
     enum Maximum: String, CaseIterable {
@@ -136,8 +140,12 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
                 add(automatic ? .blindSecondsAuto : .blindSecondsManual, seconds)
                 raise(.longestBlind, to: seconds)
             }
-        case .dropClosedByStop:
-            add(.dropClosedByStop)
+        case let .captureBackUnverified(seconds, automatic):
+            add(automatic ? .captureBackAuto : .captureBackManual)
+            add(.backUnverified)
+            add(.secondsUnverified, Swift.max(0, seconds))
+        case .dropAbandoned:
+            add(.dropAbandoned)
         case .missedByUser:
             add(.missedByUser)
         }
@@ -194,9 +202,10 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))",
             "Ofertas: \(count(.offerDelivered)) entregues ao cálculo, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
             "Consenso em sombra: \(count(.consensusFirst)) assinaturas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos (conflito não é erro)",
-            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), encerradas com Parar \(count(.dropClosedByStop))",
+            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned))",
             "Tempo cego desde o desbloqueio: \(seconds(value(.blindSecondsAuto))) até voltar sozinho, \(seconds(value(.blindSecondsManual))) até voltar pelo seletor, maior \(seconds(value(.longestBlind)))",
             "Voltas depois de pausa de mais de 30 min (fora do tempo cego): \(count(.backAfterLongBreak))",
+            "Voltas sem saber se a tela estava bloqueada (iPhone sem senha?): \(count(.backUnverified)), \(seconds(value(.secondsUnverified)))",
         ]
         for group in Group.allCases {
             let items = entries(group)
