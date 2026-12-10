@@ -202,10 +202,10 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))",
             "Ofertas: \(count(.offerDelivered)) entregues ao cálculo, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
             "Consenso em sombra: \(count(.consensusFirst)) assinaturas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos (conflito não é erro)",
-            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned))",
+            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned)) (contadas ao reabrir o app)",
             "Tempo cego desde o desbloqueio: \(seconds(value(.blindSecondsAuto))) até voltar sozinho, \(seconds(value(.blindSecondsManual))) até voltar pelo seletor, maior \(seconds(value(.longestBlind)))",
             "Voltas depois de pausa de mais de 30 min (fora do tempo cego): \(count(.backAfterLongBreak))",
-            "Voltas sem saber se a tela estava bloqueada (iPhone sem senha?): \(count(.backUnverified)), \(seconds(value(.secondsUnverified)))",
+            "Voltas não verificadas (mais de 1 min, ou bloqueio sem desbloqueio visto): \(count(.backUnverified)), \(seconds(value(.secondsUnverified)))",
         ]
         for group in Group.allCases {
             let items = entries(group)

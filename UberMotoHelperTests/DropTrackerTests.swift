@@ -93,6 +93,36 @@ final class DropTrackerTests: XCTestCase {
         XCTAssertFalse(d.isOpen)
     }
 
+    /// Limite do episódio curto com senha conhecida.
+    func testShortEpisodeBoundary() {
+        var d = DropTracker()
+        d.drop(at: at(0), unlocked: true)
+        XCTAssertNotNil(blind(d.back(at: at(59), automatic: true, passcodeKnown: true)))
+        d.drop(at: at(100), unlocked: true)
+        XCTAssertEqual(unverified(d.back(at: at(161), automatic: true, passcodeKnown: true)) ?? -1, 61, accuracy: 0.001)
+    }
+
+    /// Desbloqueio e depois bloqueio antes da volta: sem início medido, não verificado com zero.
+    func testUnlockThenLockBeforeBackIsUnverified() {
+        var d = DropTracker()
+        d.drop(at: at(0), unlocked: false)
+        d.unlocked(at: at(10))
+        d.locked()
+        let e = d.back(at: at(500), automatic: true, passcodeKnown: true)
+        XCTAssertNil(blind(e))
+        XCTAssertEqual(unverified(e), 0)
+    }
+
+    /// 4ª revisão: desbloqueio observado, religar falha, bloqueio e desbloqueio perdidos, volta 20 min depois.
+    func testLongReturnAfterObservedUnlockIsUnverified() {
+        var d = DropTracker()
+        d.drop(at: at(0), unlocked: false)
+        d.unlocked(at: at(5))
+        let e = d.back(at: at(1_205), automatic: false, passcodeKnown: true)
+        XCTAssertNil(blind(e))
+        XCTAssertEqual(unverified(e) ?? -1, 1_200, accuracy: 0.001)
+    }
+
     /// Avisos fora de queda não abrem episódio.
     func testLockAndUnlockWithoutDropAreIgnored() {
         var d = DropTracker()
