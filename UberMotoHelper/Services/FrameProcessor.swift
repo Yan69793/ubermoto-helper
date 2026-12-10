@@ -126,7 +126,8 @@ final class FrameProcessor: @unchecked Sendable {
             }
         }
         onMetric?(.ocrRun)
-        guard let reading = try? OCRService.read(pixelBuffer) else { onMetric?(.ocrFailure); return }
+        guard let reading = try? OCRService.read(pixelBuffer, options: .current()) else { onMetric?(.ocrFailure); return }
+        if let fallback = reading.fallback { onMetric?(.ocrFallback(fallback.rawValue)) }
         let lines = reading.lines
         let text = lines.joined(separator: "\n")
         // O parser já descarta linhas do próprio app (banner de notificação). Ver OfferParser.isOwnLine.
@@ -155,32 +156,77 @@ final class FrameProcessor: @unchecked Sendable {
 
     // MARK: - Detecção de mudança
 
+    /// Onde está o Y dentro de um pixel: tamanho do pixel no plano lido e deslocamento do byte usado.
+    struct LumaLayout: Equatable {
+        let bytesPerPixel: Int
+        /// Byte usado: o Y de 8 bits, o byte alto do Y de 16 bits (little-endian) ou, no BGRA, 0 (B, G, R em 0..2).
+        let byteOffset: Int
+        let isBGRA: Bool
+    }
+
+    /// Tamanho do pixel vem do formato, nunca de `bytesPerRow / width`: a linha pode ter padding de
+    /// alinhamento e a divisão dá o tamanho errado quando o padding passa de um pixel inteiro
+    /// (ex.: plano Y de largura 30 com linha de 64 bytes dá 2 e lê pixels deslocados).
+    static func lumaLayout(for format: OSType, planar: Bool) -> LumaLayout? {
+        switch format {
+        case kCVPixelFormatType_32BGRA:
+            return LumaLayout(bytesPerPixel: 4, byteOffset: 0, isBGRA: true)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_444YpCbCr8BiPlanarFullRange:
+            return LumaLayout(bytesPerPixel: 1, byteOffset: 0, isBGRA: false)
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarFullRange:
+            return LumaLayout(bytesPerPixel: 2, byteOffset: 1, isBGRA: false)
+        default:
+            return nil
+        }
+    }
+
+    /// Formato planar fora da lista (o do iOS 27 ainda não foi lido da telemetria): mantém o
+    /// comportamento antigo, mas limitado a Y de 1 ou 2 bytes, para não piorar o que já funciona.
+    static func fallbackPlanarLayout(bytesPerRow: Int, width: Int) -> LumaLayout {
+        let bytes = min(2, max(1, bytesPerRow / max(width, 1)))
+        return LumaLayout(bytesPerPixel: bytes, byteOffset: bytes - 1, isBGRA: false)
+    }
+
     /// Amostra uma grade de pixels e guarda a luminância. Custa microssegundos, não exige cópia do frame.
-    /// No iOS o SCStream não deixa escolher o formato (sem `pixelFormat`), então aceita os dois casos:
-    /// YUV planar (lê o plano Y, 8 ou 16 bits) e BGRA de 4 bytes. Serve só para detectar mudança na tela.
+    /// No iOS o SCStream não deixa escolher o formato (sem `pixelFormat`), então aceita YUV bi-planar de
+    /// 8 e 10 bits (lê o plano Y) e BGRA. Planar desconhecido usa `fallbackPlanarLayout`; contínuo
+    /// desconhecido fica sem assinatura, como antes. Serve só para detectar mudança na tela.
     static func lumaSignature(_ buffer: CVPixelBuffer, cols: Int = 24, rows: Int = 48) -> [UInt8] {
+        let planar = CVPixelBufferIsPlanar(buffer)
+        let known = lumaLayout(for: CVPixelBufferGetPixelFormatType(buffer), planar: planar)
+        guard known != nil || planar else { return [] }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        let planar = CVPixelBufferIsPlanar(buffer)
         let baseAddress = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer)
         guard let base = baseAddress else { return [] }
         let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
         let height = planar ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+        // Passo real da linha, com o padding. Nunca width × bytes por pixel.
         let bytesPerRow = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
         guard width > 0, height > 0 else { return [] }
-        let bytesPerPixel = max(1, bytesPerRow / width)
-        guard planar || bytesPerPixel >= 4 else { return [] }   // formato desconhecido: sem assinatura
+        let layout = known ?? fallbackPlanarLayout(bytesPerRow: bytesPerRow, width: width)
+        guard bytesPerRow >= width * layout.bytesPerPixel else { return [] }
         let ptr = base.assumingMemoryBound(to: UInt8.self)
         var out = [UInt8](); out.reserveCapacity(cols * rows)
         for r in 0..<rows {
             let y = min(height - 1, (r * height + height / 2) / rows)
             for c in 0..<cols {
                 let x = min(width - 1, (c * width + width / 2) / cols)
-                let p = ptr + y * bytesPerRow + x * bytesPerPixel
-                if planar {
-                    out.append(p[bytesPerPixel - 1])          // Y de 8 bits, ou byte alto do Y de 16 bits
+                let p = ptr + y * bytesPerRow + x * layout.bytesPerPixel
+                if layout.isBGRA {
+                    out.append(UInt8((29 * Int(p[0]) + 150 * Int(p[1]) + 77 * Int(p[2])) >> 8))
                 } else {
-                    out.append(UInt8((29 * Int(p[0]) + 150 * Int(p[1]) + 77 * Int(p[2])) >> 8))   // BGRA
+                    out.append(p[layout.byteOffset])
                 }
             }
         }
