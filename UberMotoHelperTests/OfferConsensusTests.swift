@@ -13,7 +13,11 @@ final class OfferConsensusTests: XCTestCase {
     func testSecondEqualReadingConfirmsWithDelay() {
         var c = OfferConsensus()
         XCTAssertEqual(c.observe(signature: "7.02|4.3", at: t0), .first)
-        XCTAssertEqual(c.observe(signature: "7.02|4.3", at: t0.addingTimeInterval(1.6)), .confirmed(delay: 1.6))
+        // Date guarda segundos em Double: 1,6 s volta como 1,6000000238. Compara com tolerância.
+        guard case let .confirmed(delay) = c.observe(signature: "7.02|4.3", at: t0.addingTimeInterval(1.6)) else {
+            return XCTFail("esperava confirmação")
+        }
+        XCTAssertEqual(delay, 1.6, accuracy: 0.001)
     }
 
     func testConfirmedOfferIsNotConfirmedAgain() {
