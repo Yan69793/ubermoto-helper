@@ -98,7 +98,8 @@ final class MetricsStore: @unchecked Sendable {
         let file = directory.appendingPathComponent(day + ".json")
         guard let data = try? Data(contentsOf: file) else { return nil }
         if let metrics = try? JSONDecoder().decode(CaptureMetrics.self, from: data) { return metrics }
-        let aside = directory.appendingPathComponent("\(day).ilegivel-\(Int(Date().timeIntervalSince1970)).txt")
+        let aside = directory.appendingPathComponent(
+            "\(day).ilegivel-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).txt")
         try? FileManager.default.moveItem(at: file, to: aside)
         return nil
     }

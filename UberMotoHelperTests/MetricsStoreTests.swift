@@ -40,6 +40,19 @@ final class MetricsStoreTests: XCTestCase {
         XCTAssertEqual(days.first { $0.day == "2026-11-01" }?.value(.ocrRun), 1)
     }
 
+    /// O arquivo de hoje pode estar até 30 s atrás da memória. A exportação traz o dia uma vez, com o valor novo.
+    func testExportReplacesStaleTodayFile() throws {
+        let store = MetricsStore(directory: directory)
+        store.record(.ocrRun)
+        store.flush()                       // arquivo de hoje com 1
+        store.record(.ocrRun)               // memória com 2, sem gravar (menos de 30 s)
+        let today = store.today().day
+        let days = try JSONDecoder().decode([CaptureMetrics].self, from: store.exportData())
+        let todays = days.filter { $0.day == today }
+        XCTAssertEqual(todays.count, 1)
+        XCTAssertEqual(todays.first?.value(.ocrRun), 2)
+    }
+
     func testUnreadableFileIsKeptAside() throws {
         let store = MetricsStore(directory: directory)
         let today = store.today().day
