@@ -27,6 +27,9 @@ final class OfferRecord {
     var accepted: Bool?
     /// Liga a notificação ao registro, para o botão "Aceitei" achar a oferta certa.
     var uid: UUID?
+    /// Conferência manual da leitura (pesquisa de 10/12/2026): "certa", "errada" ou nil (não conferida).
+    /// É a verdade de campo para medir quantas ofertas o OCR leu errado.
+    var readingLabel: String?
 
     // Alerta de área de risco (fases 1 e 2). Nome de comunidade é dado público do IPP, não do passageiro,
     // então estes campos não entram na limpeza de endereços. Opcionais: registro antigo fica nil.
@@ -237,4 +240,10 @@ final class OfferRecord {
         if changed { try? context.save() }
         return purged
     }
+}
+
+extension OfferRecord {
+    /// Valores de `readingLabel`.
+    static let readingRight = "certa"
+    static let readingWrong = "errada"
 }
