@@ -102,6 +102,17 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertEqual(total.entries(.rejection).first?.key, "sem motivo")
     }
 
+    func testMapLookupsGroupByKindOutcomeAndState() {
+        var m = CaptureMetrics(day: "2026-12-10")
+        m.record(.mapLookup(kind: "geocodificacao", outcome: "erro MKErrorDomain 4", background: true))
+        m.record(.mapLookup(kind: "geocodificacao", outcome: "erro MKErrorDomain 4", background: true))
+        m.record(.mapLookup(kind: "rota", outcome: "ok", background: false))
+        let items = m.entries(.maps)
+        XCTAssertEqual(items.first?.key, "geocodificacao erro MKErrorDomain 4 (fundo)")
+        XCTAssertEqual(items.first?.count, 2)
+        XCTAssertTrue(items.contains { $0.key == "rota ok (frente)" && $0.count == 1 })
+    }
+
     func testJSONRoundTrip() throws {
         var m = CaptureMetrics(day: "2026-12-10")
         m.record(.bufferFormat("420f planar, linha 640 para largura 590"))

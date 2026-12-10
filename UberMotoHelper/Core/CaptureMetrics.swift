@@ -29,6 +29,9 @@ enum CaptureEvent: Equatable, Sendable {
     case dropAbandoned
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
+    /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` = "ok", "sem resultado" ou
+    /// "erro <domínio> <código>". Nunca leva o endereço.
+    case mapLookup(kind: String, outcome: String, background: Bool)
 }
 
 /// Contadores de um dia de captura. Fica só no aparelho e sai por exportação manual.
@@ -58,9 +61,11 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case confidence = "confianca"
         case consensusDelay = "confirmacao"
         case buffer = "buffer"
+        case maps = "mapa"
 
         var title: String {
             switch self {
+            case .maps: return "Consultas de mapa"
             case .rejection: return "Telas sem oferta"
             // Do quadro que virou oferta até ela sair do processador. Não inclui leituras anteriores
             // do mesmo cartão nem a notificação, então é menor que o tempo desde o cartão aparecer.
@@ -148,6 +153,8 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.dropAbandoned)
         case .missedByUser:
             add(.missedByUser)
+        case let .mapLookup(kind, outcome, background):
+            add(.maps, key: "\(kind) \(outcome) (\(background ? "fundo" : "frente"))")
         }
     }
 
