@@ -6,6 +6,8 @@ struct MonitorView: View {
     @State private var manualText = ""
     @State private var manualFailed = false
     @State private var showOCR = false
+    @State private var diagnosticLines: [String] = []
+    @State private var missedNoted = false
 
     /// Destino da oferta mais recente, lido do histórico: sobrevive ao cartão do Uber sumir e ao app reabrir.
     @Query(OfferRecord.latest) private var latestRecords: [OfferRecord]
@@ -34,6 +36,7 @@ struct MonitorView: View {
 
                     manualTest
                     if !monitor.lastOCRText.isEmpty { ocrDebug }
+                    captureDiagnostics
                 }
                 .padding()
             }
@@ -115,6 +118,40 @@ struct MonitorView: View {
                 Text("Não achei tarifa e as duas distâncias nesse texto.").font(.caption).foregroundStyle(.red)
             }
         }
+    }
+
+    /// Telemetria do dia (pesquisa de 10/12/2026). Só contagens, nada de endereço ou valor da oferta.
+    private var captureDiagnostics: some View {
+        DisclosureGroup("Diagnóstico da captura") {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(diagnosticLines, id: \.self) { line in
+                    Text(line).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Button("Perdi uma oferta", systemImage: "exclamationmark.bubble") {
+                        monitor.reportMissedOffer()
+                        missedNoted = true
+                        refreshDiagnostics()
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Atualizar", systemImage: "arrow.clockwise") { refreshDiagnostics() }
+                        .buttonStyle(.bordered)
+                }
+                if missedNoted {
+                    Text("Anotado. Use quando uma oferta apareceu no Uber ou na 99 e não chegou aviso.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                ShareLink(item: MetricsExport(), preview: SharePreview("Diagnóstico da captura")) {
+                    Label("Exportar diagnóstico", systemImage: "square.and.arrow.up")
+                }
+            }
+            .padding(.top, 6)
+        }
+        .onAppear { refreshDiagnostics() }
+    }
+
+    private func refreshDiagnostics() {
+        diagnosticLines = MetricsStore.shared.today().summaryLines
     }
 
     private var ocrDebug: some View {
