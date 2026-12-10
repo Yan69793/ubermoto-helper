@@ -154,16 +154,40 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let content = response.notification.request.content
-        if response.actionIdentifier == Self.acceptAction,
-           let raw = content.userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw) {
-            await MainActor.run { self.onAcceptTapped?(uid) }
-            return
+    /// O que um toque na notificação pede ao app. Separado para ser testado sem `UNNotificationResponse`.
+    enum TapRoute: Equatable {
+        case accept(UUID)
+        case restartCapture
+        case none
+    }
+
+    static func route(action: String, category: String, userInfo: [AnyHashable: Any]) -> TapRoute {
+        if action == acceptAction, let raw = userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw) {
+            return .accept(uid)
         }
-        guard content.categoryIdentifier == Self.captureCategory,
-              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        await MainActor.run { self.onRestartTapped?() }
+        if category == captureCategory, action == UNNotificationDefaultActionIdentifier { return .restartCapture }
+        return .none
+    }
+
+    // Versão com completion handler, chamado SEMPRE na main thread. A versão `async` deste método terminava
+    // numa thread do pool do Swift Concurrency, e o UIKit aborta o app quando a conclusão não chega pela
+    // main thread (crashes de 07/12 23:36 e 08/12 07:49, NSAssertionHandler em
+    // -[UIApplication _performBlockAfterCATransactionCommitSynchronizes:]).
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let content = response.notification.request.content
+        let route = Self.route(action: response.actionIdentifier, category: content.categoryIdentifier,
+                               userInfo: content.userInfo)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                switch route {
+                case .accept(let uid): self.onAcceptTapped?(uid)
+                case .restartCapture: self.onRestartTapped?()
+                case .none: break
+                }
+            }
+            completionHandler()
+        }
     }
 
     /// `recordUID` = registro do histórico desta oferta. Sem ele (teste manual), o botão "Aceitei" não aparece.
@@ -236,10 +260,11 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
                                               withTemplate: "$1")
     }
 
-    // Mostra o banner mesmo com o app em primeiro plano.
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
-        async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+    // Mostra o banner mesmo com o app em primeiro plano. Também com completion handler na main thread,
+    // pelo mesmo motivo do `didReceive`.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        DispatchQueue.main.async { completionHandler([.banner, .sound, .list]) }
     }
 }
 
