@@ -45,6 +45,14 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle("Histórico")
+            .toolbar {
+                if !allRecords.isEmpty {
+                    ShareLink(item: HistoryExportFile(rows: HistoryExport.rows(from: allRecords)),
+                              preview: SharePreview("Histórico sem endereços")) {
+                        Label("Exportar", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
         }
     }
 
@@ -54,6 +62,9 @@ struct HistoryView: View {
             LabeledContent(showAll ? "Ofertas" : "Corridas", value: "\(s.count)")
             if showAll {
                 LabeledContent("Aceitas", value: "\(allRecords.filter(\.isAccepted).count)")
+                let right = records.filter { $0.readingLabel == OfferRecord.readingRight }.count
+                let wrong = records.filter { $0.readingLabel == OfferRecord.readingWrong }.count
+                if right + wrong > 0 { LabeledContent("Leituras conferidas", value: "\(right) certas, \(wrong) erradas") }
             } else {
                 LabeledContent("Ganho bruto", value: s.totalFare.brl)
                 LabeledContent("Lucro estimado", value: s.totalProfit.brl)
@@ -113,6 +124,21 @@ struct HistoryView: View {
                 LabeledContent("Lucro estimado", value: r.profit.brl)
                 LabeledContent("R$/hora", value: r.grossPerHour?.brl ?? "sem tempo")
                 LabeledContent("Custo/km usado", value: r.costPerKm.brl)
+            }
+            Section {
+                Picker("Leitura", selection: Binding(
+                    get: { r.readingLabel ?? "" },
+                    set: { r.readingLabel = $0.isEmpty ? nil : $0; try? context.save() }
+                )) {
+                    Text("Não conferida").tag("")
+                    Text("Certa").tag(OfferRecord.readingRight)
+                    Text("Errada").tag(OfferRecord.readingWrong)
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("A leitura bateu com a tela?")
+            } footer: {
+                Text("Compare tarifa e distâncias com o que você viu no Uber ou na 99. Serve para medir os erros de leitura.")
             }
             Section("Texto lido") {
                 Text(r.rawText).font(.caption.monospaced()).textSelection(.enabled)
