@@ -1,0 +1,39 @@
+# Testes rápidos de Core (parser, cálculo, volta, métricas, consenso) como pacote SwiftPM.
+# Não substitui o ios.yml: aqui não há simulador, SwiftData nem o JSON do bundle.
+# Disparo só manual (gh workflow run core.yml), como o resto do projeto.
+name: Core (SwiftPM)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    # Mesmo Foundation do iOS (regex e formatação de moeda do parser se comportam igual).
+    # macos-26 pegou máquina em 07/12/2026 quando o xcode-27 ficou na fila.
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versão do Swift
+        run: swift --version
+      - name: Testes de Core
+        run: swift test
+
+  linux:
+    # Só mede a divergência do Foundation de Linux. Falha aqui não reprova nada.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versão do Swift
+        run: swift --version
+      - name: Testes de Core
+        run: swift test
