@@ -69,6 +69,12 @@ final class MonitorController {
     @ObservationIgnored private var autoAttempts = 0
     @ObservationIgnored private var lastResumeAt: Date?
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
+    // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
+    @ObservationIgnored private let metrics = MetricsStore.shared
+    /// Desde quando a captura está fora sem o motorista ter pedido stop.
+    @ObservationIgnored private var blindSince: Date?
+    /// A subida em curso veio do religamento automático (true) ou do seletor (false).
+    @ObservationIgnored private var startIsResume = false
     private static let maxAutoAttempts = 3
     /// Stream que cai menos de 2 min depois de religar conta como tentativa falha (evita laço liga e cai).
     private static let stableAfter: TimeInterval = 120
@@ -95,6 +101,17 @@ final class MonitorController {
         processor.onDebugText = { [weak self] text in
             Task { @MainActor in self?.lastOCRText = text }
         }
+        processor.onMetric = { [metrics] event in metrics.record(event) }
+        capture.onFrameStats = { [metrics] s in
+            metrics.record(.frames(complete: s.complete, idle: s.idle, other: s.other,
+                                   longestGapAny: s.longestGapAny, longestGapComplete: s.longestGapComplete))
+        }
+    }
+
+    /// Botão "Perdi uma oferta" do diagnóstico.
+    func reportMissedOffer() {
+        metrics.record(.missedByUser)
+        metrics.flush()
     }
 
     func attach(_ context: ModelContext) {
@@ -118,12 +135,15 @@ final class MonitorController {
         _ = await NotificationService.shared.requestAuthorization()
         resetRecovery()
         processor.reset()
+        startIsResume = false
         capture.start()
     }
 
     func stop() {
         resetRecovery()
+        blindSince = nil          // parada pedida pelo motorista não é tempo cego
         capture.stop()
+        metrics.flush()
     }
 
     // MARK: Religamento
@@ -133,6 +153,10 @@ final class MonitorController {
         if newState == .running {
             waitingForUnlock = false
             NotificationService.shared.clearCaptureStopped()
+            if let since = blindSince {
+                metrics.record(.captureBack(blindSeconds: Date.now.timeIntervalSince(since), automatic: startIsResume))
+                blindSince = nil
+            }
         }
     }
 
@@ -146,6 +170,10 @@ final class MonitorController {
     /// A captura caiu sem stop(). Tenta religar no desbloqueio. Se já está desbloqueado, tenta em 3 s.
     /// Falhou, ou caiu de novo logo depois de religar: avisa por notificação e ainda espera o próximo desbloqueio.
     private func captureLost(afterResume: Bool) {
+        if !afterResume {
+            metrics.record(.streamDrop)
+            if blindSince == nil { blindSince = .now }
+        }
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
         if afterResume || droppedRightAfterResume || autoAttempts >= Self.maxAutoAttempts {
@@ -187,6 +215,8 @@ final class MonitorController {
         waitingForUnlock = false
         autoAttempts += 1
         lastResumeAt = .now
+        metrics.record(.resumeAttempt)
+        startIsResume = true
         capture.resume()
     }
 
@@ -200,7 +230,7 @@ final class MonitorController {
     /// porque a tela do app tem R$ e km. A captura continua viva e a leitura volta quando o Uber vem para a frente.
     func appBecameActive(_ visible: Bool) {
         processor.setPaused(visible)
-        if visible { purgeOldAddresses() }
+        if visible { purgeOldAddresses() } else { metrics.flush() }
     }
 
     /// Entrada única para uma oferta lida, venha da captura ou do teste manual.
