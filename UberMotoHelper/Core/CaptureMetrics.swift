@@ -19,7 +19,11 @@ enum CaptureEvent: Equatable, Sendable {
     case streamDrop
     case resumeAttempt
     /// A captura voltou depois de uma queda. `automatic` = pelo religamento, sem o seletor.
+    /// `blindSeconds` conta a partir do desbloqueio (ou da queda, se o aparelho já estava desbloqueado),
+    /// para o tempo com a tela bloqueada não virar falha da captura.
     case captureBack(blindSeconds: Double, automatic: Bool)
+    /// A queda terminou com "Parar", sem a captura voltar.
+    case dropClosedByStop
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
 }
@@ -33,12 +37,16 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case offerDelivered, offerRepeated, missedByUser
         case consensusFirst, consensusConfirmed, consensusConflict
         case streamDrop, resumeAttempt, captureBackAuto, captureBackManual
-        case blindSeconds
+        case blindSecondsAuto, blindSecondsManual, backAfterLongBreak, dropClosedByStop
     }
 
     enum Maximum: String, CaseIterable {
         case longestGapAny, longestGapComplete, longestBlind
     }
+
+    /// Volta depois de mais que isso, com o aparelho desbloqueado, é tratada como pausa do motorista
+    /// (almoço, fim do turno) e não soma no tempo cego. Fica em contador próprio.
+    static let longBreak: TimeInterval = 1_800
 
     enum Group: String, CaseIterable {
         case rejection = "rejeicao"
@@ -50,9 +58,12 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         var title: String {
             switch self {
             case .rejection: return "Telas sem oferta"
-            case .latency: return "Tempo até avisar"
+            // Do quadro que virou oferta até ela sair do processador. Não inclui leituras anteriores
+            // do mesmo cartão nem a notificação, então é menor que o tempo desde o cartão aparecer.
+            case .latency: return "Processamento do quadro até a oferta"
             case .confidence: return "Confiança do OCR nos números"
-            case .consensusDelay: return "Tempo até a segunda leitura"
+            // Otimista: o banner da própria notificação muda a tela e antecipa a releitura.
+            case .consensusDelay: return "Segunda leitura (otimista, com o banner na tela)"
             case .buffer: return "Formato do quadro"
             }
         }
@@ -118,8 +129,15 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.resumeAttempt)
         case let .captureBack(blindSeconds, automatic):
             add(automatic ? .captureBackAuto : .captureBackManual)
-            add(.blindSeconds, Swift.max(0, blindSeconds))
-            raise(.longestBlind, to: blindSeconds)
+            let seconds = Swift.max(0, blindSeconds)
+            if seconds > Self.longBreak {
+                add(.backAfterLongBreak)
+            } else {
+                add(automatic ? .blindSecondsAuto : .blindSecondsManual, seconds)
+                raise(.longestBlind, to: seconds)
+            }
+        case .dropClosedByStop:
+            add(.dropClosedByStop)
         case .missedByUser:
             add(.missedByUser)
         }
@@ -174,10 +192,11 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             "Quadros: \(count(.frameComplete)) novos, \(count(.frameIdle)) parados, \(count(.frameOther)) outros",
             "Maior silêncio: \(seconds(value(.longestGapAny))) sem quadro algum, \(seconds(value(.longestGapComplete))) sem quadro novo",
             "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))",
-            "Ofertas: \(count(.offerDelivered)) avisadas, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
-            "Consenso em sombra: \(count(.consensusFirst)) ofertas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos",
-            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual))",
-            "Tempo cego: \(seconds(value(.blindSeconds))) no dia, maior \(seconds(value(.longestBlind)))",
+            "Ofertas: \(count(.offerDelivered)) entregues ao cálculo, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
+            "Consenso em sombra: \(count(.consensusFirst)) assinaturas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos (conflito não é erro)",
+            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), encerradas com Parar \(count(.dropClosedByStop))",
+            "Tempo cego desde o desbloqueio: \(seconds(value(.blindSecondsAuto))) até voltar sozinho, \(seconds(value(.blindSecondsManual))) até voltar pelo seletor, maior \(seconds(value(.longestBlind)))",
+            "Voltas depois de pausa de mais de 30 min (fora do tempo cego): \(count(.backAfterLongBreak))",
         ]
         for group in Group.allCases {
             let items = entries(group)

@@ -50,9 +50,22 @@ final class CaptureMetricsTests: XCTestCase {
         m.record(.resumeAttempt)
         m.record(.captureBack(blindSeconds: 42, automatic: true))
         m.record(.captureBack(blindSeconds: 300, automatic: false))
-        XCTAssertEqual(m.value(.blindSeconds), 342)
+        m.record(.dropClosedByStop)
+        XCTAssertEqual(m.value(.blindSecondsAuto), 42)
+        XCTAssertEqual(m.value(.blindSecondsManual), 300)
         XCTAssertEqual(m.value(.longestBlind), 300)
         XCTAssertEqual(m.value(.captureBackAuto), 1)
+        XCTAssertEqual(m.value(.captureBackManual), 1)
+        XCTAssertEqual(m.value(.dropClosedByStop), 1)
+    }
+
+    /// Almoço com a captura caída: volta depois de 40 min não vira tempo cego (achado Alto da revisão de 10/12).
+    func testLongBreakIsNotBlindTime() {
+        var m = CaptureMetrics(day: "2026-12-10")
+        m.record(.captureBack(blindSeconds: 2_400, automatic: false))
+        XCTAssertEqual(m.value(.backAfterLongBreak), 1)
+        XCTAssertEqual(m.value(.blindSecondsManual), 0)
+        XCTAssertEqual(m.value(.longestBlind), 0)
         XCTAssertEqual(m.value(.captureBackManual), 1)
     }
 
