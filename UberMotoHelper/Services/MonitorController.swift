@@ -152,6 +152,7 @@ final class MonitorController {
         _ = await NotificationService.shared.requestAuthorization()
         resetRecovery()
         processor.reset()
+        OCRService.warmUp()
         startIsResume = false
         capture.start()
     }

@@ -16,6 +16,24 @@ final class OCRServiceTests: XCTestCase {
         OCRService.Reading(lines: ["x"], minNumberConfidence: nil, level: .fast)
     }
 
+    /// O Vision real no simulador do CI leva dezenas de segundos na primeira chamada (run 48659409028).
+    /// Os testes que usam o Vision de verdade têm prazo largo e os demais esperam o estado zerar antes.
+    private func waitUntilIdle(_ seconds: TimeInterval = 150, file: StaticString = #filePath, line: UInt = #line) {
+        let limit = Date().addingTimeInterval(seconds)
+        while OCRService.stuckAccurateCount > 0, Date() < limit { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertEqual(OCRService.stuckAccurateCount, 0, "accurate abandonado não voltou", file: file, line: line)
+    }
+
+    private var slowVision: OCRService.Options {
+        var options = OCRService.Options(); options.timeout = 120
+        return options
+    }
+
+    override func setUp() {
+        super.setUp()
+        waitUntilIdle()
+    }
+
     func testNeverMoreThanTwoInFlight() {
         let pb = blankBuffer()
         let lock = NSLock()
@@ -74,20 +92,19 @@ final class OCRServiceTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5); return self.reading()
         })
         XCTAssertEqual(OCRService.stuckAccurateCount, 1)
-        Thread.sleep(forTimeInterval: 0.8)
-        XCTAssertEqual(OCRService.stuckAccurateCount, 0)
+        waitUntilIdle(10)   // não depende de quando a fila utilitária ganha CPU no runner
     }
 
     /// Imagem sem texto: o preciso volta vazio e a leitura cai uma vez para o rápido, com o motivo.
     func testEmptyAccurateFallsBackToFastOnce() throws {
-        let reading = try OCRService.read(blankBuffer())
+        let reading = try OCRService.read(blankBuffer(), options: slowVision)
         XCTAssertEqual(reading.level, .fast)
         XCTAssertEqual(reading.fallback, .empty)
         XCTAssertTrue(reading.lines.isEmpty)
     }
 
     func testContrastPathRuns() throws {
-        var opts = OCRService.Options(); opts.contrast = 1.2
+        var opts = slowVision; opts.contrast = 1.2
         XCTAssertNoThrow(try OCRService.read(blankBuffer(), options: opts))
     }
 }

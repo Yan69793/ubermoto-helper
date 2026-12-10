@@ -154,6 +154,22 @@ enum OCRService {
                        level: level)
     }
 
+    /// Primeira chamada ao Vision no processo carrega os modelos. No simulador do CI (run 48659409028)
+    /// passou de 10 s nos dois níveis. No iPhone não foi medido. Chamado ao iniciar o monitor, com o app
+    /// ainda na frente (leitura pausada), para a primeira oferta não pagar essa espera. Usa uma vaga.
+    /// Imagem vazia pode não carregar o reconhecedor inteiro: é redução de risco, não garantia.
+    static func warmUp() {
+        visionQueue.async {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
+            guard let buffer else { return }
+            var options = Options()
+            options.timeout = 120
+            _ = try? attempt(buffer, level: .accurate, options: options)
+            _ = try? attempt(buffer, level: .fast, options: options)
+        }
+    }
+
     /// Pedidos ainda em voo depois de abandonados (para teste e diagnóstico).
     static var stuckAccurateCount: Int { stuckLock.withLock { stuckAccurate } }
 }
