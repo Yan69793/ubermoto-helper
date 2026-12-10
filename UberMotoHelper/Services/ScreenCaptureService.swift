@@ -48,6 +48,8 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     private var statsSince: CFTimeInterval = 0
     private var lastAnyFrameAt: CFTimeInterval = 0
     private var lastCompleteFrameAt: CFTimeInterval = 0
+    /// Stream cujos quadros entram na contagem. Quadro atrasado de stream velho não conta.
+    private var statsStream: ObjectIdentifier?
 
     #if canImport(ScreenCaptureKit)
     // Estado só tocado na main thread. Os callbacks do picker e do stream chegam em outras threads
@@ -128,6 +130,9 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
             return
         }
         self.stream = stream
+        // Enfileirado na sampleQueue antes do startCapture, então roda antes do primeiro quadro deste stream.
+        let streamID = ObjectIdentifier(stream)
+        sampleQueue.async { [weak self] in self?.beginStats(for: streamID) }
         let myGeneration = generation
         Task { @MainActor in
             do {
@@ -138,7 +143,6 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
                     return
                 }
                 self.resuming = false
-                self.sampleQueue.async { [weak self] in self?.resetStatsClock() }
                 self.onStateChange?(.running)
             } catch {
                 if self.stream === stream { self.stream = nil }
@@ -210,7 +214,7 @@ extension ScreenCaptureService: SCStreamOutput {
         guard type == .screen, sampleBuffer.isValid else { return }
         let status = frameStatus(sampleBuffer)
         let now = CACurrentMediaTime()
-        countFrame(status, at: now)
+        if ObjectIdentifier(stream) == statsStream { countFrame(status, at: now) }
         guard status == .complete, let pixelBuffer = sampleBuffer.imageBuffer else { return }
         guard now - lastFrameTime >= minFrameGap else { return }
         lastFrameTime = now
@@ -246,8 +250,10 @@ extension ScreenCaptureService: SCStreamOutput {
         if now - statsSince >= statsInterval { flushStats(closing: false) }
     }
 
-    /// `closing` = o stream parou: o silêncio desde o último quadro também conta.
+    /// `closing` = o stream parou: o silêncio desde o último quadro também conta, e nenhum quadro
+    /// conta mais até o próximo `beginStats`.
     private func flushStats(closing: Bool) {
+        if closing { statsStream = nil }
         let now = CACurrentMediaTime()
         if closing {
             if lastAnyFrameAt > 0 { stats.longestGapAny = max(stats.longestGapAny, now - lastAnyFrameAt) }
@@ -261,7 +267,8 @@ extension ScreenCaptureService: SCStreamOutput {
     }
 
     /// Stream novo: o intervalo até o primeiro quadro não é silêncio do stream anterior.
-    private func resetStatsClock() {
+    private func beginStats(for streamID: ObjectIdentifier) {
+        statsStream = streamID
         statsSince = 0
         lastAnyFrameAt = 0
         lastCompleteFrameAt = 0
