@@ -1,0 +1,203 @@
+import Foundation
+
+/// O que a captura reporta para a telemetria (pesquisa de 10/12/2026, ideias 1 e 2).
+/// Só contagem e tempo. Nada de endereço, tarifa ou texto lido.
+enum CaptureEvent: Equatable, Sendable {
+    /// Quadros entregues pelo SCStream desde o último lote, por status, antes de qualquer filtro.
+    case frames(complete: Int, idle: Int, other: Int, longestGapAny: Double, longestGapComplete: Double)
+    /// Formato do buffer no começo da sessão. Serve para decidir a pendência do padding da luminância.
+    case bufferFormat(String)
+    case ocrRun
+    case ocrFailure
+    /// Tela lida que não virou oferta, com o motivo do parser (nil quando o parser não disse).
+    case rejection(String?)
+    /// Oferta avisada. `latency` = do quadro chegar até a oferta sair.
+    case offerDelivered(latency: Double, minNumberConfidence: Double?)
+    /// Leitura válida barrada pela deduplicação de 60 s.
+    case offerRepeated
+    case consensus(OfferConsensus.Outcome)
+    case streamDrop
+    case resumeAttempt
+    /// A captura voltou depois de uma queda. `automatic` = pelo religamento, sem o seletor.
+    case captureBack(blindSeconds: Double, automatic: Bool)
+    /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
+    case missedByUser
+}
+
+/// Contadores de um dia de captura. Fica só no aparelho e sai por exportação manual.
+struct CaptureMetrics: Codable, Equatable, Sendable {
+
+    enum Counter: String, CaseIterable {
+        case frameComplete, frameIdle, frameOther
+        case ocrRun, ocrFailure
+        case offerDelivered, offerRepeated, missedByUser
+        case consensusFirst, consensusConfirmed, consensusConflict
+        case streamDrop, resumeAttempt, captureBackAuto, captureBackManual
+        case blindSeconds
+    }
+
+    enum Maximum: String, CaseIterable {
+        case longestGapAny, longestGapComplete, longestBlind
+    }
+
+    enum Group: String, CaseIterable {
+        case rejection = "rejeicao"
+        case latency = "latencia"
+        case confidence = "confianca"
+        case consensusDelay = "confirmacao"
+        case buffer = "buffer"
+
+        var title: String {
+            switch self {
+            case .rejection: return "Telas sem oferta"
+            case .latency: return "Tempo até avisar"
+            case .confidence: return "Confiança do OCR nos números"
+            case .consensusDelay: return "Tempo até a segunda leitura"
+            case .buffer: return "Formato do quadro"
+            }
+        }
+    }
+
+    /// "2026-12-10", no fuso do aparelho.
+    var day: String
+    private(set) var counters: [String: Double] = [:]
+    private(set) var maxima: [String: Double] = [:]
+
+    init(day: String) { self.day = day }
+
+    func value(_ counter: Counter) -> Double { counters[counter.rawValue] ?? 0 }
+    func value(_ maximum: Maximum) -> Double { maxima[maximum.rawValue] ?? 0 }
+
+    /// Entradas de um grupo, da mais frequente para a menos.
+    func entries(_ group: Group) -> [(key: String, count: Int)] {
+        let prefix = group.rawValue + "."
+        return counters
+            .filter { $0.key.hasPrefix(prefix) }
+            .map { (key: String($0.key.dropFirst(prefix.count)), count: Int($0.value)) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.key < $1.key }
+    }
+
+    mutating func record(_ event: CaptureEvent) {
+        switch event {
+        case let .frames(complete, idle, other, gapAny, gapComplete):
+            add(.frameComplete, Double(complete))
+            add(.frameIdle, Double(idle))
+            add(.frameOther, Double(other))
+            raise(.longestGapAny, to: gapAny)
+            raise(.longestGapComplete, to: gapComplete)
+        case .bufferFormat(let description):
+            add(.buffer, key: description)
+        case .ocrRun:
+            add(.ocrRun)
+        case .ocrFailure:
+            add(.ocrFailure)
+        case .rejection(let reason):
+            add(.rejection, key: Self.rejectionKey(reason))
+        case let .offerDelivered(latency, confidence):
+            add(.offerDelivered)
+            add(.latency, key: Self.bucket(seconds: latency))
+            if let confidence { add(.confidence, key: Self.bucket(confidence: confidence)) }
+        case .offerRepeated:
+            add(.offerRepeated)
+        case .consensus(let outcome):
+            switch outcome {
+            case .first:
+                add(.consensusFirst)
+            case .conflict:
+                add(.consensusFirst)
+                add(.consensusConflict)
+            case .confirmed(let delay):
+                add(.consensusConfirmed)
+                add(.consensusDelay, key: Self.bucket(seconds: delay))
+            case .repeated:
+                break
+            }
+        case .streamDrop:
+            add(.streamDrop)
+        case .resumeAttempt:
+            add(.resumeAttempt)
+        case let .captureBack(blindSeconds, automatic):
+            add(automatic ? .captureBackAuto : .captureBackManual)
+            add(.blindSeconds, Swift.max(0, blindSeconds))
+            raise(.longestBlind, to: blindSeconds)
+        case .missedByUser:
+            add(.missedByUser)
+        }
+    }
+
+    /// Soma os contadores e fica com o maior de cada máximo. O dia é o do receptor.
+    func merging(_ other: CaptureMetrics) -> CaptureMetrics {
+        var out = self
+        for (key, amount) in other.counters { out.counters[key, default: 0] += amount }
+        for (key, amount) in other.maxima { out.maxima[key] = Swift.max(out.maxima[key] ?? 0, amount) }
+        return out
+    }
+
+    // MARK: - Chaves
+
+    /// Motivo do parser sem os números (que são da oferta) e sem cifrão nem unidade.
+    static func rejectionKey(_ reason: String?) -> String {
+        guard let reason else { return "sem motivo" }
+        let head = String(reason.prefix { !$0.isNumber })
+            .replacingOccurrences(of: "R$/km", with: "valor por distância")
+            .trimmingCharacters(in: .whitespaces)
+        return head.isEmpty ? "sem motivo" : head
+    }
+
+    static func bucket(seconds: Double) -> String {
+        switch seconds {
+        case ..<1: return "ate 1 s"
+        case ..<2: return "ate 2 s"
+        case ..<4: return "ate 4 s"
+        case ..<8: return "ate 8 s"
+        default: return "mais de 8 s"
+        }
+    }
+
+    static func bucket(confidence: Double) -> String {
+        switch confidence {
+        case 0.9...: return "90 ou mais"
+        case 0.7...: return "70 a 89"
+        case 0.5...: return "50 a 69"
+        default: return "abaixo de 50"
+        }
+    }
+
+    // MARK: - Resumo para a tela
+
+    /// Linhas para o grupo "Diagnóstico da captura". Sem cifrão e sem unidade de distância.
+    var summaryLines: [String] {
+        func count(_ counter: Counter) -> String { String(Int(value(counter))) }
+        func seconds(_ amount: Double) -> String { String(format: "%.0f s", amount) }
+        var lines = [
+            "Dia \(day)",
+            "Quadros: \(count(.frameComplete)) novos, \(count(.frameIdle)) parados, \(count(.frameOther)) outros",
+            "Maior silêncio: \(seconds(value(.longestGapAny))) sem quadro algum, \(seconds(value(.longestGapComplete))) sem quadro novo",
+            "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))",
+            "Ofertas: \(count(.offerDelivered)) avisadas, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
+            "Consenso em sombra: \(count(.consensusFirst)) ofertas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos",
+            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual))",
+            "Tempo cego: \(seconds(value(.blindSeconds))) no dia, maior \(seconds(value(.longestBlind)))",
+        ]
+        for group in Group.allCases {
+            let items = entries(group)
+            guard !items.isEmpty else { continue }
+            lines.append(group.title + ": " + items.map { "\($0.key) (\($0.count))" }.joined(separator: ", "))
+        }
+        return lines
+    }
+
+    // MARK: - Interno
+
+    private mutating func add(_ counter: Counter, _ amount: Double = 1) {
+        counters[counter.rawValue, default: 0] += amount
+    }
+
+    private mutating func add(_ group: Group, key: String) {
+        counters[group.rawValue + "." + key, default: 0] += 1
+    }
+
+    private mutating func raise(_ maximum: Maximum, to amount: Double) {
+        maxima[maximum.rawValue] = Swift.max(maxima[maximum.rawValue] ?? 0, amount)
+    }
+}
