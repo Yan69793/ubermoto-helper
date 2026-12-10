@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import MapKit
+import UIKit
 
 /// Resultado da checagem do destino de uma oferta.
 struct RiskAssessment: Equatable {
@@ -96,7 +97,34 @@ final class RiskCheckService {
     private var routeOrder: [String] = []
     private var driveCache: [String: Drive] = [:]
     private var driveOrder: [String] = []
+    /// Geocodificação em andamento por endereço: destino, rota e volta pedem o mesmo endereço quase juntos,
+    /// e sem isto a Apple recebia até três pedidos iguais antes de o primeiro voltar para o cache.
+    private var geoInFlight: [String: Task<Geocoded?, Never>] = [:]
     private static let cacheLimit = 50
+
+    /// Telemetria (10/12/2026): resultado de cada consulta ao mapa, sem endereço. Antes o erro era engolido
+    /// e o cartão só dizia "sem rede ou endereço não achado".
+    private static func report(_ kind: String, _ outcome: String) {
+        MetricsStore.shared.record(.mapLookup(kind: kind, outcome: outcome,
+                                              background: UIApplication.shared.applicationState != .active))
+    }
+
+    private static func outcome(of error: Error) -> String {
+        let ns = error as NSError
+        return "erro \(ns.domain) \(ns.code)"
+    }
+
+    /// Rota de carro. Mesmo resultado de antes (nil em qualquer falha), agora com o motivo na telemetria.
+    private static func directions(_ request: MKDirections.Request) async -> MKDirections.Response? {
+        do {
+            let response = try await MKDirections(request: request).calculate()
+            report("rota", response.routes.isEmpty ? "sem resultado" : "ok")
+            return response
+        } catch {
+            report("rota", outcome(of: error))
+            return nil
+        }
+    }
 
     // Retângulo do município do Rio para guiar a geocodificação.
     private static let rioRegion = MKCoordinateRegion(
@@ -129,7 +157,7 @@ final class RiskCheckService {
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from.coordinate))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to.coordinate))
         request.transportType = .automobile
-        guard let route = try? await MKDirections(request: request).calculate().routes.first else { return nil }
+        guard let route = await Self.directions(request)?.routes.first else { return nil }
         let result = Drive(km: route.distance / 1000, minutes: route.expectedTravelTime / 60)
         driveCache[key] = result
         driveOrder.append(key)
@@ -157,7 +185,7 @@ final class RiskCheckService {
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to.coordinate))
         request.transportType = .automobile
         request.requestsAlternateRoutes = true
-        guard let response = try? await MKDirections(request: request).calculate(),
+        guard let response = await Self.directions(request),
               let first = response.routes.first else { return nil }
 
         let near = RiskZoneIndex.routeNearMeters
@@ -181,18 +209,39 @@ final class RiskCheckService {
         let key = Self.normalized(address)
         guard !key.isEmpty else { return nil }
         if let hit = geoCache[key] { return hit }
+        if let running = geoInFlight[key] { return await running.value }
 
-        guard let request = MKGeocodingRequest(addressString: Self.query(for: address)) else { return nil }
-        request.region = Self.rioRegion
-        request.preferredLocale = Locale(identifier: "pt_BR")
-        guard let item = try? await request.mapItems.first else { return nil }
-
-        // `placemark` foi deprecado no iOS 26, mas é o caminho que a Apple ainda indica para cidade e rua.
-        let placemark = item.placemark
-        let result = Geocoded(coordinate: placemark.coordinate,
-                              // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
-                              approximate: placemark.thoroughfare == nil || placemark.locality == nil,
-                              locality: Self.locality(from: placemark.locality))
+        let query = Self.query(for: address)
+        let task = Task { @MainActor () -> Geocoded? in
+            guard let request = MKGeocodingRequest(addressString: query) else {
+                Self.report("geocodificacao", "pedido invalido")
+                return nil
+            }
+            request.region = Self.rioRegion
+            request.preferredLocale = Locale(identifier: "pt_BR")
+            let item: MKMapItem
+            do {
+                guard let first = try await request.mapItems.first else {
+                    Self.report("geocodificacao", "sem resultado")
+                    return nil
+                }
+                item = first
+            } catch {
+                Self.report("geocodificacao", Self.outcome(of: error))
+                return nil
+            }
+            Self.report("geocodificacao", "ok")
+            // `placemark` foi deprecado no iOS 26, mas é o caminho que a Apple ainda indica para cidade e rua.
+            let placemark = item.placemark
+            return Geocoded(coordinate: placemark.coordinate,
+                            // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
+                            approximate: placemark.thoroughfare == nil || placemark.locality == nil,
+                            locality: Self.locality(from: placemark.locality))
+        }
+        geoInFlight[key] = task
+        let result = await task.value
+        geoInFlight[key] = nil
+        guard let result else { return nil }   // falha não entra no cache: a próxima oferta tenta de novo
         geoCache[key] = result
         geoOrder.append(key)
         if geoOrder.count > Self.cacheLimit { geoCache[geoOrder.removeFirst()] = nil }
