@@ -131,6 +131,45 @@ final class OfferRecordTests: XCTestCase {
         return container.mainContext
     }
 
+    // MARK: Conferência da leitura e exportação (pesquisa de 10/12/2026)
+
+    func testNewRecordHasNoReadingLabel() throws {
+        let r = makeRecord(hoursAgo: 0, in: try makeContext(), now: Date())
+        XCTAssertNil(r.readingLabel)
+        r.readingLabel = OfferRecord.readingWrong
+        XCTAssertEqual(r.readingLabel, "errada")
+    }
+
+    /// A exportação sai do aparelho: nada de endereço, texto lido ou nome de área.
+    func testExportCarriesNumbersButNoAddressTextOrZone() throws {
+        let context = try makeContext()
+        let r = makeRecord(hoursAgo: 1, in: context, now: Date())
+        r.accepted = true
+        r.readingLabel = OfferRecord.readingRight
+        r.riskLevel = "near"
+        r.riskZone = "Área Exemplo, Bairro"
+        r.routeZones = "Área Exemplo, Bairro"
+        let rows = HistoryExport.rows(from: [r])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].fare, 7.02, accuracy: 0.001)
+        XCTAssertTrue(rows[0].accepted)
+        XCTAssertEqual(rows[0].readingLabel, "certa")
+        XCTAssertEqual(rows[0].destinationRiskLevel, "near")
+        let json = try XCTUnwrap(String(data: HistoryExport.data(rows), encoding: .utf8))
+        for secret in ["Exemplo", "texto com endereço", "Bairro"] {
+            XCTAssertFalse(json.contains(secret), secret)
+        }
+    }
+
+    func testExportIsOrderedByDate() throws {
+        let context = try makeContext()
+        let now = Date()
+        let newer = makeRecord(hoursAgo: 1, in: context, now: now)
+        let older = makeRecord(hoursAgo: 5, in: context, now: now)
+        let rows = HistoryExport.rows(from: [newer, older])
+        XCTAssertEqual(rows.map(\.date), [older.date, newer.date])
+    }
+
     func testLegacyRecordHasNoRiskData() throws {
         let r = makeRecord(hoursAgo: 1, in: try makeContext(), now: Date())
         XCTAssertNil(r.riskLevel)
