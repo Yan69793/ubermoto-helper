@@ -26,6 +26,7 @@ let package = Package(
                 "ReturnTripTests.swift",
                 "CaptureMetricsTests.swift",
                 "OfferConsensusTests.swift",
+                "DropTrackerTests.swift",
             ]
         ),
     ]
