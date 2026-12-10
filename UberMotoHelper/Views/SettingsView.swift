@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.riskAlertEnabled) private var riskAlertEnabled = true
     @AppStorage(SettingsKeys.routeCheckEnabled) private var routeCheckEnabled = true
     @AppStorage(SettingsKeys.homeAddress) private var homeAddress = ""
+    @AppStorage(SettingsKeys.ocrContrastBoost) private var ocrContrastBoost = false
     @State private var ignoredZones = SettingsStore.ignoredZones
     @State private var newIgnoredZone = ""
     @State private var ignoredZoneError: String?
@@ -54,6 +55,14 @@ struct SettingsView: View {
                 Section("Aviso") {
                     Toggle("Som e vibração", isOn: $soundEnabled)
                     Toggle("Não avisar ofertas vermelhas", isOn: $notifyOnlyGreenYellow)
+                }
+
+                Section {
+                    Toggle("Reforçar contraste antes de ler", isOn: $ocrContrastBoost)
+                } header: {
+                    Text("Leitura (teste)")
+                } footer: {
+                    Text("Aplica contraste 1,2 na imagem antes do OCR. Ganho ainda não medido neste app: compare o Diagnóstico e os rótulos do Histórico com e sem.")
                 }
 
                 Section {

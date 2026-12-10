@@ -15,6 +15,8 @@ enum SettingsKeys {
     static let homeAddress = "homeAddress"
     /// Nomes de áreas da base que o motorista marcou como não sendo de risco.
     static let ignoredRiskZones = "ignoredRiskZones"
+    /// Contraste 1,2 (CIColorControls) antes do OCR. Teste, desligado por padrão: ganho não medido aqui.
+    static let ocrContrastBoost = "ocrContrastBoost"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
     static let pinnedDestinationMaxHours = 3.0
 }
@@ -37,6 +39,7 @@ enum SettingsStore {
             // Pedido do Yan em 08/12: o polígono "Humaitá" do IPP (4,6 mil m², colado na Rua Humaitá)
             // não é área de risco para ele. Editável em Ajustes.
             SettingsKeys.ignoredRiskZones: ["Humaitá"],
+            SettingsKeys.ocrContrastBoost: false,
         ])
     }
 
@@ -66,4 +69,5 @@ enum SettingsStore {
     static var riskAlertEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.riskAlertEnabled) }
     static var routeCheckEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.routeCheckEnabled) }
     static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
+    static var ocrContrastBoost: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrContrastBoost) }
 }
