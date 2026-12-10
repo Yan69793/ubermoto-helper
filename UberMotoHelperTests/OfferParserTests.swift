@@ -1,5 +1,9 @@
 import XCTest
+#if canImport(UberMotoCore)
+@testable import UberMotoCore
+#else
 @testable import UberMotoHelper
+#endif
 
 /// `realUberMotoCard` e `realNinetyNineFoodCard` vêm de print real. Os demais textos são SINTÉTICOS
 /// (99 Moto de passageiro ainda não visto).
@@ -153,6 +157,7 @@ final class OfferParserTests: XCTestCase {
         XCTAssertFalse(OfferParser.looksLikeLabel("Rua do Embarque"))
     }
 
+    #if !canImport(UberMotoCore)   // usam NotificationService, que fica fora do pacote de Core
     /// Baixo 9: "RS" antes de número também sai do texto do banner.
     func testBannerSafeRemovesRS() {
         let safe = NotificationService.bannerSafe("Loja RS 040, Centro")
@@ -170,6 +175,7 @@ final class OfferParserTests: XCTestCase {
         XCTAssertEqual(offer.fare, 7.02, accuracy: 0.001)
         XCTAssertEqual(offer.destinationAddress, "R. Exemplo B, 1, Bairro, Rio de Janeiro")
     }
+    #endif
 
     // MARK: - Revisão 3 (07/12)
 

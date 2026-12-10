@@ -1,5 +1,9 @@
 import XCTest
+#if canImport(UberMotoCore)
+@testable import UberMotoCore
+#else
 @testable import UberMotoHelper
+#endif
 
 /// Volta vazia até casa entrando na conta da oferta (pedido de 08/12).
 final class ReturnTripTests: XCTestCase {
@@ -37,6 +41,7 @@ final class ReturnTripTests: XCTestCase {
         XCTAssertEqual(r.revenuePerKm, 9.81 / 8.2, accuracy: 0.0001)
     }
 
+    #if !canImport(UberMotoCore)   // usa NotificationService, que fica fora do pacote de Core
     /// O banner pode ser capturado por cima do Uber: nada nele pode virar tarifa, perna ou tempo.
     func testReturnBannerIsOwnLineWithoutFareDistanceOrTime() {
         let r = ReturnTrip.evaluate(offer(), returnKm: 6.0, returnMinutes: 15, settings: settings)
@@ -48,6 +53,7 @@ final class ReturnTripTests: XCTestCase {
             XCTAssertNil(line.range(of: #"\d\s*(km|min)\b"#, options: .regularExpression), line)
         }
     }
+    #endif
 
     func testNegativeReturnIsClampedToZero() {
         let r = ReturnTrip.evaluate(offer(), returnKm: -3, returnMinutes: nil, settings: settings)

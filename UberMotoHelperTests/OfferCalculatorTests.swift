@@ -1,5 +1,9 @@
 import XCTest
+#if canImport(UberMotoCore)
+@testable import UberMotoCore
+#else
 @testable import UberMotoHelper
+#endif
 
 final class OfferCalculatorTests: XCTestCase {
     let settings = CostSettings(costPerKm: 0.40, minRevenuePerKm: 1.20, minRevenuePerHour: 25)
