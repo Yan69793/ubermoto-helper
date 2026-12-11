@@ -340,8 +340,6 @@ final class FrameProcessor: @unchecked Sendable {
         onOCRStuck?()
     }
 
-    }
-
     // MARK: - Detecção de mudança
 
     /// Onde está o Y dentro de um pixel: tamanho do pixel no plano lido e deslocamento do byte usado.
