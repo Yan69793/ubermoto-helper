@@ -64,7 +64,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Leitura (teste)")
                 } footer: {
-                    Text("O contraste 1,2 é aplicado na imagem antes do OCR. A prioridade baixa pede ao iPhone para ler com menos pressa, o que poupa o aparelho e pode atrasar a leitura. Nenhum dos dois foi medido neste app: compare o Diagnóstico e os rótulos do Histórico com e sem.")
+                    Text("O contraste 1,2 é aplicado na imagem antes do OCR. A prioridade baixa pede ao iPhone para ler com menos pressa, o que pode atrasar a leitura. Nenhum dos dois foi medido neste app: compare o Diagnóstico e os rótulos do Histórico com e sem.")
                 }
 
                 Section {

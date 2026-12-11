@@ -125,8 +125,8 @@ final class OCRServiceTests: XCTestCase {
         waitUntilIdle(10)
     }
 
-    /// `.fast` abandonado prende vaga e marca estado degradado, mas não conta como accurate travado.
-    func testAbandonedFastIsNotStuckAccurate() throws {
+    /// Um `.fast` abandonado sozinho prende uma vaga, mas a outra segue lendo: não é estado degradado.
+    func testSingleAbandonedFastIsNotDegraded() throws {
         let pb = blankBuffer()
         let release = DispatchSemaphore(value: 0)
         XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: options(0.1)) {
@@ -134,9 +134,44 @@ final class OCRServiceTests: XCTestCase {
         })
         XCTAssertEqual(OCRService.stuckAccurateCount, 0)
         XCTAssertEqual(OCRService.inFlightCount, 1)
-        XCTAssertNotNil(OCRService.degradedSeconds())
+        XCTAssertNil(OCRService.degradedSeconds())
+        XCTAssertEqual(try OCRService.attempt(pb, level: .accurate, options: options(5)) {
+            self.reading(.accurate)
+        }.lines, ["x"])
         release.signal()
         waitUntilIdle(10)
+    }
+
+    /// O `.accurate` que estourou o prazo entrega o resultado por `onLate` quando volta, uma vez só.
+    func testAbandonedAccurateDeliversLateResult() throws {
+        let pb = blankBuffer()
+        let release = DispatchSemaphore(value: 0)
+        let arrived = DispatchSemaphore(value: 0)
+        XCTAssertThrowsError(try OCRService.attempt(pb, level: .accurate, options: options(0.1),
+                                                    work: { release.wait(); return self.reading(.accurate) },
+                                                    onLate: { late in
+            if late.lines == ["x"] && late.level == .accurate { arrived.signal() }
+        }))
+        XCTAssertEqual(arrived.wait(timeout: .now()), .timedOut, "não pode chegar antes de o trabalho voltar")
+        release.signal()
+        XCTAssertEqual(arrived.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(arrived.wait(timeout: .now() + 0.2), .timedOut, "chegou duas vezes")
+        waitUntilIdle(10)
+    }
+
+    /// Trabalho no prazo não chama `onLate`. Erro depois do prazo também não.
+    func testOnLateIsNotCalledForOnTimeOrFailedWork() throws {
+        let pb = blankBuffer()
+        let called = DispatchSemaphore(value: 0)
+        _ = try OCRService.attempt(pb, level: .accurate, options: options(5),
+                                   work: { self.reading(.accurate) }, onLate: { _ in called.signal() })
+        let release = DispatchSemaphore(value: 0)
+        XCTAssertThrowsError(try OCRService.attempt(pb, level: .accurate, options: options(0.1),
+                                                    work: { release.wait(); throw CocoaError(.featureUnsupported) },
+                                                    onLate: { _ in called.signal() }))
+        release.signal()
+        waitUntilIdle(10)
+        XCTAssertEqual(called.wait(timeout: .now() + 0.2), .timedOut)
     }
 
     /// Trabalho que termina dentro do prazo devolve o resultado e não deixa marca.
@@ -166,8 +201,7 @@ final class OCRServiceTests: XCTestCase {
         }
         XCTAssertEqual(OCRService.inFlightCount, 1, "a leitura adiada não pode ter ido ao Vision")
         XCTAssertEqual(OCRService.stuckAccurateCount, 0)
-        release.signal()   // etapa accurate
-        release.signal()   // etapa fast
+        release.signal()
         waitUntilIdle(10)
     }
 
@@ -201,5 +235,9 @@ final class OCRServiceTests: XCTestCase {
     func testStuckNotificationLinesAreOwnLines() {
         XCTAssertTrue(OfferParser.isOwnLine("Leitura travada"))
         XCTAssertTrue(OfferParser.isOwnLine("O leitor de texto do iPhone parou de responder. Feche o app e abra de novo."))
+        // O OCR pode quebrar o corpo em duas linhas: cada pedaço precisa casar sozinho.
+        XCTAssertTrue(OfferParser.isOwnLine("O leitor de texto do iPhone parou de"))
+        XCTAssertTrue(OfferParser.isOwnLine("responder. Feche o app e abra de novo."))
+        XCTAssertTrue(OfferParser.isOwnLine("parou de responder. Feche o app e"))
     }
 }

@@ -21,7 +21,7 @@ final class FrameProcessor: @unchecked Sendable {
     var onDebugText: (@Sendable (String) -> Void)?
     /// Telemetria (pesquisa de 10/12/2026). Só observa: nenhuma regra abaixo depende dela.
     var onMetric: (@Sendable (CaptureEvent) -> Void)?
-    /// O Vision tem pedido abandonado sem voltar há mais de `stuckAlertAfter`. Uma vez por episódio.
+    /// Leitor degradado há mais de `stuckAlertAfter` (nenhuma oferta sendo avisada). Uma vez por episódio.
     var onOCRStuck: (@Sendable () -> Void)?
 
     private let queue = DispatchQueue(label: "ubermoto.ocr", qos: .utility)
@@ -45,8 +45,11 @@ final class FrameProcessor: @unchecked Sendable {
     let forceInterval: TimeInterval = 4.0
     let changeThreshold: Double = 6.0    // diferença média de luminância (0-255) para considerar "mudou"
     let dedupeWindow: TimeInterval = 60
-    /// Pedido ao Vision abandonado há mais que isso vira aviso ao motorista (leitura travada).
-    let stuckAlertAfter: TimeInterval = 60
+    /// Leitor degradado há mais que isso vira aviso ao motorista (leitura travada).
+    let stuckAlertAfter: TimeInterval = 30
+    /// Leitura precisa que estourou o prazo e voltou depois ainda é aproveitada até esta idade do quadro.
+    /// Depois disso o cartão já saiu da tela e o aviso só confundiria.
+    let lateResultMaxAge: TimeInterval = 30
 
     /// App em primeiro plano = pausa. Chamado pelo MonitorController a partir do scenePhase.
     func setPaused(_ value: Bool) {
@@ -134,17 +137,36 @@ final class FrameProcessor: @unchecked Sendable {
         onMetric?(.ocrRun)
         let reading: OCRService.Reading
         do {
-            reading = try OCRService.read(pixelBuffer, options: .current())
+            reading = try OCRService.read(pixelBuffer, options: .current()) { [weak self] late in
+                self?.lateAccurate(late, frameAt: frameAt)
+            }
         } catch OCRService.OCRError.warmingUp {
             onMetric?(.ocrFallback("adiada, aquecimento em curso"))
             return
         } catch {
             onMetric?(.ocrFailure)
-            reportStuckIfNeeded()
+            reportStuck(stuckFor: OCRService.degradedSeconds())
             return
         }
-        reportStuckIfNeeded()
+        reportStuck(stuckFor: OCRService.degradedSeconds())
         if let fallback = reading.fallback { onMetric?(.ocrFallback(fallback.rawValue)) }
+        process(reading, frameAt: frameAt)
+    }
+
+    /// `.accurate` que estourou o prazo e voltou depois (chamado na fila do Vision). Sem isto, um
+    /// `.accurate` lento e correto nunca avisaria: a reserva `.fast` fica em sombra.
+    func lateAccurate(_ reading: OCRService.Reading, frameAt: Date, now: Date = Date()) {
+        guard now.timeIntervalSince(frameAt) <= lateResultMaxAge else {
+            onMetric?(.ocrFallback("preciso atrasado, descartado por idade"))
+            return
+        }
+        onMetric?(.ocrFallback("preciso atrasado, aproveitado"))
+        process(reading, frameAt: frameAt)
+    }
+
+    /// Da leitura até a oferta. Pode rodar na fila do OCR e na do Vision ao mesmo tempo: o estado
+    /// compartilhado (consenso e deduplicação) é tocado só com `lock`.
+    func process(_ reading: OCRService.Reading, frameAt: Date) {
         let lines = reading.lines
         let text = lines.joined(separator: "\n")
         // O parser já descarta linhas do próprio app (banner de notificação). Ver OfferParser.isOwnLine.
@@ -156,7 +178,8 @@ final class FrameProcessor: @unchecked Sendable {
         guard let offer = parsed else { onMetric?(.rejection(rejection)); return }
         // Leitura do modo rápido fica em sombra: ele troca 1 por 7 e vírgula, e número errado no aviso é
         // pior que aviso atrasado (AGENTS.md: não inventar tempo nem distância). Não entra no consenso nem
-        // na deduplicação. O OCR forçado a cada `forceInterval` relê o cartão pelo modo preciso.
+        // na deduplicação. O aviso vem do modo preciso: na releitura seguinte ou, se ele só estourou o
+        // prazo, quando voltar (`lateAccurate`). Com o preciso travado de vez, sai "Leitura travada".
         guard !fast else { onMetric?(.ocrFallback("oferta lida só pelo rápido, não avisada")); return }
         // Sombra: toda leitura válida entra no consenso ANTES da deduplicação, senão a releitura some.
         let outcome = lock.withLock { consensus.observe(signature: offer.signature, at: Date()) }
@@ -167,9 +190,8 @@ final class FrameProcessor: @unchecked Sendable {
                                   minNumberConfidence: reading.minNumberConfidence))
     }
 
-    /// Avisa uma vez quando há pedido ao Vision abandonado há mais de `stuckAlertAfter`. Rearma quando volta.
-    private func reportStuckIfNeeded() {
-        let stuckFor = OCRService.degradedSeconds()
+    /// Avisa uma vez quando o leitor está degradado há mais de `stuckAlertAfter`. Rearma quando volta.
+    func reportStuck(stuckFor: TimeInterval?) {
         let fire: Bool = lock.withLock {
             guard let stuckFor else { stuckReported = false; return false }
             guard stuckFor >= stuckAlertAfter, !stuckReported else { return false }
@@ -177,7 +199,7 @@ final class FrameProcessor: @unchecked Sendable {
             return true
         }
         guard fire else { return }
-        onMetric?(.ocrFallback("leitor travado há mais de 1 min"))
+        onMetric?(.ocrFallback("leitor travado, motorista avisado"))
         onOCRStuck?()
     }
 

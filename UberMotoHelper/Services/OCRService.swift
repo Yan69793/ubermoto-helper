@@ -17,6 +17,8 @@ import Vision
 /// 2. timeout, erro ou leitura TOTALMENTE vazia no `.accurate` geram UMA nova tentativa no `.fast`.
 ///    Perda parcial de linhas não é detectada aqui. Quem recebe decide o que fazer com leitura do `.fast`
 ///    (`Reading.level`): o FrameProcessor só mede, não avisa, porque o `.fast` troca dígitos;
+///    o `.accurate` que estourou o prazo não é perdido: quando volta, o resultado sai por `onLateAccurate`,
+///    senão um `.accurate` lento e correto (12 s, por exemplo) nunca mais avisaria oferta;
 /// 3. no máximo `maxConcurrent` pedidos ao Vision em voo, contando os abandonados por timeout;
 /// 4. o primeiro uso do Vision no processo é lento (modelos), então há um aquecimento único e as leituras
 ///    esperam por ele em vez de empilhar pedidos frios.
@@ -74,7 +76,8 @@ enum OCRService {
 
     /// Limite de pedidos ao Vision ao mesmo tempo.
     static let maxConcurrent = 2
-    /// Prazo de cada etapa do aquecimento. Passou disso, a leitura segue sem esperar por ele.
+    /// Prazo do aquecimento. Passou disso, ele é abandonado (conta como `.accurate` travado) e a leitura
+    /// para de esperar por ele. Pior caso: esse tempo sem aviso de oferta, só com a métrica "adiada".
     static let warmUpTimeout: TimeInterval = 60
 
     private static let slots = DispatchSemaphore(value: maxConcurrent)
@@ -96,14 +99,17 @@ enum OCRService {
     }
 
     /// `.accurate` primeiro; timeout, erro ou vazio caem uma vez para o `.fast`. Erro do `.fast` sobe.
-    static func read(_ pixelBuffer: CVPixelBuffer, options: Options = Options()) throws -> Reading {
+    /// `onLateAccurate` recebe, na fila do Vision, o resultado de um `.accurate` desta chamada que estourou
+    /// o prazo e voltou depois. Quem recebe decide se ainda serve (idade do quadro).
+    static func read(_ pixelBuffer: CVPixelBuffer, options: Options = Options(),
+                     onLateAccurate: (@Sendable (Reading) -> Void)? = nil) throws -> Reading {
         guard waitForWarmUp(timeout: options.timeout) else { throw OCRError.warmingUp }
         let reason: Fallback
         if stateLock.withLock({ stuckAccurate > 0 }) {
             reason = .accurateStuck
         } else {
             do {
-                let reading = try attempt(pixelBuffer, level: .accurate, options: options)
+                let reading = try attempt(pixelBuffer, level: .accurate, options: options, onLate: onLateAccurate)
                 if !reading.lines.isEmpty { return reading }
                 reason = .empty
             } catch OCRError.timeout {
@@ -119,8 +125,10 @@ enum OCRService {
 
     /// Uma tentativa com prazo. A vaga só é devolvida quando o Vision de fato retorna (defer no bloco de
     /// trabalho), então um pedido abandonado por timeout continua contando no limite até terminar.
+    /// `onLate` é chamado na fila do Vision se o trabalho terminar com sucesso depois de abandonado.
     static func attempt(_ pixelBuffer: CVPixelBuffer, level: Level, options: Options,
-                        work: (@Sendable () throws -> Reading)? = nil) throws -> Reading {
+                        work: (@Sendable () throws -> Reading)? = nil,
+                        onLate: (@Sendable (Reading) -> Void)? = nil) throws -> Reading {
         let deadline = DispatchTime.now() + options.timeout
         guard slots.wait(timeout: deadline) == .success else { throw OCRError.timeout }
 
@@ -129,32 +137,44 @@ enum OCRService {
         let run = work ?? { try perform(pixelBuffer, level: level, options: options) }
         stateLock.withLock { inFlight += 1 }
         visionQueue.async {
-            defer {
-                // Mesma trava do lado que abandona: o `+= 1` de lá sempre vem antes deste `-= 1`.
-                stateLock.withLock {
-                    inFlight -= 1
-                    if box.abandoned {
-                        abandoned -= 1
-                        if level == .accurate { stuckAccurate -= 1 }
-                        if abandoned == 0 { degradedSince = nil }
-                    }
-                }
-                slots.signal()
-                done.signal()
+            // `Result { }` captura qualquer erro do trabalho, então a vaga é sempre devolvida abaixo.
+            let result = Result { try run() }
+            box.store(result)
+            // Mesma trava do lado que abandona: o `+= 1` de lá sempre vem antes deste `-= 1`.
+            let wasAbandoned = stateLock.withLock { () -> Bool in
+                inFlight -= 1
+                guard box.abandoned else { return false }
+                abandoned -= 1
+                if level == .accurate { stuckAccurate -= 1 }
+                refreshDegradedLocked()
+                return true
             }
-            box.store(Result { try run() })
+            slots.signal()
+            done.signal()
+            if wasAbandoned, case .success(let late) = result { onLate?(late) }
         }
         if done.wait(timeout: deadline) == .success { return try box.get() }
         let gaveUp = stateLock.withLock { () -> Bool in
             guard box.markAbandoned() else { return false }
             abandoned += 1
             if level == .accurate { stuckAccurate += 1 }
-            if degradedSince == nil { degradedSince = Date() }
+            refreshDegradedLocked()
             return true
         }
         // O trabalho terminou entre o fim do prazo e a marcação: o resultado existe, não se joga fora.
         if !gaveUp { return try box.get() }
         throw OCRError.timeout
+    }
+
+    /// Com `stateLock` tomada. Degradado = há `.accurate` abandonado em voo (toda leitura sai pelo `.fast`,
+    /// que não avisa) ou os abandonados ocupam todas as vagas (nenhuma leitura roda). Um `.fast` preso
+    /// sozinho não conta: a outra vaga segue lendo e avisando. O relógio começa quando a condição aparece.
+    private static func refreshDegradedLocked() {
+        if stuckAccurate > 0 || abandoned >= maxConcurrent {
+            if degradedSince == nil { degradedSince = Date() }
+        } else {
+            degradedSince = nil
+        }
     }
 
     private static func perform(_ pixelBuffer: CVPixelBuffer, level: Level, options: Options) throws -> Reading {
@@ -227,9 +247,8 @@ enum OCRService {
             guard let buffer else { return }
             var options = Options()
             options.timeout = timeout
-            // Se o `.accurate` não voltou no prazo, o `.fast` não é aquecido: a leitura já vai degradada.
-            guard (try? attempt(buffer, level: .accurate, options: options, work: work)) != nil else { return }
-            _ = try? attempt(buffer, level: .fast, options: options, work: work)
+            // Só o `.accurate`: é o único nível que avisa oferta, e aquecer o `.fast` dobraria a espera.
+            _ = try? attempt(buffer, level: .accurate, options: options, work: work)
         }
         return true
     }
@@ -257,8 +276,8 @@ enum OCRService {
     }
     /// Pedidos ao Vision em voo agora, abandonados ou não.
     static var inFlightCount: Int { stateLock.withLock { inFlight } }
-    /// Há quanto tempo existe pedido abandonado sem voltar. nil = nenhum.
-    /// Enquanto houver `.accurate` abandonado, toda leitura sai pelo `.fast` e nenhuma oferta é avisada.
+    /// Há quanto tempo o leitor está degradado (ver `refreshDegradedLocked`). nil = não está.
+    /// Nesse estado nenhuma oferta nova é avisada até o Vision voltar.
     static func degradedSeconds(now: Date = Date()) -> TimeInterval? {
         stateLock.withLock { degradedSince.map { now.timeIntervalSince($0) } }
     }

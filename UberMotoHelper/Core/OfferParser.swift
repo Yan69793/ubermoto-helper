@@ -79,7 +79,7 @@ enum OfferParser {
                                  "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
                                  "destino final:", "área de risco", "area de risco", "endereço aproximado",
                                  "endereco aproximado", "captura parou", "leitura das ofertas",
-                                 "leitura travada", "leitor de texto",
+                                 "leitura travada", "leitor de texto", "parou de responder", "abra de novo",
                                  "rota passa", "rota alternativa", "trajeto de carro",
                                  "volta para casa", "com a volta"]
 
