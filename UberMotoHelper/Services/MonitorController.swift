@@ -119,6 +119,7 @@ final class MonitorController {
             Task { @MainActor in self?.lastOCRText = text }
         }
         processor.onMetric = { [metrics] event in metrics.record(event) }
+        processor.onOCRStuck = { NotificationService.shared.notifyOCRStuck() }
         capture.onFrameStats = { [metrics] s in
             metrics.record(.frames(complete: s.complete, idle: s.idle, other: s.other,
                                    longestGapAny: s.longestGapAny, longestGapComplete: s.longestGapComplete))

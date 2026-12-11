@@ -57,6 +57,20 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request)
     }
 
+    static let ocrStuckID = "leitor-travado"
+
+    /// O Vision parou de responder: enquanto isso nenhuma oferta é avisada, e só reabrir o app resolve.
+    /// Sem dígito, sem "R$" e sem "km" (regra do banner). Linhas casam com OfferParser.ownLineMarkers.
+    func notifyOCRStuck() {
+        let content = UNMutableNotificationContent()
+        content.title = "Leitura travada"
+        content.body = "O leitor de texto do iPhone parou de responder. Feche o app e abra de novo."
+        content.sound = .default
+        content.interruptionLevel = .active
+        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     /// Alerta de destino dentro ou perto de área mapeada. Só dispara nesses dois casos.
     /// Regra do banner mais rígida que a da oferta: nenhum dígito, porque nome de área pode ter número
     /// e o banner capturado não pode virar tarifa nem perna. Título casa com OfferParser.ownLineMarkers.

@@ -9,7 +9,8 @@ enum CaptureEvent: Equatable, Sendable {
     case bufferFormat(String)
     case ocrRun
     case ocrFailure
-    /// A leitura caiu do `.accurate` para o `.fast`, com o motivo (timeout, erro, vazio, accurate ainda travado).
+    /// Reserva do OCR: a leitura caiu do `.accurate` para o `.fast` (timeout, erro, vazio, accurate ainda
+    /// travado), foi adiada pelo aquecimento, achou oferta só pelo `.fast` (não avisada) ou o leitor travou.
     case ocrFallback(String)
     /// Tela lida que não virou oferta, com o motivo do parser (nil quando o parser não disse).
     case rejection(String?)
@@ -69,7 +70,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         var title: String {
             switch self {
             case .maps: return "Consultas de mapa"
-            case .ocrFallback: return "Leituras pelo modo rápido (reserva do preciso)"
+            case .ocrFallback: return "Reserva do OCR (modo rápido não avisa oferta)"
             case .rejection: return "Telas sem oferta"
             // Do quadro que virou oferta até ela sair do processador. Não inclui leituras anteriores
             // do mesmo cartão nem a notificação, então é menor que o tempo desde o cartão aparecer.

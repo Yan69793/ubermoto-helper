@@ -75,6 +75,36 @@ final class FrameProcessorLumaTests: XCTestCase {
         XCTAssertEqual(FrameProcessor.lumaSignature(pb), expectedSignature(width: 30, height: 60))
     }
 
+    /// Buffer real de 10 bits (x420): cada amostra do Y ocupa 16 bits little-endian com o valor nos bits
+    /// altos. O byte lido tem de ser o alto (deslocamento 1), nunca o baixo nem o do vizinho.
+    func testTenBitPlaneReadsHighByte() throws {
+        let width = 90, height = 60
+        var buffer: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]]
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                         kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                                         attrs as CFDictionary, &buffer)
+        guard status == kCVReturnSuccess, let pb = buffer else {
+            throw XCTSkip("este runner não cria buffer x420 (status \(status))")
+        }
+        CVPixelBufferLockBaseAddress(pb, [])
+        let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!.assumingMemoryBound(to: UInt8.self)
+        let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        XCTAssertGreaterThanOrEqual(rowBytes, width * 2)
+        for y in 0..<height {
+            let row = base + y * rowBytes
+            for i in 0..<rowBytes { row[i] = paddingByte }
+            for x in 0..<width {
+                row[x * 2] = 0x11                    // byte baixo: nunca pode aparecer na assinatura
+                row[x * 2 + 1] = value(atColumn: x)  // byte alto
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        let signature = FrameProcessor.lumaSignature(pb)
+        XCTAssertEqual(signature, expectedSignature(width: width, height: height))
+        XCTAssertFalse(signature.contains(0x11))
+    }
+
     func testLayoutComesFromFormat() {
         XCTAssertEqual(FrameProcessor.lumaLayout(for: kCVPixelFormatType_32BGRA, planar: false)?.bytesPerPixel, 4)
         XCTAssertEqual(FrameProcessor.lumaLayout(for: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, planar: true)?.bytesPerPixel, 1)

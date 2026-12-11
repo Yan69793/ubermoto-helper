@@ -10,10 +10,16 @@ import Vision
 /// não medido neste app): o modelo `.accurate` mudou sem mudar a revisão e passou a perder linhas e trocar
 /// caracteres. O `.fast` foi relatado como igual ao do iOS 26. O mesmo relato vale para a API Swift
 /// `RecognizeTextRequest` (thread 845452), então migrar de API não resolve, e fixar `revision` também não,
-/// porque a revisão continua a 3 com o modelo novo. Por isso a defesa aqui é:
+/// porque a revisão continua a 3 com o modelo novo.
+///
+/// O que este serviço faz, e o que não faz:
 /// 1. cada tentativa tem prazo (`Options.timeout`), porque `perform` é síncrono e não tem cancelamento;
-/// 2. timeout, erro ou leitura vazia no `.accurate` geram UMA nova tentativa no `.fast`;
-/// 3. no máximo `maxConcurrent` pedidos ao Vision em voo, contando os abandonados por timeout.
+/// 2. timeout, erro ou leitura TOTALMENTE vazia no `.accurate` geram UMA nova tentativa no `.fast`.
+///    Perda parcial de linhas não é detectada aqui. Quem recebe decide o que fazer com leitura do `.fast`
+///    (`Reading.level`): o FrameProcessor só mede, não avisa, porque o `.fast` troca dígitos;
+/// 3. no máximo `maxConcurrent` pedidos ao Vision em voo, contando os abandonados por timeout;
+/// 4. o primeiro uso do Vision no processo é lento (modelos), então há um aquecimento único e as leituras
+///    esperam por ele em vez de empilhar pedidos frios.
 enum OCRService {
 
     enum Level: String, Sendable { case accurate, fast }
@@ -31,6 +37,8 @@ enum OCRService {
     enum OCRError: Error, Equatable {
         /// Sem resposta no prazo, inclusive esperando vaga.
         case timeout
+        /// O aquecimento ainda não terminou dentro do prazo desta leitura. Nenhum pedido foi feito ao Vision.
+        case warmingUp
     }
 
     struct Reading: Sendable {
@@ -51,23 +59,37 @@ enum OCRService {
         var regionOfInterest: CGRect?
         /// Contraste do CIColorControls antes do OCR. nil = sem filtro. Ganho não medido neste app.
         var contrast: Double?
+        /// `preferBackgroundProcessing` do Vision. Desligado por padrão: a leitura já roda fora da main
+        /// thread e a dica pode alongar o pedido, o que com prazo viraria mais timeout. Não medido.
+        var preferBackground = false
 
         /// Lê os interruptores de Ajustes. Desligados por padrão.
         static func current() -> Options {
             var options = Options()
             if SettingsStore.ocrContrastBoost { options.contrast = 1.2 }
+            options.preferBackground = SettingsStore.ocrPreferBackground
             return options
         }
     }
 
     /// Limite de pedidos ao Vision ao mesmo tempo.
     static let maxConcurrent = 2
+    /// Prazo de cada etapa do aquecimento. Passou disso, a leitura segue sem esperar por ele.
+    static let warmUpTimeout: TimeInterval = 60
 
     private static let slots = DispatchSemaphore(value: maxConcurrent)
     private static let visionQueue = DispatchQueue(label: "ubermoto.vision", qos: .utility, attributes: .concurrent)
-    private static let stuckLock = NSLock()
-    private static var stuckAccurate = 0
     private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
+    // Tudo abaixo só é lido ou escrito com `stateLock`.
+    private static let stateLock = NSLock()
+    private static var inFlight = 0
+    private static var abandoned = 0
+    private static var stuckAccurate = 0
+    private static var degradedSince: Date?
+    private static var warmStarted = false
+    private static var warming = false
+    private static let warmCondition = NSCondition()
 
     static func recognizeLines(in pixelBuffer: CVPixelBuffer) throws -> [String] {
         try read(pixelBuffer).lines
@@ -75,8 +97,9 @@ enum OCRService {
 
     /// `.accurate` primeiro; timeout, erro ou vazio caem uma vez para o `.fast`. Erro do `.fast` sobe.
     static func read(_ pixelBuffer: CVPixelBuffer, options: Options = Options()) throws -> Reading {
+        guard waitForWarmUp(timeout: options.timeout) else { throw OCRError.warmingUp }
         let reason: Fallback
-        if stuckLock.withLock({ stuckAccurate > 0 }) {
+        if stateLock.withLock({ stuckAccurate > 0 }) {
             reason = .accurateStuck
         } else {
             do {
@@ -104,20 +127,34 @@ enum OCRService {
         let box = ResultBox()
         let done = DispatchSemaphore(value: 0)
         let run = work ?? { try perform(pixelBuffer, level: level, options: options) }
+        stateLock.withLock { inFlight += 1 }
         visionQueue.async {
             defer {
+                // Mesma trava do lado que abandona: o `+= 1` de lá sempre vem antes deste `-= 1`.
+                stateLock.withLock {
+                    inFlight -= 1
+                    if box.abandoned {
+                        abandoned -= 1
+                        if level == .accurate { stuckAccurate -= 1 }
+                        if abandoned == 0 { degradedSince = nil }
+                    }
+                }
                 slots.signal()
-                if box.abandoned && level == .accurate { stuckLock.withLock { stuckAccurate -= 1 } }
                 done.signal()
             }
             box.store(Result { try run() })
         }
-        guard done.wait(timeout: deadline) == .success else {
-            // Marca abandono; se o trabalho terminou entre o wait e aqui, o defer já rodou e não conta.
-            if box.markAbandoned(), level == .accurate { stuckLock.withLock { stuckAccurate += 1 } }
-            throw OCRError.timeout
+        if done.wait(timeout: deadline) == .success { return try box.get() }
+        let gaveUp = stateLock.withLock { () -> Bool in
+            guard box.markAbandoned() else { return false }
+            abandoned += 1
+            if level == .accurate { stuckAccurate += 1 }
+            if degradedSince == nil { degradedSince = Date() }
+            return true
         }
-        return try box.get()
+        // O trabalho terminou entre o fim do prazo e a marcação: o resultado existe, não se joga fora.
+        if !gaveUp { return try box.get() }
+        throw OCRError.timeout
     }
 
     private static func perform(_ pixelBuffer: CVPixelBuffer, level: Level, options: Options) throws -> Reading {
@@ -127,7 +164,7 @@ enum OCRService {
         request.recognitionLanguages = ["pt-BR"]
         request.usesLanguageCorrection = false         // correção de idioma "conserta" números para palavras
         request.minimumTextHeight = 0.012              // ignora texto miúdo da barra de status e rodapés
-        request.preferBackgroundProcessing = true
+        if options.preferBackground { request.preferBackgroundProcessing = true }
         if let roi = options.regionOfInterest { request.regionOfInterest = roi }
 
         let handler: VNImageRequestHandler
@@ -154,24 +191,77 @@ enum OCRService {
                        level: level)
     }
 
-    /// Primeira chamada ao Vision no processo carrega os modelos. No simulador do CI (run 48659409028)
-    /// passou de 10 s nos dois níveis. No iPhone não foi medido. Chamado ao iniciar o monitor, com o app
-    /// ainda na frente (leitura pausada), para a primeira oferta não pagar essa espera. Usa uma vaga.
-    /// Imagem vazia pode não carregar o reconhecedor inteiro: é redução de risco, não garantia.
+    // MARK: - Aquecimento
+
+    /// Primeira chamada ao Vision no processo carrega os modelos. No simulador do CI passou de 10 s
+    /// (run 48659409028) e levou 24,5 s (run 48662516033). No iPhone não foi medido. Roda UMA vez por
+    /// processo, ao iniciar o monitor, com o app ainda na frente (leitura pausada). Enquanto ele roda,
+    /// `read` espera em vez de disparar outro pedido frio. Imagem vazia pode não carregar o reconhecedor
+    /// inteiro: é redução de risco, não garantia.
     static func warmUp() {
+        startWarmUp(force: false, timeout: warmUpTimeout, work: nil)
+    }
+
+    /// `force` e `work` existem para teste. Devolve false se o aquecimento já tinha sido iniciado.
+    @discardableResult
+    static func startWarmUp(force: Bool, timeout: TimeInterval,
+                            work: (@Sendable () throws -> Reading)?) -> Bool {
+        warmCondition.lock()
+        if (warmStarted && !force) || warming {
+            warmCondition.unlock()
+            return false
+        }
+        warmStarted = true
+        warming = true
+        warmCondition.unlock()
+
         visionQueue.async {
+            defer {
+                warmCondition.lock()
+                warming = false
+                warmCondition.broadcast()
+                warmCondition.unlock()
+            }
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
             guard let buffer else { return }
             var options = Options()
-            options.timeout = 120
-            _ = try? attempt(buffer, level: .accurate, options: options)
-            _ = try? attempt(buffer, level: .fast, options: options)
+            options.timeout = timeout
+            // Se o `.accurate` não voltou no prazo, o `.fast` não é aquecido: a leitura já vai degradada.
+            guard (try? attempt(buffer, level: .accurate, options: options, work: work)) != nil else { return }
+            _ = try? attempt(buffer, level: .fast, options: options, work: work)
         }
+        return true
     }
 
-    /// Pedidos ainda em voo depois de abandonados (para teste e diagnóstico).
-    static var stuckAccurateCount: Int { stuckLock.withLock { stuckAccurate } }
+    /// true = sem aquecimento em curso (nunca começou ou já terminou). false = ainda aquecendo no prazo.
+    private static func waitForWarmUp(timeout: TimeInterval) -> Bool {
+        let limit = Date().addingTimeInterval(timeout)
+        warmCondition.lock()
+        defer { warmCondition.unlock() }
+        while warming {
+            if !warmCondition.wait(until: limit) { return !warming }
+        }
+        return true
+    }
+
+    // MARK: - Estado para diagnóstico e teste
+
+    /// `.accurate` abandonados por timeout que ainda não voltaram.
+    static var stuckAccurateCount: Int { stateLock.withLock { stuckAccurate } }
+    /// Aquecimento em curso (as leituras esperam por ele).
+    static var isWarmingUp: Bool {
+        warmCondition.lock()
+        defer { warmCondition.unlock() }
+        return warming
+    }
+    /// Pedidos ao Vision em voo agora, abandonados ou não.
+    static var inFlightCount: Int { stateLock.withLock { inFlight } }
+    /// Há quanto tempo existe pedido abandonado sem voltar. nil = nenhum.
+    /// Enquanto houver `.accurate` abandonado, toda leitura sai pelo `.fast` e nenhuma oferta é avisada.
+    static func degradedSeconds(now: Date = Date()) -> TimeInterval? {
+        stateLock.withLock { degradedSince.map { now.timeIntervalSince($0) } }
+    }
 }
 
 /// Resultado entregue entre a fila do Vision e quem espera, com marca de abandono.

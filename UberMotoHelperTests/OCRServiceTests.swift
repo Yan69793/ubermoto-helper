@@ -2,8 +2,12 @@ import CoreVideo
 import XCTest
 @testable import UberMotoHelper
 
-/// Limite de pedidos ao Vision, prazo e reserva no modo rápido. O trabalho do Vision é trocado por um
-/// bloco de teste via `work`, então estes testes não dependem do modelo do iOS.
+/// Limite de pedidos ao Vision, prazo, reserva no modo rápido e aquecimento. O trabalho do Vision é trocado
+/// por um bloco de teste via `work`, menos nos dois testes marcados "Vision real".
+///
+/// O estado do `OCRService` é estático. Cada teste começa só depois de não haver NENHUM pedido em voo
+/// (`inFlightCount == 0`), o que cobre vaga presa por pedido abandonado de qualquer nível, e nenhum
+/// aquecimento em curso. Sem isso o resultado dependia da ordem dos testes (run 48659409028).
 final class OCRServiceTests: XCTestCase {
 
     private func blankBuffer() -> CVPixelBuffer {
@@ -12,21 +16,27 @@ final class OCRServiceTests: XCTestCase {
         return pb!
     }
 
-    private func reading() -> OCRService.Reading {
-        OCRService.Reading(lines: ["x"], minNumberConfidence: nil, level: .fast)
+    private func reading(_ level: OCRService.Level = .fast) -> OCRService.Reading {
+        OCRService.Reading(lines: ["x"], minNumberConfidence: nil, level: level)
     }
 
-    /// O Vision real no simulador do CI leva dezenas de segundos na primeira chamada (run 48659409028).
-    /// Os testes que usam o Vision de verdade têm prazo largo e os demais esperam o estado zerar antes.
+    private func options(_ timeout: TimeInterval) -> OCRService.Options {
+        var options = OCRService.Options(); options.timeout = timeout
+        return options
+    }
+
+    /// Prazo largo para o Vision real: a primeira chamada no simulador do CI levou 24,5 s.
+    private var slowVision: OCRService.Options { options(120) }
+
     private func waitUntilIdle(_ seconds: TimeInterval = 150, file: StaticString = #filePath, line: UInt = #line) {
         let limit = Date().addingTimeInterval(seconds)
-        while OCRService.stuckAccurateCount > 0, Date() < limit { Thread.sleep(forTimeInterval: 0.05) }
-        XCTAssertEqual(OCRService.stuckAccurateCount, 0, "accurate abandonado não voltou", file: file, line: line)
-    }
-
-    private var slowVision: OCRService.Options {
-        var options = OCRService.Options(); options.timeout = 120
-        return options
+        while OCRService.inFlightCount > 0 || OCRService.isWarmingUp, Date() < limit {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertFalse(OCRService.isWarmingUp, "aquecimento não terminou", file: file, line: line)
+        XCTAssertEqual(OCRService.inFlightCount, 0, "pedido ao Vision não voltou", file: file, line: line)
+        XCTAssertEqual(OCRService.stuckAccurateCount, 0, file: file, line: line)
+        XCTAssertNil(OCRService.degradedSeconds(), file: file, line: line)
     }
 
     override func setUp() {
@@ -34,68 +44,145 @@ final class OCRServiceTests: XCTestCase {
         waitUntilIdle()
     }
 
+    override func tearDown() {
+        waitUntilIdle()
+        super.tearDown()
+    }
+
+    // MARK: Limite de vagas
+
     func testNeverMoreThanTwoInFlight() {
         let pb = blankBuffer()
         let lock = NSLock()
-        var current = 0, peak = 0
+        var current = 0, peak = 0, finished = 0
         let group = DispatchGroup()
+        let opts = options(20)
         for _ in 0..<6 {
             group.enter()
             DispatchQueue.global().async {
                 defer { group.leave() }
-                var opts = OCRService.Options(); opts.timeout = 5
-                _ = try? OCRService.attempt(pb, level: .fast, options: opts) {
+                let result = try? OCRService.attempt(pb, level: .fast, options: opts) {
                     lock.withLock { current += 1; peak = max(peak, current) }
                     Thread.sleep(forTimeInterval: 0.2)
                     lock.withLock { current -= 1 }
-                    return self.reading()
+                    return OCRService.Reading(lines: ["x"], minNumberConfidence: nil, level: .fast)
                 }
+                if result != nil { lock.withLock { finished += 1 } }
             }
         }
-        XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
-        XCTAssertEqual(peak, OCRService.maxConcurrent)
+        XCTAssertEqual(group.wait(timeout: .now() + 30), .success)
+        XCTAssertEqual(finished, 6)
+        // O que se prova é o teto. Runner lento pode nunca sobrepor dois, então o piso é 1.
+        XCTAssertLessThanOrEqual(peak, OCRService.maxConcurrent)
+        XCTAssertGreaterThanOrEqual(peak, 1)
     }
 
-    /// Pedido abandonado por timeout continua ocupando a vaga até o Vision voltar, e a vaga volta depois.
+    /// Pedido abandonado por timeout continua ocupando a vaga até o trabalho voltar, e a vaga volta depois.
     func testTimedOutWorkKeepsSlotUntilItReturns() throws {
         let pb = blankBuffer()
-        var short = OCRService.Options(); short.timeout = 0.1
+        let release = DispatchSemaphore(value: 0)
         for _ in 0..<OCRService.maxConcurrent {
-            XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: short) {
-                Thread.sleep(forTimeInterval: 0.8); return self.reading()
+            XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: options(0.1)) {
+                release.wait(); return self.reading()
             }) { XCTAssertEqual($0 as? OCRService.OCRError, .timeout) }
         }
-        // As duas vagas presas: até o pedido rápido estoura esperando vaga.
-        XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: short) { self.reading() })
-        Thread.sleep(forTimeInterval: 1.0)
-        var normal = OCRService.Options(); normal.timeout = 2
-        XCTAssertEqual(try OCRService.attempt(pb, level: .fast, options: normal) { self.reading() }.lines, ["x"])
+        XCTAssertEqual(OCRService.inFlightCount, OCRService.maxConcurrent)
+        XCTAssertNotNil(OCRService.degradedSeconds())
+        // As duas vagas presas: o próximo estoura esperando vaga, sem chegar a rodar.
+        let ran = DispatchSemaphore(value: 0)
+        XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: options(0.1)) {
+            ran.signal(); return self.reading()
+        })
+        XCTAssertEqual(ran.wait(timeout: .now()), .timedOut)
+        for _ in 0..<OCRService.maxConcurrent { release.signal() }
+        waitUntilIdle(10)
+        XCTAssertEqual(try OCRService.attempt(pb, level: .fast, options: options(5)) { self.reading() }.lines, ["x"])
     }
 
     /// Erro também devolve a vaga (defer).
     func testErrorReleasesSlot() throws {
         let pb = blankBuffer()
-        var opts = OCRService.Options(); opts.timeout = 1
         for _ in 0..<(OCRService.maxConcurrent * 3) {
-            XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: opts) {
+            XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: options(5)) {
                 throw CocoaError(.featureUnsupported)
-            })
+            }) { XCTAssertNotEqual($0 as? OCRService.OCRError, .timeout) }
         }
-        XCTAssertEqual(try OCRService.attempt(pb, level: .fast, options: opts) { self.reading() }.lines, ["x"])
+        XCTAssertEqual(OCRService.inFlightCount, 0)
     }
 
-    /// Accurate travado: enquanto não volta, a leitura seguinte vai direto ao rápido.
+    // MARK: Accurate travado
+
+    /// O teste controla quando o trabalho volta, então não depende do relógio do runner.
     func testStuckAccurateIsCountedAndCleared() throws {
         let pb = blankBuffer()
-        var short = OCRService.Options(); short.timeout = 0.1
-        XCTAssertThrowsError(try OCRService.attempt(pb, level: .accurate, options: short) {
-            Thread.sleep(forTimeInterval: 0.5); return self.reading()
-        })
+        let release = DispatchSemaphore(value: 0)
+        XCTAssertThrowsError(try OCRService.attempt(pb, level: .accurate, options: options(0.1)) {
+            release.wait(); return self.reading(.accurate)
+        }) { XCTAssertEqual($0 as? OCRService.OCRError, .timeout) }
         XCTAssertEqual(OCRService.stuckAccurateCount, 1)
-        waitUntilIdle(10)   // não depende de quando a fila utilitária ganha CPU no runner
+        XCTAssertNotNil(OCRService.degradedSeconds())
+        release.signal()
+        waitUntilIdle(10)
     }
 
-    /// Imagem sem texto: o preciso volta vazio e a leitura cai uma vez para o rápido, com o motivo.
+    /// `.fast` abandonado prende vaga e marca estado degradado, mas não conta como accurate travado.
+    func testAbandonedFastIsNotStuckAccurate() throws {
+        let pb = blankBuffer()
+        let release = DispatchSemaphore(value: 0)
+        XCTAssertThrowsError(try OCRService.attempt(pb, level: .fast, options: options(0.1)) {
+            release.wait(); return self.reading()
+        })
+        XCTAssertEqual(OCRService.stuckAccurateCount, 0)
+        XCTAssertEqual(OCRService.inFlightCount, 1)
+        XCTAssertNotNil(OCRService.degradedSeconds())
+        release.signal()
+        waitUntilIdle(10)
+    }
+
+    /// Trabalho que termina dentro do prazo devolve o resultado e não deixa marca.
+    func testFinishedWorkReturnsResult() throws {
+        let result = try OCRService.attempt(blankBuffer(), level: .accurate, options: options(5)) {
+            self.reading(.accurate)
+        }
+        XCTAssertEqual(result.lines, ["x"])
+        XCTAssertEqual(OCRService.stuckAccurateCount, 0)
+        XCTAssertNil(OCRService.degradedSeconds())
+    }
+
+    // MARK: Aquecimento
+
+    /// Durante o aquecimento a leitura espera e, se o prazo dela acaba antes, sai sem pedir nada ao Vision.
+    func testReadWaitsForWarmUpInsteadOfPilingUp() throws {
+        let release = DispatchSemaphore(value: 0)
+        let started = DispatchSemaphore(value: 0)
+        XCTAssertTrue(OCRService.startWarmUp(force: true, timeout: 20) {
+            started.signal(); release.wait(); return self.reading()
+        })
+        XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
+        // Segundo pedido com um em curso é recusado: não empilha a cada start().
+        XCTAssertFalse(OCRService.startWarmUp(force: true, timeout: 20) { self.reading() })
+        XCTAssertThrowsError(try OCRService.read(blankBuffer(), options: options(0.2))) {
+            XCTAssertEqual($0 as? OCRService.OCRError, .warmingUp)
+        }
+        XCTAssertEqual(OCRService.inFlightCount, 1, "a leitura adiada não pode ter ido ao Vision")
+        XCTAssertEqual(OCRService.stuckAccurateCount, 0)
+        release.signal()   // etapa accurate
+        release.signal()   // etapa fast
+        waitUntilIdle(10)
+    }
+
+    /// Depois de iniciado uma vez, o aquecimento normal (sem `force`) não roda de novo.
+    func testWarmUpRunsOncePerProcess() {
+        XCTAssertTrue(OCRService.startWarmUp(force: true, timeout: 5) { self.reading() })
+        waitUntilIdle(10)
+        let again = DispatchSemaphore(value: 0)
+        XCTAssertFalse(OCRService.startWarmUp(force: false, timeout: 5) { again.signal(); return self.reading() })
+        XCTAssertEqual(again.wait(timeout: .now() + 0.3), .timedOut)
+    }
+
+    // MARK: Vision real
+
+    /// Vision real. Imagem sem texto: o preciso volta vazio e a leitura cai uma vez para o rápido.
     func testEmptyAccurateFallsBackToFastOnce() throws {
         let reading = try OCRService.read(blankBuffer(), options: slowVision)
         XCTAssertEqual(reading.level, .fast)
@@ -103,8 +190,16 @@ final class OCRServiceTests: XCTestCase {
         XCTAssertTrue(reading.lines.isEmpty)
     }
 
+    /// Vision real. Só prova que o caminho do filtro não lança erro; não mede se o contraste ajuda.
     func testContrastPathRuns() throws {
         var opts = slowVision; opts.contrast = 1.2
         XCTAssertNoThrow(try OCRService.read(blankBuffer(), options: opts))
+    }
+
+    // MARK: Aviso de leitura travada
+
+    func testStuckNotificationLinesAreOwnLines() {
+        XCTAssertTrue(OfferParser.isOwnLine("Leitura travada"))
+        XCTAssertTrue(OfferParser.isOwnLine("O leitor de texto do iPhone parou de responder. Feche o app e abra de novo."))
     }
 }

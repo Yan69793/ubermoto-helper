@@ -17,6 +17,8 @@ enum SettingsKeys {
     static let ignoredRiskZones = "ignoredRiskZones"
     /// Contraste 1,2 (CIColorControls) antes do OCR. Teste, desligado por padrão: ganho não medido aqui.
     static let ocrContrastBoost = "ocrContrastBoost"
+    /// `preferBackgroundProcessing` do Vision. Teste, desligado por padrão: pode alongar a leitura.
+    static let ocrPreferBackground = "ocrPreferBackground"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
     static let pinnedDestinationMaxHours = 3.0
 }
@@ -40,6 +42,7 @@ enum SettingsStore {
             // não é área de risco para ele. Editável em Ajustes.
             SettingsKeys.ignoredRiskZones: ["Humaitá"],
             SettingsKeys.ocrContrastBoost: false,
+            SettingsKeys.ocrPreferBackground: false,
         ])
     }
 
@@ -70,4 +73,5 @@ enum SettingsStore {
     static var routeCheckEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.routeCheckEnabled) }
     static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
     static var ocrContrastBoost: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrContrastBoost) }
+    static var ocrPreferBackground: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrPreferBackground) }
 }

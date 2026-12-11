@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.routeCheckEnabled) private var routeCheckEnabled = true
     @AppStorage(SettingsKeys.homeAddress) private var homeAddress = ""
     @AppStorage(SettingsKeys.ocrContrastBoost) private var ocrContrastBoost = false
+    @AppStorage(SettingsKeys.ocrPreferBackground) private var ocrPreferBackground = false
     @State private var ignoredZones = SettingsStore.ignoredZones
     @State private var newIgnoredZone = ""
     @State private var ignoredZoneError: String?
@@ -59,10 +60,11 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Reforçar contraste antes de ler", isOn: $ocrContrastBoost)
+                    Toggle("Leitura em prioridade baixa", isOn: $ocrPreferBackground)
                 } header: {
                     Text("Leitura (teste)")
                 } footer: {
-                    Text("Aplica contraste 1,2 na imagem antes do OCR. Ganho ainda não medido neste app: compare o Diagnóstico e os rótulos do Histórico com e sem.")
+                    Text("O contraste 1,2 é aplicado na imagem antes do OCR. A prioridade baixa pede ao iPhone para ler com menos pressa, o que poupa o aparelho e pode atrasar a leitura. Nenhum dos dois foi medido neste app: compare o Diagnóstico e os rótulos do Histórico com e sem.")
                 }
 
                 Section {
