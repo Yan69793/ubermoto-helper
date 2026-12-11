@@ -193,8 +193,14 @@ final class FrameProcessorPipelineTests: XCTestCase {
         var shadow = card(.fast); shadow.fallback = .accurateStuck
         reader.push { shadow }
         let (processor, collector) = pipeline(reader)
-        processor.lateResultMaxAge = 1.0
+        // Idade útil larga até o quadro entrar na espera, e só então curta. Assim o teste não depende de
+        // quanto o runner demora entre o ingest e a volta do quadro para a fila (falhou no run 48689565060
+        // com 0,5 s fixo).
+        processor.lateResultMaxAge = 60
         processor.ingest(frame())
+        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        Thread.sleep(forTimeInterval: 0.3)
+        processor.lateResultMaxAge = 0.01
         XCTAssertTrue(waitFor(5) { collector.events.contains(.ocrFallback("quadro em espera descartado por idade")) })
         reader.unavailable = false
         Thread.sleep(forTimeInterval: 0.4)
