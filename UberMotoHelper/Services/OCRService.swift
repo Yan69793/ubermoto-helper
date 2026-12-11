@@ -123,8 +123,9 @@ enum OCRService {
         return reading
     }
 
-    /// Uma tentativa com prazo. A vaga só é devolvida quando o Vision de fato retorna (defer no bloco de
-    /// trabalho), então um pedido abandonado por timeout continua contando no limite até terminar.
+    /// Uma tentativa com prazo. A vaga só é devolvida quando o Vision de fato retorna (fim do bloco de
+    /// trabalho, que não tem saída antecipada), então um pedido abandonado por timeout continua contando
+    /// no limite até terminar.
     /// `onLate` é chamado na fila do Vision se o trabalho terminar com sucesso depois de abandonado.
     static func attempt(_ pixelBuffer: CVPixelBuffer, level: Level, options: Options,
                         work: (@Sendable () throws -> Reading)? = nil,

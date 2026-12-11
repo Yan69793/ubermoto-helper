@@ -24,6 +24,15 @@ final class FrameProcessor: @unchecked Sendable {
     /// Leitor degradado há mais de `stuckAlertAfter` (nenhuma oferta sendo avisada). Uma vez por episódio.
     var onOCRStuck: (@Sendable () -> Void)?
 
+    // Costuras para teste. Em produção são o OCRService.
+    /// Lê um quadro. O segundo argumento recebe o `.accurate` que estourou o prazo e voltou depois.
+    var readFrame: @Sendable (CVPixelBuffer, @escaping @Sendable (OCRService.Reading) -> Void) throws -> OCRService.Reading = { buffer, onLate in
+        try OCRService.read(buffer, options: .current(), onLateAccurate: onLate)
+    }
+    /// O modo preciso não pode ler agora (preso num pedido abandonado, ou aquecendo).
+    var accurateUnavailable: @Sendable () -> Bool = { OCRService.stuckAccurateCount > 0 || OCRService.isWarmingUp }
+    var degradedSeconds: @Sendable () -> TimeInterval? = { OCRService.degradedSeconds() }
+
     private let queue = DispatchQueue(label: "ubermoto.ocr", qos: .utility)
     private let lock = NSLock()
     // Tudo abaixo só é lido ou escrito com `lock`.
@@ -34,6 +43,9 @@ final class FrameProcessor: @unchecked Sendable {
     private var pending: CVPixelBuffer?
     private var pendingSignature: [UInt8] = []
     private var pendingAt = Date.distantPast
+    /// O pendente é um quadro que o modo preciso ainda não leu (saiu em sombra ou foi adiado).
+    private var pendingIsRetry = false
+    private var stuckCheckScheduled = false
     private var flushScheduled = false
     private var recentOffers: [String: Date] = [:]
     /// Consenso 2 de 3 em sombra: só mede, não decide se a oferta é avisada.
@@ -45,17 +57,21 @@ final class FrameProcessor: @unchecked Sendable {
     let forceInterval: TimeInterval = 4.0
     let changeThreshold: Double = 6.0    // diferença média de luminância (0-255) para considerar "mudou"
     let dedupeWindow: TimeInterval = 60
-    /// Leitor degradado há mais que isso vira aviso ao motorista (leitura travada).
-    let stuckAlertAfter: TimeInterval = 30
     /// Leitura precisa que estourou o prazo e voltou depois ainda é aproveitada até esta idade do quadro.
-    /// Depois disso o cartão já saiu da tela e o aviso só confundiria.
-    let lateResultMaxAge: TimeInterval = 30
+    /// Depois disso o cartão já saiu da tela e o aviso só confundiria. `var` só para teste.
+    var lateResultMaxAge: TimeInterval = 30
+    /// Leitor degradado há mais que isso vira aviso ao motorista (leitura travada). Cobre o preciso que
+    /// nunca volta. O preciso que volta tarde demais (`lateResultMaxAge`) avisa na hora, em `lateAccurate`,
+    /// porque os dois relógios não têm a mesma origem (quadro x abandono) e entre eles sobraria um vão.
+    var stuckAlertAfter: TimeInterval = 20
+    /// De quanto em quanto tempo o quadro em espera confere se o modo preciso voltou.
+    var retryInterval: TimeInterval = 3
 
     /// App em primeiro plano = pausa. Chamado pelo MonitorController a partir do scenePhase.
     func setPaused(_ value: Bool) {
         lock.withLock {
             paused = value
-            if value { pending = nil }
+            if value { pending = nil; pendingIsRetry = false }
         }
     }
 
@@ -79,6 +95,7 @@ final class FrameProcessor: @unchecked Sendable {
             pending = pixelBuffer                 // guarda só o mais recente; o SCStream recicla os outros
             pendingSignature = signature
             pendingAt = now
+            pendingIsRetry = false
             scheduleFlushLocked(after: max(0.1, minInterval - now.timeIntervalSince(lastOCR)))
             return
         }
@@ -91,6 +108,7 @@ final class FrameProcessor: @unchecked Sendable {
             recentOffers = [:]
             lastOCR = .distantPast
             pending = nil
+            pendingIsRetry = false
             consensus = OfferConsensus()
             formatReported = false
             stuckReported = false
@@ -104,7 +122,7 @@ final class FrameProcessor: @unchecked Sendable {
         busy = true
         lastOCR = now
         lastSignature = signature
-        queue.async { [weak self] in self?.runOCR(pixelBuffer, frameAt: frameAt) }
+        queue.async { [weak self] in self?.runOCR(pixelBuffer, signature: signature, frameAt: frameAt) }
     }
 
     private func scheduleFlushLocked(after delay: TimeInterval) {
@@ -114,50 +132,118 @@ final class FrameProcessor: @unchecked Sendable {
     }
 
     private func flush() {
+        var dropped = false
+        var waiting = false
         lock.withLock {
             flushScheduled = false
             guard !paused, let buffer = pending else { return }
             let now = Date()
+            if pendingIsRetry {
+                // Quadro que o modo preciso ainda não leu. Espera ele voltar, sem reler pelo rápido,
+                // e desiste quando o quadro fica velho demais para o aviso servir.
+                if now.timeIntervalSince(pendingAt) > lateResultMaxAge {
+                    pending = nil
+                    pendingIsRetry = false
+                    dropped = true
+                    return
+                }
+                if accurateUnavailable() {
+                    waiting = true
+                    scheduleFlushLocked(after: retryInterval)
+                    return
+                }
+            }
             if busy || now.timeIntervalSince(lastOCR) < minInterval {
                 scheduleFlushLocked(after: max(0.1, minInterval - now.timeIntervalSince(lastOCR)))
                 return
             }
             pending = nil
+            pendingIsRetry = false
             startLocked(buffer, signature: pendingSignature, at: now, frameAt: pendingAt)
         }
+        if dropped { onMetric?(.ocrFallback("quadro em espera descartado por idade")) }
+        if waiting { scheduleStuckCheck() }
     }
 
-    private func runOCR(_ pixelBuffer: CVPixelBuffer, frameAt: Date) {
+    private func runOCR(_ pixelBuffer: CVPixelBuffer, signature: [UInt8], frameAt: Date) {
+        // true = o modo preciso não chegou a ler ESTE quadro (aquecendo, ou preso em outro pedido).
+        // O quadro volta para a espera: com a tela parada o SCStream não manda outro, e no `c83d000`
+        // ele seria lido pelo preciso assim que a fila andasse.
+        var retry = false
         defer {
             lock.withLock {
                 busy = false
-                if pending != nil { scheduleFlushLocked(after: minInterval) }
+                if retry, !paused, pending == nil || pendingIsRetry,
+                   Date().timeIntervalSince(frameAt) <= lateResultMaxAge {
+                    pending = pixelBuffer
+                    pendingSignature = signature
+                    pendingAt = frameAt
+                    pendingIsRetry = true
+                }
+                if pending != nil { scheduleFlushLocked(after: pendingIsRetry ? retryInterval : minInterval) }
             }
+            if retry { scheduleStuckCheck() }
         }
         onMetric?(.ocrRun)
         let reading: OCRService.Reading
         do {
-            reading = try OCRService.read(pixelBuffer, options: .current()) { [weak self] late in
+            reading = try readFrame(pixelBuffer) { [weak self] late in
                 self?.lateAccurate(late, frameAt: frameAt)
             }
         } catch OCRService.OCRError.warmingUp {
             onMetric?(.ocrFallback("adiada, aquecimento em curso"))
+            retry = true
             return
         } catch {
             onMetric?(.ocrFailure)
-            reportStuck(stuckFor: OCRService.degradedSeconds())
+            reportStuck(stuckFor: degradedSeconds())
+            scheduleStuckCheck()
             return
         }
-        reportStuck(stuckFor: OCRService.degradedSeconds())
-        if let fallback = reading.fallback { onMetric?(.ocrFallback(fallback.rawValue)) }
+        reportStuck(stuckFor: degradedSeconds())
+        if let fallback = reading.fallback {
+            onMetric?(.ocrFallback(fallback.rawValue))
+            switch fallback {
+            case .accurateStuck: retry = true
+            case .timeout: scheduleStuckCheck()   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
+            case .error, .empty: break
+            }
+        }
         process(reading, frameAt: frameAt)
+    }
+
+    /// Confere o estado degradado por relógio, porque com a tela parada não chega quadro para disparar
+    /// `runOCR`. No máximo uma verificação armada por vez.
+    private func scheduleStuckCheck() {
+        let arm: Bool = lock.withLock {
+            guard !stuckCheckScheduled else { return false }
+            stuckCheckScheduled = true
+            return true
+        }
+        if arm { armStuckCheck(after: stuckAlertAfter + 0.5) }
+    }
+
+    private func armStuckCheck(after delay: TimeInterval) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let stuckFor = self.degradedSeconds()
+            self.reportStuck(stuckFor: stuckFor)
+            if let stuckFor, stuckFor < self.stuckAlertAfter {
+                self.armStuckCheck(after: self.stuckAlertAfter - stuckFor + 0.5)
+            } else {
+                self.lock.withLock { self.stuckCheckScheduled = false }
+            }
+        }
     }
 
     /// `.accurate` que estourou o prazo e voltou depois (chamado na fila do Vision). Sem isto, um
     /// `.accurate` lento e correto nunca avisaria: a reserva `.fast` fica em sombra.
     func lateAccurate(_ reading: OCRService.Reading, frameAt: Date, now: Date = Date()) {
         guard now.timeIntervalSince(frameAt) <= lateResultMaxAge else {
+            // O preciso levou mais que a vida útil do cartão: a oferta deste quadro se perdeu. O motorista
+            // precisa saber, mesmo que o leitor já tenha voltado (por isso não depende do relógio do degradado).
             onMetric?(.ocrFallback("preciso atrasado, descartado por idade"))
+            reportStuck(stuckFor: .infinity)
             return
         }
         onMetric?(.ocrFallback("preciso atrasado, aproveitado"))

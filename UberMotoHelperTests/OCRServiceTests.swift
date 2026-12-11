@@ -99,7 +99,7 @@ final class OCRServiceTests: XCTestCase {
         XCTAssertEqual(try OCRService.attempt(pb, level: .fast, options: options(5)) { self.reading() }.lines, ["x"])
     }
 
-    /// Erro também devolve a vaga (defer).
+    /// Erro também devolve a vaga.
     func testErrorReleasesSlot() throws {
         let pb = blankBuffer()
         for _ in 0..<(OCRService.maxConcurrent * 3) {
