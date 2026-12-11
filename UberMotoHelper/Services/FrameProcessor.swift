@@ -122,6 +122,7 @@ final class FrameProcessor: @unchecked Sendable {
             consensus = OfferConsensus()
             formatReported = false
             stuckReported = false
+            stuckCheckScheduled = false      // timer de outra sessão não mexe nesta flag (ver armStuckCheck)
             newestDeliveredFrameAt = .distantPast
             epoch &+= 1
         }
@@ -208,11 +209,15 @@ final class FrameProcessor: @unchecked Sendable {
             retry = true
             return
         } catch {
+            guard isLive(epoch) else { return }
             onMetric?(.ocrFailure)
             reportStuck(stuckFor: degradedSeconds())
             scheduleStuckCheck()
             return
         }
+        // A leitura pode levar até 20 s: se o motorista tocou Parar ou abriu o app nesse meio, o resultado
+        // não avisa, não alerta e não grava (o reset já limpou a deduplicação).
+        guard isLive(epoch) else { return }
         reportStuck(stuckFor: degradedSeconds())
         if let fallback = reading.fallback {
             onMetric?(.ocrFallback(fallback.rawValue))
@@ -223,6 +228,10 @@ final class FrameProcessor: @unchecked Sendable {
             }
         }
         process(reading, frameAt: frameAt)
+    }
+
+    private func isLive(_ epoch: Int) -> Bool {
+        lock.withLock { epoch == self.epoch && !paused }
     }
 
     /// Confere o estado degradado por relógio, porque com a tela parada não chega quadro para disparar
@@ -241,7 +250,8 @@ final class FrameProcessor: @unchecked Sendable {
             guard let self else { return }
             // Parou ou reiniciou desde que armou: sem alerta da sessão anterior.
             let current: Bool = self.lock.withLock {
-                guard self.epoch == epoch, !self.paused else { self.stuckCheckScheduled = false; return false }
+                guard self.epoch == epoch else { return false }   // a flag já foi zerada no reset
+                guard !self.paused else { self.stuckCheckScheduled = false; return false }
                 return true
             }
             guard current else { return }
@@ -295,11 +305,23 @@ final class FrameProcessor: @unchecked Sendable {
         // Sombra: toda leitura válida entra no consenso ANTES da deduplicação, senão a releitura some.
         let outcome = lock.withLock { consensus.observe(signature: offer.signature, at: Date()) }
         onMetric?(.consensus(outcome))
-        // Quadro mais velho que uma oferta já avisada (leitura atrasada ou relida): não avisa.
-        let stale = lock.withLock { frameAt < newestDeliveredFrameAt }
-        guard !stale else { onMetric?(.ocrFallback("oferta de quadro anterior a outra já avisada")); return }
-        guard isNew(offer) else { onMetric?(.offerRepeated); return }
-        lock.withLock { newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt) }
+        // Quadro mais velho que uma oferta já avisada (leitura atrasada ou relida) não avisa. Conferir,
+        // deduplicar e marcar num bloco só, porque esta função roda em duas filas ao mesmo tempo.
+        enum Verdict { case stale, repeated, deliver }
+        let verdict: Verdict = lock.withLock {
+            if frameAt < newestDeliveredFrameAt { return .stale }
+            let now = Date()
+            recentOffers = recentOffers.filter { now.timeIntervalSince($0.value) < dedupeWindow }
+            if recentOffers[offer.signature] != nil { return .repeated }
+            recentOffers[offer.signature] = now
+            newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
+            return .deliver
+        }
+        switch verdict {
+        case .stale: onMetric?(.ocrFallback("oferta de quadro anterior a outra já avisada")); return
+        case .repeated: onMetric?(.offerRepeated); return
+        case .deliver: break
+        }
         onOffer?(Output(offer: offer, rawText: text))
         onMetric?(.offerDelivered(latency: Date().timeIntervalSince(frameAt),
                                   minNumberConfidence: reading.minNumberConfidence))
@@ -318,14 +340,6 @@ final class FrameProcessor: @unchecked Sendable {
         onOCRStuck?()
     }
 
-    private func isNew(_ offer: ParsedOffer) -> Bool {
-        lock.withLock {
-            let now = Date()
-            recentOffers = recentOffers.filter { now.timeIntervalSince($0.value) < dedupeWindow }
-            if recentOffers[offer.signature] != nil { return false }
-            recentOffers[offer.signature] = now
-            return true
-        }
     }
 
     // MARK: - Detecção de mudança

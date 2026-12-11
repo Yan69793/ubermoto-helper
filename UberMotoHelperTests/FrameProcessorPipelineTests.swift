@@ -237,23 +237,47 @@ final class FrameProcessorPipelineTests: XCTestCase {
     }
 
     /// Achado Alto da 4ª revisão: quadro novo lido na hora apaga o quadro antigo em espera, e o antigo
-    /// nunca vira aviso depois do novo.
+    /// nunca vira aviso depois do novo. A espera relê a cada 0,3 s, então sem a regra o quadro antigo
+    /// seria relido dentro da janela olhada (achado Médio B da 5ª revisão).
     func testNewFrameSupersedesWaitingRetry() {
         let reader = FakeReader()
         var shadow = card(.fast); shadow.fallback = .accurateStuck
-        reader.push { shadow }
-        reader.push { self.otherCard() }
+        reader.push { shadow }                    // quadro A: só o rápido leu, entra na espera
+        reader.push { self.otherCard() }          // quadro B: lido direto pelo preciso
+        reader.push { self.card(.accurate) }      // só seria usado se A fosse relido
         let (processor, collector) = pipeline(reader)
-        processor.retryInterval = 10                     // o antigo não teria vez antes do novo
+        processor.retryInterval = 0.3
         processor.ingest(frame())
         XCTAssertTrue(waitFor(5) { reader.calls == 1 })
-        reader.unavailable = false
-        Thread.sleep(forTimeInterval: 0.2)
-        processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 })
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: 0.2)        // A na espera; preciso ainda indisponível
+        processor.ingest(frame())                 // B chega e é lido na hora
+        XCTAssertTrue(waitFor(5) { reader.calls == 2 })
+        reader.unavailable = false                // agora a espera de A poderia reler
+        Thread.sleep(forTimeInterval: 1.0)        // mais de três ciclos da espera
         XCTAssertEqual(reader.calls, 2, "o quadro antigo em espera não pode ser relido")
         XCTAssertEqual(collector.offers.map(\.offer.fare), [8.64])
+    }
+
+    /// Resultado de uma leitura que estava em voo quando veio o reset (Parar) não avisa nem alerta.
+    func testInFlightReadAfterResetIsDropped() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let gate = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        processor.degradedSeconds = { .infinity }
+        processor.readFrame = { _, _ in
+            gate.wait()
+            defer { done.signal() }
+            return self.card(.accurate)
+        }
+        processor.ingest(frame())
+        Thread.sleep(forTimeInterval: 0.2)
+        processor.reset()
+        gate.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(collector.offers.isEmpty)
+        XCTAssertEqual(collector.stuck, 0)
     }
 
     /// Leitura atrasada de um quadro mais velho que uma oferta já avisada não troca o aviso.
