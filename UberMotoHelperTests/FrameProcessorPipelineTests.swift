@@ -32,6 +32,14 @@ final class FrameProcessorPipelineTests: XCTestCase {
         return (processor, collector)
     }
 
+    /// Outro cartão válido: mesma razão de R$1,63/km com viagem maior (5,3 km no total).
+    private func otherCard() -> OCRService.Reading {
+        var lines = OfferParserTests.realUberMotoCard
+        lines[lines.firstIndex(of: "R$ 7,02")!] = "R$ 8,64"
+        lines[lines.firstIndex(of: "9 minutos • 3.2 km")!] = "9 minutos • 4.2 km"
+        return OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate)
+    }
+
     private func card(_ level: OCRService.Level) -> OCRService.Reading {
         OCRService.Reading(lines: OfferParserTests.realUberMotoCard, minNumberConfidence: 0.9, level: level)
     }
@@ -142,6 +150,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
         processor.accurateUnavailable = { reader.unavailable }
         processor.degradedSeconds = { nil }
         processor.retryInterval = 0.1
+        // Intervalo mínimo curto: as esperas de "não releu" abaixo (0,4 s e mais) ficam bem acima dele,
+        // então provam a regra e não o intervalo mínimo de 1,5 s da produção.
+        processor.minInterval = 0.05
+        processor.forceInterval = 0
         return (processor, collector)
     }
 
@@ -181,7 +193,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         var shadow = card(.fast); shadow.fallback = .accurateStuck
         reader.push { shadow }
         let (processor, collector) = pipeline(reader)
-        processor.lateResultMaxAge = 0.5
+        processor.lateResultMaxAge = 1.0
         processor.ingest(frame())
         XCTAssertTrue(waitFor(5) { collector.events.contains(.ocrFallback("quadro em espera descartado por idade")) })
         reader.unavailable = false
@@ -216,6 +228,69 @@ final class FrameProcessorPipelineTests: XCTestCase {
         processor.ingest(frame())
         XCTAssertTrue(waitFor(5) { collector.stuck == 1 })
         XCTAssertEqual(reader.calls, 1, "o alerta não depende de nova leitura")
+    }
+
+    /// Achado Alto da 4ª revisão: quadro novo lido na hora apaga o quadro antigo em espera, e o antigo
+    /// nunca vira aviso depois do novo.
+    func testNewFrameSupersedesWaitingRetry() {
+        let reader = FakeReader()
+        var shadow = card(.fast); shadow.fallback = .accurateStuck
+        reader.push { shadow }
+        reader.push { self.otherCard() }
+        let (processor, collector) = pipeline(reader)
+        processor.retryInterval = 10                     // o antigo não teria vez antes do novo
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        reader.unavailable = false
+        Thread.sleep(forTimeInterval: 0.2)
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 })
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(reader.calls, 2, "o quadro antigo em espera não pode ser relido")
+        XCTAssertEqual(collector.offers.map(\.offer.fare), [8.64])
+    }
+
+    /// Leitura atrasada de um quadro mais velho que uma oferta já avisada não troca o aviso.
+    func testLateResultOlderThanDeliveredOfferIsNotAlerted() {
+        let (processor, collector) = makeProcessor()
+        let old = Date()
+        processor.process(otherCard(), frameAt: old.addingTimeInterval(5))
+        processor.lateAccurate(card(.accurate), frameAt: old, now: old.addingTimeInterval(12))
+        XCTAssertEqual(collector.offers.map(\.offer.fare), [8.64])
+        XCTAssertTrue(collector.events.contains(.ocrFallback("oferta de quadro anterior a outra já avisada")))
+    }
+
+    /// Preciso atrasado e velho num quadro SEM oferta (mapa, tela inicial) não manda "Leitura travada".
+    func testLateTooOldWithoutOfferDoesNotAlert() {
+        let (processor, collector) = makeProcessor()
+        let frameAt = Date()
+        let map = OCRService.Reading(lines: ["Bairro do Mapa", "14:11", "Você está online"],
+                                     minNumberConfidence: nil, level: .accurate)
+        processor.lateAccurate(map, frameAt: frameAt, now: frameAt.addingTimeInterval(processor.lateResultMaxAge + 1))
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    /// Depois do reset (Parar ou Iniciar), resultado atrasado da sessão anterior é ignorado.
+    func testLateResultFromPreviousSessionIsIgnored() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let lateGate = DispatchSemaphore(value: 0)
+        let delivered = DispatchSemaphore(value: 0)
+        processor.readFrame = { _, onLate in
+            DispatchQueue.global().async {
+                lateGate.wait()
+                onLate(self.card(.accurate))
+                delivered.signal()
+            }
+            var r = self.card(.fast); r.fallback = .timeout
+            return r
+        }
+        processor.ingest(frame())
+        Thread.sleep(forTimeInterval: 0.3)
+        processor.reset()
+        lateGate.signal()
+        XCTAssertEqual(delivered.wait(timeout: .now() + 5), .success)
+        XCTAssertTrue(collector.offers.isEmpty)
     }
 
     func testStuckAlertFiresOncePerEpisodeAndRearms() {

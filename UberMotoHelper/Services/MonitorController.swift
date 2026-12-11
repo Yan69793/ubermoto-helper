@@ -160,6 +160,7 @@ final class MonitorController {
 
     func stop() {
         resetRecovery()
+        processor.reset()      // trabalho de OCR em voo não avisa nem alerta depois do Parar
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
         metrics.flush()
