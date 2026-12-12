@@ -295,8 +295,9 @@ enum MapLookupOutcome {
 /// rota e volta pedem o mesmo endereço em sequência) não gastar outra consulta e o limite de pedidos.
 /// Falha de rede ou de servidor não entra: essas a próxima oferta tenta de novo.
 ///
-/// O tempo é monotônico (segundos desde o boot, `ProcessInfo.systemUptime`), para relógio do aparelho
-/// ajustado para trás não esticar a janela. Toda consulta tira as chaves vencidas: endereço não fica
+/// O tempo é monotônico e conta o aparelho dormindo (`ContinuousClock`): relógio do aparelho ajustado
+/// para trás não estica a janela, e 10 min de tela apagada contam como 10 min. (`systemUptime` para
+/// durante o sono e esticava a janela; achado do CodeRabbit no #3.) Toda consulta tira as chaves vencidas: endereço não fica
 /// em memória depois dos 5 min só porque nenhuma outra falta chegou.
 struct RecentMisses {
     let ttl: TimeInterval
@@ -308,7 +309,13 @@ struct RecentMisses {
         self.limit = limit
     }
 
-    static func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private static let origin = ContinuousClock.now
+
+    /// Segundos desde a primeira leitura deste relógio no processo, contando o sono do aparelho.
+    static func uptime() -> TimeInterval {
+        let elapsed = origin.duration(to: ContinuousClock.now).components
+        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
 
     /// Também tira as vencidas.
     mutating func contains(_ key: String, now: TimeInterval = RecentMisses.uptime()) -> Bool {
@@ -324,7 +331,7 @@ struct RecentMisses {
         }
     }
 
-    /// Vencida = passou do prazo, ou gravada "no futuro" (não acontece com uptime; defesa barata).
+    /// Vencida = passou do prazo, ou gravada "no futuro" (não acontece com relógio monotônico; defesa barata).
     private mutating func prune(_ now: TimeInterval) {
         entries = entries.filter { now - $0.value >= 0 && now - $0.value < ttl }
     }

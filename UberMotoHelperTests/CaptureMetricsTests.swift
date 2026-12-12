@@ -165,6 +165,14 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertTrue(misses.entries.isEmpty)
     }
 
+    /// O relógio padrão anda e nunca volta.
+    func testRecentMissesClockIsMonotonic() {
+        let a = RecentMisses.uptime()
+        let b = RecentMisses.uptime()
+        XCTAssertGreaterThanOrEqual(a, 0)
+        XCTAssertGreaterThanOrEqual(b, a)
+    }
+
     func testRecentMissesStayBounded() {
         let t0: TimeInterval = 1_000
         var misses = RecentMisses(ttl: 300, limit: 3)
