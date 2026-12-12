@@ -32,8 +32,10 @@ enum CaptureEvent: Equatable, Sendable {
     case dropAbandoned
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
-    /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` = "ok", "sem resultado" ou
-    /// "erro <domínio> <código>". Nunca leva o endereço.
+    /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` vem de `MapLookupOutcome`: "ok",
+    /// "sem resultado", "cancelada" ou "erro <domínio> <código>[ <nome>]". Nunca leva o endereço nem a
+    /// mensagem do erro (que pode repetir o texto pedido). `background` = app em segundo plano quando o
+    /// pedido SAIU, não quando voltou.
     case mapLookup(kind: String, outcome: String, background: Bool)
 }
 
@@ -241,5 +243,77 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
 
     private mutating func raise(_ maximum: Maximum, to amount: Double) {
         maxima[maximum.rawValue] = Swift.max(maxima[maximum.rawValue] ?? 0, amount)
+    }
+}
+
+/// Rótulo do resultado de uma consulta ao mapa, só com domínio e código do erro.
+/// Fica em Core para ser testável sem MapKit.
+enum MapLookupOutcome {
+    static let ok = "ok"
+    static let noResult = "sem resultado"
+    static let cancelled = "cancelada"
+
+    /// Cancelamento é do próprio app (oferta nova cancela a checagem anterior), não falha da Apple:
+    /// contar como erro inflaria justamente o número que diz se o mapa funciona em segundo plano.
+    static func isCancellation(domain: String, code: Int) -> Bool {
+        (domain == NSURLErrorDomain && code == NSURLErrorCancelled)
+            || domain == "Swift.CancellationError"
+    }
+
+    /// Códigos de `MKError` (MapKit). Fixos na API pública, repetidos aqui para não depender de MapKit.
+    static let mapKitNames: [Int: String] = [
+        1: "desconhecido",
+        2: "falha no servidor",
+        3: "limite de consultas",
+        4: "endereco nao achado",
+        5: "rota nao achada",
+        6: "resposta ilegivel",
+    ]
+
+    private static let safeDomainCharacters =
+        CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._")
+
+    static func label(domain: String, code: Int) -> String {
+        if isCancellation(domain: domain, code: code) { return cancelled }
+        // Domínio só com letras ASCII, ponto e sublinhado, e curto: vira chave do contador e aparece
+        // na tela, então nenhum número (tarifa, distância, número da casa) passa por aqui.
+        var scalars = String.UnicodeScalarView()
+        scalars.append(contentsOf: domain.unicodeScalars.filter { safeDomainCharacters.contains($0) }.prefix(40))
+        let safeDomain = String(scalars)
+        var text = "erro \(safeDomain.isEmpty ? "?" : safeDomain) \(code)"
+        if domain == "MKErrorDomain", let name = mapKitNames[code] { text += " " + name }
+        return text
+    }
+
+    /// Endereço que a Apple diz não existir: vale guardar a falta por um tempo e não perguntar de novo.
+    static func isNotFound(domain: String, code: Int) -> Bool {
+        domain == "MKErrorDomain" && code == 4
+    }
+}
+
+/// Lembra por pouco tempo as chaves que a Apple disse não achar, para a mesma oferta relida (destino,
+/// rota e volta pedem o mesmo endereço em sequência) não gastar outra consulta e o limite de pedidos.
+/// Falha de rede ou de servidor não entra: essas a próxima oferta tenta de novo.
+struct RecentMisses {
+    let ttl: TimeInterval
+    let limit: Int
+    private(set) var entries: [String: Date] = [:]
+
+    init(ttl: TimeInterval = 300, limit: Int = 50) {
+        self.ttl = ttl
+        self.limit = limit
+    }
+
+    func contains(_ key: String, now: Date = Date()) -> Bool {
+        guard let at = entries[key] else { return false }
+        return now.timeIntervalSince(at) < ttl
+    }
+
+    mutating func insert(_ key: String, now: Date = Date()) {
+        entries = entries.filter { now.timeIntervalSince($0.value) < ttl }
+        entries[key] = now
+        while entries.count > limit, let oldest = entries.min(by: { $0.value < $1.value })?.key {
+            entries[oldest] = nil
+        }
     }
 }

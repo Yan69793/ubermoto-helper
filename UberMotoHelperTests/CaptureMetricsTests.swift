@@ -113,6 +113,72 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertTrue(items.contains { $0.key == "rota ok (frente)" && $0.count == 1 })
     }
 
+    // MARK: Consultas de mapa
+
+    func testMapOutcomeNamesKnownMapKitCodes() {
+        XCTAssertEqual(MapLookupOutcome.label(domain: "MKErrorDomain", code: 3),
+                       "erro MKErrorDomain 3 limite de consultas")
+        XCTAssertEqual(MapLookupOutcome.label(domain: "MKErrorDomain", code: 4),
+                       "erro MKErrorDomain 4 endereco nao achado")
+        XCTAssertEqual(MapLookupOutcome.label(domain: "MKErrorDomain", code: 99), "erro MKErrorDomain 99")
+        XCTAssertEqual(MapLookupOutcome.label(domain: "GEOErrorDomain", code: -8), "erro GEOErrorDomain -8")
+    }
+
+    /// Oferta nova cancela a checagem anterior: não pode contar como falha da Apple.
+    func testCancellationIsNotAnError() {
+        XCTAssertEqual(MapLookupOutcome.label(domain: NSURLErrorDomain, code: NSURLErrorCancelled), "cancelada")
+        XCTAssertEqual(MapLookupOutcome.label(domain: "Swift.CancellationError", code: 1), "cancelada")
+        XCTAssertNotEqual(MapLookupOutcome.label(domain: NSURLErrorDomain, code: NSURLErrorTimedOut), "cancelada")
+    }
+
+    /// O rótulo vira chave do contador e aparece na tela: domínio estranho não pode carregar texto livre.
+    func testMapOutcomeKeepsOnlyDomainAndCode() {
+        let label = MapLookupOutcome.label(domain: "Rua das Flores, 123 - Copacabana", code: 7)
+        XCTAssertFalse(label.contains(" das "))
+        XCTAssertFalse(label.contains(","))
+        XCTAssertFalse(label.contains("123"))
+        XCTAssertTrue(label.hasSuffix(" 7"))
+        XCTAssertLessThanOrEqual(MapLookupOutcome.label(domain: String(repeating: "x", count: 500), code: 1).count, 60)
+        XCTAssertEqual(MapLookupOutcome.label(domain: "", code: 2), "erro ? 2")
+    }
+
+    func testOnlyMapKitNotFoundIsCachedAsMiss() {
+        XCTAssertTrue(MapLookupOutcome.isNotFound(domain: "MKErrorDomain", code: 4))
+        XCTAssertFalse(MapLookupOutcome.isNotFound(domain: "MKErrorDomain", code: 3))   // limite: tentar depois
+        XCTAssertFalse(MapLookupOutcome.isNotFound(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+    }
+
+    func testRecentMissesExpire() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var misses = RecentMisses(ttl: 300, limit: 50)
+        misses.insert("rua x", now: t0)
+        XCTAssertTrue(misses.contains("rua x", now: t0.addingTimeInterval(299)))
+        XCTAssertFalse(misses.contains("rua x", now: t0.addingTimeInterval(300)))
+        XCTAssertFalse(misses.contains("rua y", now: t0))
+    }
+
+    func testRecentMissesStayBounded() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var misses = RecentMisses(ttl: 300, limit: 3)
+        for i in 0..<5 { misses.insert("k\(i)", now: t0.addingTimeInterval(Double(i))) }
+        XCTAssertEqual(misses.entries.count, 3)
+        XCTAssertFalse(misses.contains("k0", now: t0.addingTimeInterval(5)))   // o mais antigo sai primeiro
+        XCTAssertTrue(misses.contains("k4", now: t0.addingTimeInterval(5)))
+        // Vencidos saem no próximo insert, mesmo abaixo do limite.
+        misses.insert("novo", now: t0.addingTimeInterval(1_000))
+        XCTAssertEqual(Set(misses.entries.keys), ["novo"])
+    }
+
+    /// O resumo da tela com consultas de mapa continua sem endereço.
+    func testMapSummaryLineCarriesNoAddress() {
+        var m = CaptureMetrics(day: "2026-12-10")
+        m.record(.mapLookup(kind: "rota", outcome: MapLookupOutcome.label(domain: "MKErrorDomain", code: 5),
+                            background: true))
+        m.record(.mapLookup(kind: "rota", outcome: MapLookupOutcome.cancelled, background: false))
+        let line = m.summaryLines.first { $0.hasPrefix("Consultas de mapa") }
+        XCTAssertEqual(line, "Consultas de mapa: rota cancelada (frente) (1), rota erro MKErrorDomain 5 rota nao achada (fundo) (1)")
+    }
+
     func testJSONRoundTrip() throws {
         var m = CaptureMetrics(day: "2026-12-10")
         m.record(.bufferFormat("420f planar, linha 640 para largura 590"))
