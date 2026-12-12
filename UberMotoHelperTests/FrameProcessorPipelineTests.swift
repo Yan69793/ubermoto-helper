@@ -280,6 +280,103 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(collector.stuck, 0)
     }
 
+    // MARK: Sessão encerrada no meio da leitura (revisão do 09d701d)
+
+    /// Dispara uma vez, de qualquer fila.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func run(_ body: () -> Void) {
+            let first = lock.withLock { () -> Bool in defer { done = true }; return !done }
+            if first { body() }
+        }
+    }
+
+    private struct ReadFailure: Error {}
+
+    /// O Parar pode chegar depois da conferência de sessão do runOCR e antes do aviso. A conferência tem
+    /// de valer no mesmo bloco que decide avisar: sem isso, a oferta da sessão encerrada sai.
+    func testResetBetweenSessionCheckAndDeliveryDropsOffer() {
+        let reader = FakeReader()
+        reader.push { self.card(.accurate) }
+        let (processor, collector) = pipeline(reader)
+        let once = Once()
+        // onDebugText roda dentro de process, depois do isLive do runOCR e antes da deduplicação.
+        processor.onDebugText = { _ in once.run { processor.reset() } }
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(collector.offers.isEmpty, "oferta de sessão encerrada não pode avisar")
+        XCTAssertFalse(collector.events.contains { if case .consensus = $0 { return true } else { return false } },
+                       "leitura de sessão encerrada não entra no consenso da sessão nova")
+    }
+
+    /// Mesmo vão para o alerta: "Leitura travada" da sessão encerrada não sai.
+    func testResetBetweenSessionCheckAndStuckAlertIsSilent() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let once = Once()
+        // degradedSeconds é lido depois do isLive do runOCR e antes do reportStuck.
+        processor.degradedSeconds = { once.run { processor.reset() }; return .infinity }
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    /// Preciso atrasado que encontra o Parar no meio do caminho não avisa.
+    func testLateAccurateResetMidDeliveryIsDropped() {
+        let (processor, collector) = makeProcessor()
+        let once = Once()
+        processor.onDebugText = { _ in once.run { processor.reset() } }
+        processor.lateAccurate(card(.accurate), frameAt: Date(), epoch: 0)
+        XCTAssertTrue(collector.offers.isEmpty)
+    }
+
+    /// Motorista abriu o app (pausa) enquanto a leitura estava em voo: não avisa nem alerta.
+    func testInFlightReadWhilePausedIsDropped() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let gate = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        processor.degradedSeconds = { .infinity }
+        processor.readFrame = { _, _ in
+            gate.wait()
+            defer { done.signal() }
+            return self.card(.accurate)
+        }
+        processor.ingest(frame())
+        Thread.sleep(forTimeInterval: 0.2)
+        processor.setPaused(true)
+        gate.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(collector.offers.isEmpty)
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    /// Leitura que falha depois do Parar não conta falha nem dispara "Leitura travada".
+    func testFailedReadAfterResetDoesNotAlert() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let gate = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        processor.degradedSeconds = { .infinity }
+        processor.readFrame = { _, _ in
+            gate.wait()
+            defer { done.signal() }
+            throw ReadFailure()
+        }
+        processor.ingest(frame())
+        Thread.sleep(forTimeInterval: 0.2)
+        processor.reset()
+        gate.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(collector.stuck, 0)
+        XCTAssertFalse(collector.events.contains(.ocrFailure))
+    }
+
     /// Leitura atrasada de um quadro mais velho que uma oferta já avisada não troca o aviso.
     func testLateResultOlderThanDeliveredOfferIsNotAlerted() {
         let (processor, collector) = makeProcessor()
