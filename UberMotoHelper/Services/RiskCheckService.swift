@@ -99,29 +99,48 @@ final class RiskCheckService {
     private var driveOrder: [String] = []
     /// Geocodificação em andamento por endereço: destino, rota e volta pedem o mesmo endereço quase juntos,
     /// e sem isto a Apple recebia até três pedidos iguais antes de o primeiro voltar para o cache.
-    private var geoInFlight: [String: Task<Geocoded?, Never>] = [:]
+    private var geoInFlight: [String: Task<GeoResult, Never>] = [:]
+    /// Endereços que a Apple disse não achar há pouco. Destino, rota e volta da mesma oferta pedem o mesmo
+    /// endereço em sequência: sem isto, um endereço lido errado pelo OCR custava até três consultas.
+    private var geoMisses = RecentMisses()
     private static let cacheLimit = 50
+
+    private enum GeoResult {
+        case found(Geocoded)
+        case notFound
+        case failed
+    }
 
     /// Telemetria (10/12/2026): resultado de cada consulta ao mapa, sem endereço. Antes o erro era engolido
     /// e o cartão só dizia "sem rede ou endereço não achado".
-    private static func report(_ kind: String, _ outcome: String) {
-        MetricsStore.shared.record(.mapLookup(kind: kind, outcome: outcome,
-                                              background: UIApplication.shared.applicationState != .active))
+    /// `background` é lido quando o pedido sai: a pergunta é se a Apple atende com o app no fundo, e a
+    /// resposta pode voltar depois de o motorista abrir o app.
+    private static func report(_ kind: String, _ outcome: String, background: Bool) {
+        MetricsStore.shared.record(.mapLookup(kind: kind, outcome: outcome, background: background))
     }
 
+    /// Só `.background` conta como fundo. `.inactive` é o app na frente com a Central de Controle ou um
+    /// alerta por cima, e a rede se comporta como em primeiro plano.
+    private static var inBackground: Bool { UIApplication.shared.applicationState == .background }
+
     private static func outcome(of error: Error) -> String {
+        if error is CancellationError { return MapLookupOutcome.cancelled }
         let ns = error as NSError
-        return "erro \(ns.domain) \(ns.code)"
+        return MapLookupOutcome.label(domain: ns.domain, code: ns.code)
     }
 
     /// Rota de carro. Mesmo resultado de antes (nil em qualquer falha), agora com o motivo na telemetria.
     private static func directions(_ request: MKDirections.Request) async -> MKDirections.Response? {
+        let background = inBackground
         do {
             let response = try await MKDirections(request: request).calculate()
-            report("rota", response.routes.isEmpty ? "sem resultado" : "ok")
+            report("rota", response.routes.isEmpty ? MapLookupOutcome.noResult : MapLookupOutcome.ok,
+                   background: background)
             return response
         } catch {
-            report("rota", outcome(of: error))
+            // Oferta nova cancela a checagem da anterior: isso não é falha da Apple.
+            report("rota", Task.isCancelled ? MapLookupOutcome.cancelled : outcome(of: error),
+                   background: background)
             return nil
         }
     }
@@ -209,43 +228,58 @@ final class RiskCheckService {
         let key = Self.normalized(address)
         guard !key.isEmpty else { return nil }
         if let hit = geoCache[key] { return hit }
-        if let running = geoInFlight[key] { return await running.value }
+        if geoMisses.contains(key) { return nil }
+        if let running = geoInFlight[key] {
+            if case .found(let hit) = await running.value { return hit }
+            return nil
+        }
 
         let query = Self.query(for: address)
-        let task = Task { @MainActor () -> Geocoded? in
+        // Tarefa solta de propósito: quem pediu primeiro pode ser cancelado por uma oferta nova, e os
+        // outros que esperam o mesmo endereço não podem herdar esse cancelamento.
+        let task = Task { @MainActor () -> GeoResult in
+            let background = Self.inBackground
             guard let request = MKGeocodingRequest(addressString: query) else {
-                Self.report("geocodificacao", "pedido invalido")
-                return nil
+                Self.report("geocodificacao", "pedido invalido", background: background)
+                return .notFound
             }
             request.region = Self.rioRegion
             request.preferredLocale = Locale(identifier: "pt_BR")
             let item: MKMapItem
             do {
                 guard let first = try await request.mapItems.first else {
-                    Self.report("geocodificacao", "sem resultado")
-                    return nil
+                    Self.report("geocodificacao", MapLookupOutcome.noResult, background: background)
+                    return .notFound
                 }
                 item = first
             } catch {
-                Self.report("geocodificacao", Self.outcome(of: error))
-                return nil
+                Self.report("geocodificacao", Self.outcome(of: error), background: background)
+                let ns = error as NSError
+                return MapLookupOutcome.isNotFound(domain: ns.domain, code: ns.code) ? .notFound : .failed
             }
-            Self.report("geocodificacao", "ok")
+            Self.report("geocodificacao", MapLookupOutcome.ok, background: background)
             // `placemark` foi deprecado no iOS 26, mas é o caminho que a Apple ainda indica para cidade e rua.
             let placemark = item.placemark
-            return Geocoded(coordinate: placemark.coordinate,
-                            // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
-                            approximate: placemark.thoroughfare == nil || placemark.locality == nil,
-                            locality: Self.locality(from: placemark.locality))
+            return .found(Geocoded(coordinate: placemark.coordinate,
+                                   // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
+                                   approximate: placemark.thoroughfare == nil || placemark.locality == nil,
+                                   locality: Self.locality(from: placemark.locality)))
         }
         geoInFlight[key] = task
         let result = await task.value
         geoInFlight[key] = nil
-        guard let result else { return nil }   // falha não entra no cache: a próxima oferta tenta de novo
-        geoCache[key] = result
-        geoOrder.append(key)
-        if geoOrder.count > Self.cacheLimit { geoCache[geoOrder.removeFirst()] = nil }
-        return result
+        switch result {
+        case .found(let hit):
+            geoCache[key] = hit
+            geoOrder.append(key)
+            if geoOrder.count > Self.cacheLimit { geoCache[geoOrder.removeFirst()] = nil }
+            return hit
+        case .notFound:
+            geoMisses.insert(key)   // por 5 min; depois a Apple é consultada de novo
+            return nil
+        case .failed:
+            return nil   // rede ou servidor: não entra em cache, a próxima oferta tenta de novo
+        }
     }
 
     /// Acrescenta a cidade quando o OCR não trouxe, para o bairro homônimo de outra cidade não ganhar.
