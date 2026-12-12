@@ -405,6 +405,55 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(collector.stuck, 3)
     }
 
+    private final class Degraded: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: TimeInterval?
+        var value: TimeInterval? {
+            get { lock.withLock { _value } }
+            set { lock.withLock { _value = newValue } }
+        }
+    }
+
+    /// Prepara a verificação por relógio: leitura falha com o leitor ainda saudável, então nada alerta na
+    /// hora e o timer fica armado para `stuckAlertAfter + 0,5 s`.
+    private func armedStuckCheck() -> (FrameProcessor, Collector, Degraded) {
+        let reader = FakeReader()
+        reader.push { throw ReadFailure() }
+        let (processor, collector) = pipeline(reader)
+        let degraded = Degraded()
+        processor.degradedSeconds = { degraded.value }
+        processor.stuckAlertAfter = 0.3
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.ingest(frame())
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        return (processor, collector, degraded)
+    }
+
+    /// Achado do CodeRabbit: a verificação que vence com o app na frente não alerta, mas também não se
+    /// perde. Ao voltar para o Uber com o leitor ainda travado e a tela parada, o aviso sai.
+    func testStuckCheckDuringPauseAlertsAfterResume() {
+        let (processor, collector, degraded) = armedStuckCheck()
+        processor.setPaused(true)
+        degraded.value = .infinity
+        Thread.sleep(forTimeInterval: 1.2)                      // o timer (0,8 s) venceu pausado
+        XCTAssertEqual(collector.stuck, 0, "pausado não alerta")
+        processor.setPaused(false)                              // sem quadro novo
+        XCTAssertTrue(waitFor(5) { collector.stuck == 1 }, "episódio em curso tem de avisar depois da volta")
+    }
+
+    /// O Parar desarma a verificação adiada: sem alerta com o monitor parado.
+    func testDeferredStuckCheckIsDroppedByReset() {
+        let (processor, collector, degraded) = armedStuckCheck()
+        processor.setPaused(true)
+        degraded.value = .infinity
+        Thread.sleep(forTimeInterval: 1.2)
+        processor.reset()
+        processor.setPaused(false)
+        Thread.sleep(forTimeInterval: 1.5)                      // bem acima do novo prazo de 0,5 s
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
     /// Leitura atrasada de um quadro mais velho que uma oferta já avisada não troca o aviso.
     func testLateResultOlderThanDeliveredOfferIsNotAlerted() {
         let (processor, collector) = makeProcessor()

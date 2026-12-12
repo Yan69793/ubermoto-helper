@@ -49,6 +49,9 @@ final class FrameProcessor: @unchecked Sendable {
     /// O pendente é um quadro que o modo preciso ainda não leu (saiu em sombra ou foi adiado).
     private var pendingIsRetry = false
     private var stuckCheckScheduled = false
+    /// A verificação por relógio venceu com o app na frente (não alerta pausado). Ao voltar para o Uber,
+    /// confere de novo, senão um episódio em curso ficaria sem aviso com a tela parada. O reset desarma.
+    private var stuckCheckDeferred = false
     /// Muda a cada `reset()` (iniciar e parar). Trabalho de uma sessão anterior que volta depois não
     /// mexe na fila nem avisa nada.
     private var epoch = 0
@@ -78,10 +81,14 @@ final class FrameProcessor: @unchecked Sendable {
 
     /// App em primeiro plano = pausa. Chamado pelo MonitorController a partir do scenePhase.
     func setPaused(_ value: Bool) {
-        lock.withLock {
+        let recheck: Bool = lock.withLock {
             paused = value
             if value { pending = nil; pendingIsRetry = false }
+            guard !value, stuckCheckDeferred else { return false }
+            stuckCheckDeferred = false
+            return true
         }
+        if recheck { scheduleStuckCheck(after: 0.5) }
     }
 
     /// Chamado na fila de captura. Precisa ser barato: o trabalho pesado vai para `queue`.
@@ -125,6 +132,7 @@ final class FrameProcessor: @unchecked Sendable {
             formatReported = false
             stuckReported = false
             stuckCheckScheduled = false      // timer de outra sessão não mexe nesta flag (ver armStuckCheck)
+            stuckCheckDeferred = false
             newestDeliveredFrameAt = .distantPast
             epoch &+= 1
         }
@@ -246,7 +254,7 @@ final class FrameProcessor: @unchecked Sendable {
 
     /// Confere o estado degradado por relógio, porque com a tela parada não chega quadro para disparar
     /// `runOCR`. No máximo uma verificação armada por vez.
-    private func scheduleStuckCheck() {
+    private func scheduleStuckCheck(after delay: TimeInterval? = nil) {
         // Marca e lê a sessão no mesmo bloco: um reset entre os dois deixaria a flag da sessão nova
         // zerada com um timer já armado para ela, e a próxima chamada armaria um segundo.
         let armEpoch: Int? = lock.withLock {
@@ -254,7 +262,7 @@ final class FrameProcessor: @unchecked Sendable {
             stuckCheckScheduled = true
             return epoch
         }
-        if let armEpoch { armStuckCheck(after: stuckAlertAfter + 0.5, epoch: armEpoch) }
+        if let armEpoch { armStuckCheck(after: delay ?? stuckAlertAfter + 0.5, epoch: armEpoch) }
     }
 
     private func armStuckCheck(after delay: TimeInterval, epoch: Int) {
@@ -263,7 +271,11 @@ final class FrameProcessor: @unchecked Sendable {
             // Parou ou reiniciou desde que armou: sem alerta da sessão anterior.
             let current: Bool = self.lock.withLock {
                 guard self.epoch == epoch else { return false }   // a flag já foi zerada no reset
-                guard !self.paused else { self.stuckCheckScheduled = false; return false }
+                guard !self.paused else {
+                    self.stuckCheckScheduled = false
+                    self.stuckCheckDeferred = true
+                    return false
+                }
                 return true
             }
             guard current else { return }
@@ -272,7 +284,11 @@ final class FrameProcessor: @unchecked Sendable {
             if let stuckFor, stuckFor < self.stuckAlertAfter {
                 self.armStuckCheck(after: self.stuckAlertAfter - stuckFor + 0.5, epoch: epoch)
             } else {
-                self.lock.withLock { self.stuckCheckScheduled = false }
+                self.lock.withLock {
+                    self.stuckCheckScheduled = false
+                    // Pausou entre a conferência acima e o reportStuck: o alerta foi segurado, não perdido.
+                    if stuckFor != nil, self.paused, self.epoch == epoch { self.stuckCheckDeferred = true }
+                }
             }
         }
     }
