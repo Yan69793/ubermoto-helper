@@ -263,20 +263,219 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let reader = FakeReader()
         let (processor, collector) = pipeline(reader)
         let gate = DispatchSemaphore(value: 0)
-        let done = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
         processor.degradedSeconds = { .infinity }
         processor.readFrame = { _, _ in
+            entered.signal()
             gate.wait()
-            defer { done.signal() }
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    // MARK: Sessão encerrada no meio da leitura (revisão do 09d701d)
+
+    /// Dispara uma vez, de qualquer fila.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func run(_ body: () -> Void) {
+            let first = lock.withLock { () -> Bool in defer { done = true }; return !done }
+            if first { body() }
+        }
+    }
+
+    private struct ReadFailure: Error {}
+
+    /// O Parar pode chegar depois da conferência de sessão do runOCR e antes do aviso. A conferência tem
+    /// de valer no mesmo bloco que decide avisar: sem isso, a oferta da sessão encerrada sai.
+    func testResetBetweenSessionCheckAndDeliveryDropsOffer() {
+        let reader = FakeReader()
+        reader.push { self.card(.accurate) }
+        let (processor, collector) = pipeline(reader)
+        let once = Once()
+        // onDebugText roda dentro de process, depois do isLive do runOCR e antes da deduplicação.
+        processor.onDebugText = { _ in once.run { processor.reset() } }
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.ingest(frame())
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(reader.calls, 1)
+        XCTAssertTrue(collector.offers.isEmpty, "oferta de sessão encerrada não pode avisar")
+        XCTAssertFalse(collector.events.contains { if case .consensus = $0 { return true } else { return false } },
+                       "leitura de sessão encerrada não entra no consenso da sessão nova")
+    }
+
+    /// Mesmo vão para o alerta: "Leitura travada" da sessão encerrada não sai.
+    func testResetBetweenSessionCheckAndStuckAlertIsSilent() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let once = Once()
+        // degradedSeconds é lido depois do isLive do runOCR e antes do reportStuck.
+        processor.degradedSeconds = { once.run { processor.reset() }; return .infinity }
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.ingest(frame())
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(reader.calls, 1)
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    /// Preciso atrasado que encontra o Parar no meio do caminho não avisa.
+    func testLateAccurateResetMidDeliveryIsDropped() {
+        let (processor, collector) = makeProcessor()
+        let once = Once()
+        processor.onDebugText = { _ in once.run { processor.reset() } }
+        processor.lateAccurate(card(.accurate), frameAt: Date(), epoch: 0)
+        XCTAssertTrue(collector.offers.isEmpty)
+    }
+
+    /// Motorista abriu o app (pausa) enquanto a leitura estava em voo: não avisa nem alerta.
+    func testInFlightReadWhilePausedIsDropped() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.degradedSeconds = { .infinity }
+        processor.readFrame = { _, _ in
+            entered.signal()
+            gate.wait()
+            return self.card(.accurate)
+        }
+        processor.ingest(frame())
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        processor.setPaused(true)
+        gate.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertTrue(collector.offers.isEmpty)
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    /// Leitura que falha depois do Parar não conta falha nem dispara "Leitura travada".
+    func testFailedReadAfterResetDoesNotAlert() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.degradedSeconds = { .infinity }
+        processor.readFrame = { _, _ in
+            entered.signal()
+            gate.wait()
+            throw ReadFailure()
+        }
+        processor.ingest(frame())
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        processor.reset()
+        gate.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(collector.stuck, 0)
+        XCTAssertFalse(collector.events.contains(.ocrFailure))
+    }
+
+    /// Achado da revisão do CodeRabbit: a volta do leitor com o app pausado ainda rearma o alerta da mesma
+    /// sessão, senão a degradação seguinte, depois de voltar ao Uber, sairia sem aviso. Pausado não alerta.
+    func testRecoveryWhilePausedRearmsStuckAlert() {
+        let (processor, collector) = makeProcessor()
+        processor.reportStuck(stuckFor: .infinity, epoch: 0)
+        XCTAssertEqual(collector.stuck, 1)
+        processor.setPaused(true)
+        processor.reportStuck(stuckFor: nil, epoch: 0)                // leitor voltou com o app na frente
+        processor.reportStuck(stuckFor: .infinity, epoch: 0)          // pausado: não alerta
+        XCTAssertEqual(collector.stuck, 1)
+        processor.setPaused(false)
+        processor.reportStuck(stuckFor: .infinity, epoch: 0)
+        XCTAssertEqual(collector.stuck, 2, "episódio novo depois da volta precisa avisar")
+        // Sessão encerrada não rearma nem alerta a sessão nova.
+        processor.reset()
+        processor.reportStuck(stuckFor: .infinity, epoch: 1)
+        processor.reportStuck(stuckFor: nil, epoch: 0)
+        processor.reportStuck(stuckFor: .infinity, epoch: 1)
+        XCTAssertEqual(collector.stuck, 3)
+    }
+
+    private final class Degraded: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: TimeInterval?
+        var value: TimeInterval? {
+            get { lock.withLock { _value } }
+            set { lock.withLock { _value = newValue } }
+        }
+    }
+
+    /// Prepara a verificação por relógio: leitura falha com o leitor ainda saudável, então nada alerta na
+    /// hora e o timer fica armado para `stuckAlertAfter + 0,5 s`.
+    private func armedStuckCheck() -> (FrameProcessor, Collector, Degraded) {
+        let reader = FakeReader()
+        reader.push { throw ReadFailure() }
+        let (processor, collector) = pipeline(reader)
+        let degraded = Degraded()
+        processor.degradedSeconds = { degraded.value }
+        processor.stuckAlertAfter = 0.3
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.ingest(frame())
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        return (processor, collector, degraded)
+    }
+
+    /// Achado do CodeRabbit: a verificação que vence com o app na frente não alerta, mas também não se
+    /// perde. Ao voltar para o Uber com o leitor ainda travado e a tela parada, o aviso sai.
+    func testStuckCheckDuringPauseAlertsAfterResume() {
+        let (processor, collector, degraded) = armedStuckCheck()
+        processor.setPaused(true)
+        degraded.value = .infinity
+        Thread.sleep(forTimeInterval: 1.2)                      // o timer (0,8 s) venceu pausado
+        XCTAssertEqual(collector.stuck, 0, "pausado não alerta")
+        processor.setPaused(false)                              // sem quadro novo
+        XCTAssertTrue(waitFor(5) { collector.stuck == 1 }, "episódio em curso tem de avisar depois da volta")
+    }
+
+    /// O Parar desarma a verificação adiada: sem alerta com o monitor parado.
+    func testDeferredStuckCheckIsDroppedByReset() {
+        let (processor, collector, degraded) = armedStuckCheck()
+        processor.setPaused(true)
+        degraded.value = .infinity
+        Thread.sleep(forTimeInterval: 1.2)
+        processor.reset()
+        processor.setPaused(false)
+        Thread.sleep(forTimeInterval: 1.5)                      // bem acima do novo prazo de 0,5 s
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
+    /// Achado do CodeRabbit: leitura adiada (aquecimento) que volta depois do Parar não arma verificação
+    /// de leitura travada na sessão seguinte. Antes o timer levava a sessão nova e alertava com o monitor parado.
+    func testRunFinishingAfterResetDoesNotArmStuckCheck() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        processor.degradedSeconds = { .infinity }
+        processor.stuckAlertAfter = 0.3
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.readFrame = { _, _ in
+            entered.signal()
+            gate.wait()
+            throw OCRService.OCRError.warmingUp
+        }
+        processor.ingest(frame())
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        processor.reset()
+        gate.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        Thread.sleep(forTimeInterval: 1.5)                      // bem acima do prazo do timer (0,8 s)
         XCTAssertEqual(collector.stuck, 0)
     }
 

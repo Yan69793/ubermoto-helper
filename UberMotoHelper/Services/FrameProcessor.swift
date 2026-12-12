@@ -33,6 +33,8 @@ final class FrameProcessor: @unchecked Sendable {
     /// O modo preciso não pode ler agora (preso num pedido abandonado, ou aquecendo).
     var accurateUnavailable: @Sendable () -> Bool = { OCRService.stuckAccurateCount > 0 || OCRService.isWarmingUp }
     var degradedSeconds: @Sendable () -> TimeInterval? = { OCRService.degradedSeconds() }
+    /// Teste: chamado quando um `runOCR` termina tudo, inclusive a limpeza. Em produção fica nil.
+    var onRunFinished: (@Sendable () -> Void)?
 
     private let queue = DispatchQueue(label: "ubermoto.ocr", qos: .utility)
     private let lock = NSLock()
@@ -47,6 +49,9 @@ final class FrameProcessor: @unchecked Sendable {
     /// O pendente é um quadro que o modo preciso ainda não leu (saiu em sombra ou foi adiado).
     private var pendingIsRetry = false
     private var stuckCheckScheduled = false
+    /// A verificação por relógio venceu com o app na frente (não alerta pausado). Ao voltar para o Uber,
+    /// confere de novo, senão um episódio em curso ficaria sem aviso com a tela parada. O reset desarma.
+    private var stuckCheckDeferred = false
     /// Muda a cada `reset()` (iniciar e parar). Trabalho de uma sessão anterior que volta depois não
     /// mexe na fila nem avisa nada.
     private var epoch = 0
@@ -76,10 +81,14 @@ final class FrameProcessor: @unchecked Sendable {
 
     /// App em primeiro plano = pausa. Chamado pelo MonitorController a partir do scenePhase.
     func setPaused(_ value: Bool) {
-        lock.withLock {
+        let recheck: Bool = lock.withLock {
             paused = value
             if value { pending = nil; pendingIsRetry = false }
+            guard !value, stuckCheckDeferred else { return false }
+            stuckCheckDeferred = false
+            return true
         }
+        if recheck { scheduleStuckCheck(after: 0.5) }
     }
 
     /// Chamado na fila de captura. Precisa ser barato: o trabalho pesado vai para `queue`.
@@ -123,6 +132,7 @@ final class FrameProcessor: @unchecked Sendable {
             formatReported = false
             stuckReported = false
             stuckCheckScheduled = false      // timer de outra sessão não mexe nesta flag (ver armStuckCheck)
+            stuckCheckDeferred = false
             newestDeliveredFrameAt = .distantPast
             epoch &+= 1
         }
@@ -196,7 +206,8 @@ final class FrameProcessor: @unchecked Sendable {
                 }
                 if pending != nil { scheduleFlushLocked(after: pendingIsRetry ? retryInterval : minInterval) }
             }
-            if retry { scheduleStuckCheck() }
+            if retry { scheduleStuckCheck(epoch: epoch) }
+            onRunFinished?()
         }
         onMetric?(.ocrRun)
         let reading: OCRService.Reading
@@ -211,56 +222,82 @@ final class FrameProcessor: @unchecked Sendable {
         } catch {
             guard isLive(epoch) else { return }
             onMetric?(.ocrFailure)
-            reportStuck(stuckFor: degradedSeconds())
-            scheduleStuckCheck()
+            reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
+            scheduleStuckCheck(epoch: epoch)
             return
         }
         // A leitura pode levar até 20 s: se o motorista tocou Parar ou abriu o app nesse meio, o resultado
         // não avisa, não alerta e não grava (o reset já limpou a deduplicação).
+        // A conferência abaixo só poupa trabalho: o reset pode chegar entre ela e o aviso, por isso
+        // `reportStuck` e `process` conferem a sessão de novo no mesmo bloco em que decidem.
         guard isLive(epoch) else { return }
-        reportStuck(stuckFor: degradedSeconds())
+        reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
         if let fallback = reading.fallback {
             onMetric?(.ocrFallback(fallback.rawValue))
             switch fallback {
             case .accurateStuck: retry = true
-            case .timeout: scheduleStuckCheck()   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
+            case .timeout: scheduleStuckCheck(epoch: epoch)   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
             case .error, .empty: break
             }
         }
-        process(reading, frameAt: frameAt)
+        process(reading, frameAt: frameAt, epoch: epoch)
     }
 
     private func isLive(_ epoch: Int) -> Bool {
-        lock.withLock { epoch == self.epoch && !paused }
+        lock.withLock { isLiveLocked(epoch) }
+    }
+
+    /// `epoch` nil = não confere (teste). Só com `lock` tomado.
+    private func isLiveLocked(_ epoch: Int?) -> Bool {
+        (epoch == nil || epoch == self.epoch) && !paused
     }
 
     /// Confere o estado degradado por relógio, porque com a tela parada não chega quadro para disparar
     /// `runOCR`. No máximo uma verificação armada por vez.
-    private func scheduleStuckCheck() {
-        let arm: Bool = lock.withLock {
-            guard !stuckCheckScheduled else { return false }
+    /// `epoch` = sessão de quem pede. Pedido de uma leitura que voltou depois do Parar não arma nada na
+    /// sessão seguinte. nil = sessão atual.
+    private func scheduleStuckCheck(after delay: TimeInterval? = nil, epoch requester: Int? = nil) {
+        // Marca e lê a sessão no mesmo bloco: um reset entre os dois deixaria a flag da sessão nova
+        // zerada com um timer já armado para ela, e a próxima chamada armaria um segundo.
+        let armEpoch: Int? = lock.withLock {
+            if let requester, requester != epoch { return nil }
+            guard !stuckCheckScheduled else { return nil }
             stuckCheckScheduled = true
-            return true
+            return epoch
         }
-        if arm { armStuckCheck(after: stuckAlertAfter + 0.5, epoch: lock.withLock { epoch }) }
+        if let armEpoch { armStuckCheck(after: delay ?? stuckAlertAfter + 0.5, epoch: armEpoch) }
     }
 
     private func armStuckCheck(after delay: TimeInterval, epoch: Int) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
-            // Parou ou reiniciou desde que armou: sem alerta da sessão anterior.
-            let current: Bool = self.lock.withLock {
-                guard self.epoch == epoch else { return false }   // a flag já foi zerada no reset
-                guard !self.paused else { self.stuckCheckScheduled = false; return false }
-                return true
-            }
-            guard current else { return }
             let stuckFor = self.degradedSeconds()
-            self.reportStuck(stuckFor: stuckFor)
-            if let stuckFor, stuckFor < self.stuckAlertAfter {
-                self.armStuckCheck(after: self.stuckAlertAfter - stuckFor + 0.5, epoch: epoch)
-            } else {
-                self.lock.withLock { self.stuckCheckScheduled = false }
+            // Sessão, pausa, alerta, adiamento e flag decididos num bloco só: uma pausa ou volta entre
+            // decidir e limpar perderia a verificação.
+            enum Step { case stale, done, fire, rearm(TimeInterval) }
+            let step: Step = self.lock.withLock {
+                guard self.epoch == epoch else { return .stale }   // a flag já foi zerada no reset
+                guard !self.paused else {
+                    // Pausado não alerta, mas a verificação não se perde: volta no setPaused(false).
+                    self.stuckCheckScheduled = false
+                    self.stuckCheckDeferred = true
+                    return .done
+                }
+                guard let stuckFor else {
+                    self.stuckReported = false                      // leitor voltou: rearma o alerta
+                    self.stuckCheckScheduled = false
+                    return .done
+                }
+                if stuckFor < self.stuckAlertAfter { return .rearm(self.stuckAlertAfter - stuckFor + 0.5) }
+                self.stuckCheckScheduled = false
+                guard !self.stuckReported else { return .done }
+                self.stuckReported = true
+                return .fire
+            }
+            switch step {
+            case .stale, .done: break
+            case .fire: self.announceStuck()
+            case .rearm(let delay): self.armStuckCheck(after: delay, epoch: epoch)
             }
         }
     }
@@ -269,25 +306,26 @@ final class FrameProcessor: @unchecked Sendable {
     /// `.accurate` lento e correto nunca avisaria: a reserva `.fast` fica em sombra.
     /// `epoch` nil = não confere (teste). Com valor, resultado de sessão anterior ou com o app pausado é ignorado.
     func lateAccurate(_ reading: OCRService.Reading, frameAt: Date, now: Date = Date(), epoch: Int? = nil) {
-        let current = lock.withLock { (epoch == nil || epoch == self.epoch) && !paused }
-        guard current else { return }
+        guard lock.withLock({ isLiveLocked(epoch) }) else { return }
         guard now.timeIntervalSince(frameAt) <= lateResultMaxAge else {
             onMetric?(.ocrFallback("preciso atrasado, descartado por idade"))
             // O preciso levou mais que a vida útil do cartão. Só avisa se havia oferta no quadro: a maioria
             // das leituras é mapa ou tela inicial, e aí não se perdeu nada.
             var rejection: String?
             if OfferParser.parse(lines: reading.lines, rejection: &rejection) != nil {
-                reportStuck(stuckFor: .infinity)
+                reportStuck(stuckFor: .infinity, epoch: epoch)
             }
             return
         }
         onMetric?(.ocrFallback("preciso atrasado, aproveitado"))
-        process(reading, frameAt: frameAt)
+        process(reading, frameAt: frameAt, epoch: epoch)
     }
 
     /// Da leitura até a oferta. Pode rodar na fila do OCR e na do Vision ao mesmo tempo: o estado
     /// compartilhado (consenso e deduplicação) é tocado só com `lock`.
-    func process(_ reading: OCRService.Reading, frameAt: Date) {
+    /// `epoch` nil = não confere (teste). Com valor, leitura de sessão encerrada ou com o app pausado não
+    /// entra no consenso nem avisa, conferido no mesmo bloco que decide (o Parar pode chegar a qualquer hora).
+    func process(_ reading: OCRService.Reading, frameAt: Date, epoch: Int? = nil) {
         let lines = reading.lines
         let text = lines.joined(separator: "\n")
         // O parser já descarta linhas do próprio app (banner de notificação). Ver OfferParser.isOwnLine.
@@ -303,12 +341,16 @@ final class FrameProcessor: @unchecked Sendable {
         // prazo, quando voltar (`lateAccurate`). Com o preciso travado de vez, sai "Leitura travada".
         guard !fast else { onMetric?(.ocrFallback("oferta lida só pelo rápido, não avisada")); return }
         // Sombra: toda leitura válida entra no consenso ANTES da deduplicação, senão a releitura some.
-        let outcome = lock.withLock { consensus.observe(signature: offer.signature, at: Date()) }
+        let outcome: OfferConsensus.Outcome? = lock.withLock {
+            isLiveLocked(epoch) ? consensus.observe(signature: offer.signature, at: Date()) : nil
+        }
+        guard let outcome else { return }
         onMetric?(.consensus(outcome))
         // Quadro mais velho que uma oferta já avisada (leitura atrasada ou relida) não avisa. Conferir,
         // deduplicar e marcar num bloco só, porque esta função roda em duas filas ao mesmo tempo.
-        enum Verdict { case stale, repeated, deliver }
+        enum Verdict { case dead, stale, repeated, deliver }
         let verdict: Verdict = lock.withLock {
+            if !isLiveLocked(epoch) { return .dead }
             if frameAt < newestDeliveredFrameAt { return .stale }
             let now = Date()
             recentOffers = recentOffers.filter { now.timeIntervalSince($0.value) < dedupeWindow }
@@ -318,6 +360,7 @@ final class FrameProcessor: @unchecked Sendable {
             return .deliver
         }
         switch verdict {
+        case .dead: return
         case .stale: onMetric?(.ocrFallback("oferta de quadro anterior a outra já avisada")); return
         case .repeated: onMetric?(.offerRepeated); return
         case .deliver: break
@@ -328,14 +371,21 @@ final class FrameProcessor: @unchecked Sendable {
     }
 
     /// Avisa uma vez quando o leitor está degradado há mais de `stuckAlertAfter`. Rearma quando volta.
-    func reportStuck(stuckFor: TimeInterval?) {
+    /// `epoch` nil = não confere (teste). Com valor, sessão encerrada não mexe em nada e app pausado não
+    /// alerta. A volta do leitor (nil) ainda rearma com o app pausado: a pausa não zera o episódio, e sem
+    /// isso a próxima degradação depois de voltar ao Uber ficaria sem aviso.
+    func reportStuck(stuckFor: TimeInterval?, epoch: Int? = nil) {
         let fire: Bool = lock.withLock {
+            guard epoch == nil || epoch == self.epoch else { return false }
             guard let stuckFor else { stuckReported = false; return false }
-            guard stuckFor >= stuckAlertAfter, !stuckReported else { return false }
+            guard !paused, stuckFor >= stuckAlertAfter, !stuckReported else { return false }
             stuckReported = true
             return true
         }
-        guard fire else { return }
+        if fire { announceStuck() }
+    }
+
+    private func announceStuck() {
         onMetric?(.ocrFallback("leitor travado, motorista avisado"))
         onOCRStuck?()
     }
