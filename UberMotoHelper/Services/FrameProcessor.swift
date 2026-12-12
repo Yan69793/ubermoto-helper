@@ -206,7 +206,7 @@ final class FrameProcessor: @unchecked Sendable {
                 }
                 if pending != nil { scheduleFlushLocked(after: pendingIsRetry ? retryInterval : minInterval) }
             }
-            if retry { scheduleStuckCheck() }
+            if retry { scheduleStuckCheck(epoch: epoch) }
             onRunFinished?()
         }
         onMetric?(.ocrRun)
@@ -223,7 +223,7 @@ final class FrameProcessor: @unchecked Sendable {
             guard isLive(epoch) else { return }
             onMetric?(.ocrFailure)
             reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
-            scheduleStuckCheck()
+            scheduleStuckCheck(epoch: epoch)
             return
         }
         // A leitura pode levar até 20 s: se o motorista tocou Parar ou abriu o app nesse meio, o resultado
@@ -236,7 +236,7 @@ final class FrameProcessor: @unchecked Sendable {
             onMetric?(.ocrFallback(fallback.rawValue))
             switch fallback {
             case .accurateStuck: retry = true
-            case .timeout: scheduleStuckCheck()   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
+            case .timeout: scheduleStuckCheck(epoch: epoch)   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
             case .error, .empty: break
             }
         }
@@ -254,10 +254,13 @@ final class FrameProcessor: @unchecked Sendable {
 
     /// Confere o estado degradado por relógio, porque com a tela parada não chega quadro para disparar
     /// `runOCR`. No máximo uma verificação armada por vez.
-    private func scheduleStuckCheck(after delay: TimeInterval? = nil) {
+    /// `epoch` = sessão de quem pede. Pedido de uma leitura que voltou depois do Parar não arma nada na
+    /// sessão seguinte. nil = sessão atual.
+    private func scheduleStuckCheck(after delay: TimeInterval? = nil, epoch requester: Int? = nil) {
         // Marca e lê a sessão no mesmo bloco: um reset entre os dois deixaria a flag da sessão nova
         // zerada com um timer já armado para ela, e a próxima chamada armaria um segundo.
         let armEpoch: Int? = lock.withLock {
+            if let requester, requester != epoch { return nil }
             guard !stuckCheckScheduled else { return nil }
             stuckCheckScheduled = true
             return epoch
@@ -268,27 +271,33 @@ final class FrameProcessor: @unchecked Sendable {
     private func armStuckCheck(after delay: TimeInterval, epoch: Int) {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
-            // Parou ou reiniciou desde que armou: sem alerta da sessão anterior.
-            let current: Bool = self.lock.withLock {
-                guard self.epoch == epoch else { return false }   // a flag já foi zerada no reset
+            let stuckFor = self.degradedSeconds()
+            // Sessão, pausa, alerta, adiamento e flag decididos num bloco só: uma pausa ou volta entre
+            // decidir e limpar perderia a verificação.
+            enum Step { case stale, done, fire, rearm(TimeInterval) }
+            let step: Step = self.lock.withLock {
+                guard self.epoch == epoch else { return .stale }   // a flag já foi zerada no reset
                 guard !self.paused else {
+                    // Pausado não alerta, mas a verificação não se perde: volta no setPaused(false).
                     self.stuckCheckScheduled = false
                     self.stuckCheckDeferred = true
-                    return false
+                    return .done
                 }
-                return true
-            }
-            guard current else { return }
-            let stuckFor = self.degradedSeconds()
-            self.reportStuck(stuckFor: stuckFor, epoch: epoch)
-            if let stuckFor, stuckFor < self.stuckAlertAfter {
-                self.armStuckCheck(after: self.stuckAlertAfter - stuckFor + 0.5, epoch: epoch)
-            } else {
-                self.lock.withLock {
+                guard let stuckFor else {
+                    self.stuckReported = false                      // leitor voltou: rearma o alerta
                     self.stuckCheckScheduled = false
-                    // Pausou entre a conferência acima e o reportStuck: o alerta foi segurado, não perdido.
-                    if stuckFor != nil, self.paused, self.epoch == epoch { self.stuckCheckDeferred = true }
+                    return .done
                 }
+                if stuckFor < self.stuckAlertAfter { return .rearm(self.stuckAlertAfter - stuckFor + 0.5) }
+                self.stuckCheckScheduled = false
+                guard !self.stuckReported else { return .done }
+                self.stuckReported = true
+                return .fire
+            }
+            switch step {
+            case .stale, .done: break
+            case .fire: self.announceStuck()
+            case .rearm(let delay): self.armStuckCheck(after: delay, epoch: epoch)
             }
         }
     }
@@ -373,7 +382,10 @@ final class FrameProcessor: @unchecked Sendable {
             stuckReported = true
             return true
         }
-        guard fire else { return }
+        if fire { announceStuck() }
+    }
+
+    private func announceStuck() {
         onMetric?(.ocrFallback("leitor travado, motorista avisado"))
         onOCRStuck?()
     }

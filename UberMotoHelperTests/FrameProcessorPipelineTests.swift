@@ -454,6 +454,31 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(collector.stuck, 0)
     }
 
+    /// Achado do CodeRabbit: leitura adiada (aquecimento) que volta depois do Parar não arma verificação
+    /// de leitura travada na sessão seguinte. Antes o timer levava a sessão nova e alertava com o monitor parado.
+    func testRunFinishingAfterResetDoesNotArmStuckCheck() {
+        let reader = FakeReader()
+        let (processor, collector) = pipeline(reader)
+        processor.degradedSeconds = { .infinity }
+        processor.stuckAlertAfter = 0.3
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
+        processor.readFrame = { _, _ in
+            entered.signal()
+            gate.wait()
+            throw OCRService.OCRError.warmingUp
+        }
+        processor.ingest(frame())
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        processor.reset()
+        gate.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        Thread.sleep(forTimeInterval: 1.5)                      // bem acima do prazo do timer (0,8 s)
+        XCTAssertEqual(collector.stuck, 0)
+    }
+
     /// Leitura atrasada de um quadro mais velho que uma oferta já avisada não troca o aviso.
     func testLateResultOlderThanDeliveredOfferIsNotAlerted() {
         let (processor, collector) = makeProcessor()
