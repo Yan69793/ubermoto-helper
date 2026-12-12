@@ -1,149 +1,255 @@
+import PhotosUI
 import SwiftData
 import SwiftUI
 
+/// Histórico de viagens feitas, importado de prints do Uber Driver (pedido do Yan em 11/12/2026).
+/// As ofertas lidas pela captura não aparecem mais aqui.
 struct HistoryView: View {
-    @Query(sort: \OfferRecord.date, order: .reverse) private var allRecords: [OfferRecord]
+    @Query(sort: \TripRecord.date, order: .reverse) private var trips: [TripRecord]
     @Environment(\.modelContext) private var context
-    /// Padrão "Aceitas": o resumo é das corridas feitas, não de tudo que passou pela tela.
-    @AppStorage("historyShowAll") private var showAll = false
 
-    private var records: [OfferRecord] { showAll ? allRecords : allRecords.filter(\.isAccepted) }
+    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var working = false
+    @State private var progress = ""
+    @State private var review: ImportReview?
+    @State private var message: String?
 
     var body: some View {
         NavigationStack {
             List {
-                Picker("Mostrar", selection: $showAll) {
-                    Text("Aceitas").tag(false)
-                    Text("Todas as ofertas").tag(true)
+                if let message {
+                    Section { Text(message).font(.callout) }
                 }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-
-                if !records.isEmpty { summary }
-                ForEach(records) { record in
-                    NavigationLink { detail(record) } label: { row(record) }
-                        .swipeActions(edge: .leading) {
-                            Button(record.isAccepted ? "Desmarcar" : "Aceitei",
-                                   systemImage: record.isAccepted ? "xmark.circle" : "checkmark.circle") {
-                                record.accepted = record.isAccepted ? nil : true
-                                try? context.save()
-                            }
-                            .tint(record.isAccepted ? .gray : .green)
+                if !trips.isEmpty {
+                    summary
+                    ForEach(trips) { trip in row(trip) }
+                        .onDelete { offsets in
+                            offsets.map { trips[$0] }.forEach(context.delete)
+                            try? context.save()
                         }
                 }
-                .onDelete { offsets in offsets.map { records[$0] }.forEach(context.delete) }
             }
             .overlay {
-                if records.isEmpty {
-                    if showAll {
-                        ContentUnavailableView("Histórico vazio", systemImage: "clock",
-                                               description: Text("As ofertas analisadas aparecem aqui."))
-                    } else {
-                        ContentUnavailableView("Nenhuma corrida aceita", systemImage: "checkmark.circle",
-                                               description: Text("Toque em \"Aceitei\" na notificação ou no cartão. Em \"Todas as ofertas\", arraste uma oferta para a direita para marcar."))
+                if working {
+                    ProgressView(progress).padding().background(.regularMaterial, in: .rect(cornerRadius: 12))
+                } else if trips.isEmpty {
+                    ContentUnavailableView {
+                        Label("Nenhuma viagem importada", systemImage: "photo.on.rectangle")
+                    } description: {
+                        Text("Toque em Importar e escolha prints do Histórico de ganhos ou de Detalhes da viagem do Uber Driver. Antes de salvar, você confere o que foi lido.")
                     }
                 }
             }
             .navigationTitle("Histórico")
             .toolbar {
-                if !allRecords.isEmpty {
-                    ShareLink(item: HistoryExportFile(rows: HistoryExport.rows(from: allRecords)),
-                              preview: SharePreview("Histórico sem endereços")) {
-                        Label("Exportar", systemImage: "square.and.arrow.up")
-                    }
+                PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
+                    Label("Importar", systemImage: "square.and.arrow.down")
                 }
+                .disabled(working)
+            }
+            .onChange(of: pickerItems) { _, items in
+                guard !items.isEmpty else { return }
+                Task { await importPrints(items) }
+            }
+            .sheet(item: $review) { r in
+                ImportReviewView(review: r) { resolved in
+                    let saved = TripRecord.save(resolved, in: context)
+                    message = "\(saved.added) viagens novas, \(saved.updated) já existiam e foram completadas."
+                    review = nil
+                } onCancel: { review = nil }
             }
         }
     }
 
     private var summary: some View {
-        let s = OfferRecord.summary(of: records)
-        return Section(showAll ? "Resumo de todas as ofertas" : "Resumo das corridas aceitas") {
-            LabeledContent(showAll ? "Ofertas" : "Corridas", value: "\(s.count)")
-            if showAll {
-                LabeledContent("Aceitas", value: "\(allRecords.filter(\.isAccepted).count)")
-                let right = records.filter { $0.readingLabel == OfferRecord.readingRight }.count
-                let wrong = records.filter { $0.readingLabel == OfferRecord.readingWrong }.count
-                if right + wrong > 0 { LabeledContent("Leituras conferidas", value: "\(right) certas, \(wrong) erradas") }
-            } else {
-                LabeledContent("Ganho bruto", value: s.totalFare.brl)
-                LabeledContent("Lucro estimado", value: s.totalProfit.brl)
+        let s = TripParser.summary(trips.map(\.figure), calendar: .current)
+        return Section {
+            LabeledContent("Viagens", value: "\(s.count) em \(s.days) dia\(s.days == 1 ? "" : "s")")
+            LabeledContent("Ganho bruto", value: s.gross.brl)
+            if s.surgeTotal > 0 { LabeledContent("Preço dinâmico", value: s.surgeTotal.brl) }
+            LabeledContent("Km com passageiro", value: "\(s.kmTotal.br()) km")
+            if let perKm = s.revenuePerKm { LabeledContent("R$/km com passageiro", value: perKm.brl) }
+            if let perHour = s.grossPerPaidHour { LabeledContent("R$/h com passageiro", value: perHour.brl) }
+            ForEach(TripParser.byDay(trips.map(\.figure), calendar: .current), id: \.start) { day in
+                LabeledContent(day.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
+                               value: "\(day.count) · \(day.gross.brl)")
             }
-            let alerts = records.filter(\.hasRiskAlert).count
-            if alerts > 0 { LabeledContent("Com alerta de área de risco", value: "\(alerts)") }
-            LabeledContent("Verdes", value: "\(Int((s.greenShare * 100).rounded()))%")
-            LabeledContent("Custo médio até o passageiro", value: s.avgPickupCost.brl)
-            LabeledContent("R$/km total médio", value: s.avgRevenuePerKm.brl)
+        } header: {
+            Text("Resumo")
+        } footer: {
+            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram.")
         }
     }
 
-    private func row(_ r: OfferRecord) -> some View {
-        HStack {
-            if r.isAccepted {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
-            }
-            if r.hasRiskAlert {
-                Image(systemName: "exclamationmark.triangle.fill").font(.caption)
-                    .foregroundStyle(r.riskSeverity == 2 ? .red : .orange)
-            }
-            Circle().fill(r.verdict.color).frame(width: 10, height: 10)
-            VStack(alignment: .leading) {
-                Text("\(r.fare.brl) · \(r.revenuePerKm.brl)/km").font(.body.weight(.semibold)).monospacedDigit()
-                Text(r.pickupUnknown == true
-                     ? "Distância total \(r.tripKm.br()) km · busca não informada"
-                     : "Busca \(r.pickupKm.br()) km (\(r.pickupCost.brl)) · viagem \(r.tripKm.br()) km")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let destination = r.destinationAddress {
-                    Label(destination, systemImage: "flag.checkered").font(.caption).lineLimit(1)
+    private func row(_ t: TripRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(t.fare.brl).font(.body.weight(.semibold)).monospacedDigit()
+                if let surge = t.surge, surge > 0 {
+                    Label(surge.brl, systemImage: "bolt.fill").font(.caption).foregroundStyle(.orange)
+                }
+                Spacer()
+                Text(t.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                if t.assumedDay {
+                    Image(systemName: "calendar.badge.exclamationmark").font(.caption).foregroundStyle(.orange)
+                        .accessibilityLabel("Dia escolhido na importação")
                 }
             }
-            Spacer()
-            Text(r.date.formatted(date: .abbreviated, time: .shortened)).font(.caption2).foregroundStyle(.secondary)
+            Text(TripText.details(km: t.km, durationSec: t.durationSec, vehicle: t.vehicle))
+                .font(.caption).foregroundStyle(.secondary)
+            if let route = TripText.route(origin: t.originBairro, destination: t.destinationBairro) {
+                Text(route).font(.caption).lineLimit(1)
+            }
         }
     }
 
-    private func detail(_ r: OfferRecord) -> some View {
-        List {
-            if r.destinationAddress != nil || r.pickupAddress != nil {
-                Section("Endereços") {
-                    LabeledContent("Destino", value: r.destinationAddress ?? "não lido")
-                    LabeledContent("Busca", value: r.pickupAddress ?? "não lido")
+    /// OCR de cada print no aparelho e revisão antes de gravar.
+    private func importPrints(_ items: [PhotosPickerItem]) async {
+        working = true
+        message = nil
+        defer {
+            working = false
+            pickerItems = []
+        }
+        var parsed: [ParsedTrip] = []
+        var cancelled = 0, unreadable = 0, emptyPrints = 0
+        for (index, item) in items.enumerated() {
+            progress = "Lendo print \(index + 1) de \(items.count)"
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let image = TripImportService.uprightImage(from: data) else {
+                emptyPrints += 1
+                continue
+            }
+            let result = await TripImportService.read(image)
+            parsed += result.trips
+            cancelled += result.cancelled
+            unreadable += result.unreadable
+            if result.trips.isEmpty && result.cancelled == 0 { emptyPrints += 1 }
+        }
+        review = ImportReview(parsed: parsed, prints: items.count, emptyPrints: emptyPrints,
+                              cancelled: cancelled, unreadable: unreadable)
+    }
+}
+
+/// Resultado da leitura dos prints, antes de gravar.
+struct ImportReview: Identifiable {
+    let id = UUID()
+    let parsed: [ParsedTrip]
+    let prints: Int
+    let emptyPrints: Int
+    let cancelled: Int
+    let unreadable: Int
+}
+
+/// Conferência antes de salvar. O dia das viagens cujo print não mostrava o cabeçalho é escolhido aqui.
+struct ImportReviewView: View {
+    let review: ImportReview
+    let onSave: ([ResolvedTrip]) -> Void
+    let onCancel: () -> Void
+
+    @State private var fallbackDay = Date()
+    @State private var removed: Set<String> = []
+
+    private var resolution: (trips: [ResolvedTrip], unresolved: Int) {
+        TripParser.resolve(review.parsed, fallbackDay: fallbackDay, reference: .now, calendar: .current)
+    }
+
+    private func key(_ r: ResolvedTrip) -> String { TripKey.make(date: r.date, fare: r.trip.fare) }
+
+    var body: some View {
+        let resolved = resolution
+        let kept = resolved.trips.filter { !removed.contains(key($0)) }
+        NavigationStack {
+            List {
+                Section {
+                    Text(report(resolved.unresolved)).font(.callout)
+                }
+                if review.parsed.contains(where: { $0.day == nil }) {
+                    Section {
+                        DatePicker("Dia", selection: $fallbackDay, in: ...Date(), displayedComponents: .date)
+                    } header: {
+                        Text("Viagens sem dia no print")
+                    } footer: {
+                        Text("A lista do Uber só mostra o dia no começo de cada dia. Viagens marcadas com o calendário laranja usam o dia escolhido aqui.")
+                    }
+                }
+                Section("Viagens lidas") {
+                    ForEach(Array(resolved.trips.enumerated()), id: \.offset) { _, r in
+                        let isRemoved = removed.contains(key(r))
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(r.trip.fare.brl).font(.body.weight(.semibold)).monospacedDigit()
+                                    Text(r.date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
+                                    if r.assumedDay {
+                                        Image(systemName: "calendar.badge.exclamationmark")
+                                            .font(.caption).foregroundStyle(.orange)
+                                    }
+                                }
+                                Text(TripText.details(km: r.trip.km, durationSec: r.trip.durationSec,
+                                                      vehicle: r.trip.vehicle))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if let route = TripText.route(origin: r.trip.originBairro,
+                                                              destination: r.trip.destinationBairro) {
+                                    Text(route).font(.caption)
+                                }
+                            }
+                            Spacer()
+                            Button(isRemoved ? "Incluir" : "Tirar") {
+                                if isRemoved { removed.remove(key(r)) } else { removed.insert(key(r)) }
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(isRemoved ? .accentColor : .red)
+                        }
+                        .opacity(isRemoved ? 0.4 : 1)
+                    }
                 }
             }
-            if r.destinationRiskText != nil || r.routeRiskText != nil {
-                Section("Área de risco") {
-                    if let text = r.destinationRiskText { LabeledContent("Destino", value: text) }
-                    if let text = r.routeRiskText { LabeledContent("Trajeto de carro", value: text) }
+            // A chave muda com o dia: "Tirar" feito antes de trocar o dia não vale mais.
+            .onChange(of: fallbackDay) { _, _ in removed = [] }
+            .navigationTitle("Conferir importação")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar", action: onCancel) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Salvar \(kept.count)") { onSave(kept) }.disabled(kept.isEmpty)
                 }
-            }
-            Section("Cálculo") {
-                LabeledContent("Tarifa", value: r.fare.brl)
-                LabeledContent("Custo até o passageiro",
-                               value: r.pickupUnknown == true ? "não informado" : r.pickupCost.brl)
-                LabeledContent("R$/km total", value: r.revenuePerKm.brl)
-                LabeledContent("Lucro estimado", value: r.profit.brl)
-                LabeledContent("R$/hora", value: r.grossPerHour?.brl ?? "sem tempo")
-                LabeledContent("Custo/km usado", value: r.costPerKm.brl)
-            }
-            Section {
-                Picker("Leitura", selection: Binding(
-                    get: { r.readingLabel ?? "" },
-                    set: { r.readingLabel = $0.isEmpty ? nil : $0; try? context.save() }
-                )) {
-                    Text("Não conferida").tag("")
-                    Text("Certa").tag(OfferRecord.readingRight)
-                    Text("Errada").tag(OfferRecord.readingWrong)
-                }
-                .pickerStyle(.segmented)
-            } header: {
-                Text("A leitura bateu com a tela?")
-            } footer: {
-                Text("Compare tarifa e distâncias com o que você viu no Uber ou na 99. Serve para medir os erros de leitura.")
-            }
-            Section("Texto lido") {
-                Text(r.rawText).font(.caption.monospaced()).textSelection(.enabled)
             }
         }
-        .navigationTitle(r.verdict.label)
+    }
+
+    private func report(_ unresolved: Int) -> String {
+        var parts = ["\(review.prints) print\(review.prints == 1 ? "" : "s") lido\(review.prints == 1 ? "" : "s")."]
+        if review.cancelled > 0 { parts.append("\(review.cancelled) cancelada\(review.cancelled == 1 ? "" : "s") ignorada\(review.cancelled == 1 ? "" : "s").") }
+        if review.emptyPrints > 0 { parts.append("\(review.emptyPrints) sem viagem reconhecida.") }
+        if review.unreadable > 0 { parts.append("\(review.unreadable) viagem\(review.unreadable == 1 ? "" : "s") sem horário legível ficou de fora.") }
+        if unresolved > 0 { parts.append("\(unresolved) com dia que não bate com o calendário ficou de fora.") }
+        parts.append("Confira tarifa, horário e km com o print antes de salvar.")
+        return parts.joined(separator: " ")
+    }
+}
+
+enum TripText {
+    static func details(km: Double?, durationSec: Int?, vehicle: String) -> String {
+        var parts: [String] = []
+        if let km { parts.append("\(km.br(2)) km") }
+        if let durationSec { parts.append(duration(durationSec)) }
+        if !vehicle.isEmpty { parts.append(vehicle) }
+        return parts.isEmpty ? "sem km e tempo lidos" : parts.joined(separator: " · ")
+    }
+
+    static func duration(_ seconds: Int) -> String {
+        let h = seconds / 3_600, m = (seconds % 3_600) / 60, s = seconds % 60
+        if h > 0 { return "\(h) h \(m) min" }
+        return s > 0 ? "\(m) min \(s) s" : "\(m) min"
+    }
+
+    static func route(origin: String?, destination: String?) -> String? {
+        switch (origin, destination) {
+        case let (o?, d?): return "\(o) → \(d)"
+        case let (o?, nil): return "De \(o)"
+        case let (nil, d?): return "Para \(d)"
+        default: return nil
+        }
     }
 }

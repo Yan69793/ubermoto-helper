@@ -12,7 +12,8 @@ struct UberMotoHelperApp: App {
             RootView()
                 .environment(monitor)
         }
-        .modelContainer(for: OfferRecord.self)
+        // TripRecord é modelo novo: o SwiftData acrescenta a tabela sem mexer nas ofertas gravadas.
+        .modelContainer(for: [OfferRecord.self, TripRecord.self])
     }
 }
 

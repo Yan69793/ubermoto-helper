@@ -64,7 +64,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Leitura (teste)")
                 } footer: {
-                    Text("O contraste 1,2 é aplicado na imagem antes do OCR. A prioridade baixa pede ao iPhone para ler com menos pressa, o que pode atrasar a leitura. Nenhum dos dois foi medido neste app: compare o Diagnóstico e os rótulos do Histórico com e sem.")
+                    Text("O contraste 1,2 é aplicado na imagem antes do OCR. A prioridade baixa pede ao iPhone para ler com menos pressa, o que pode atrasar a leitura. Nenhum dos dois foi medido neste app: compare o Diagnóstico com e sem.")
                 }
 
                 Section {
@@ -106,7 +106,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacidade")
                 } footer: {
-                    Text("O histórico fica neste iPhone. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
+                    Text("As ofertas lidas ficam neste iPhone e não aparecem mais no Histórico. As viagens importadas guardam só o bairro, nunca o endereço. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
                 }
 
                 Section("Calcular custo da NMAX") {
