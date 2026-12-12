@@ -21,10 +21,9 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         // O corpo tem o endereço do passageiro. Com "Mostrar pré-visualizações: Quando desbloqueado"
         // (Ajustes > Notificações), a tela bloqueada mostra só este texto.
         center.setNotificationCategories([
-            // "Aceitei" sem abrir o app: o sistema entrega a ação em segundo plano.
+            // Sem botão "Aceitei" desde 11/12/2026: o histórico vem dos prints do Uber (pedido do Yan).
             UNNotificationCategory(identifier: Self.category,
-                                   actions: [UNNotificationAction(identifier: Self.acceptAction, title: "Aceitei",
-                                                                  options: [])],
+                                   actions: [],
                                    intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
             UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: []),
