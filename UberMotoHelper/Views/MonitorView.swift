@@ -8,6 +8,7 @@ struct MonitorView: View {
     @State private var showOCR = false
     @State private var diagnosticLines: [String] = []
     @State private var missedNoted = false
+    @State private var wazeNote: String?
 
     /// Destino da oferta mais recente, lido do histórico: sobrevive ao cartão do Uber sumir e ao app reabrir.
     @Query(OfferRecord.latest) private var latestRecords: [OfferRecord]
@@ -71,11 +72,53 @@ struct MonitorView: View {
                 if let pickup = record.pickupAddress {
                     Text("Busca em \(pickup)").font(.caption).foregroundStyle(.secondary)
                 }
+                wazeButtons(for: record)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
         }
+    }
+
+    /// O Waze leva um destino por vez, sempre a partir de onde o motorista está: primeiro a busca, depois,
+    /// com o passageiro a bordo, o destino. O toque é do motorista, o app não abre nada sozinho.
+    @ViewBuilder private func wazeButtons(for record: OfferRecord) -> some View {
+        if record.pickupAddress != nil || record.destinationAddress != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    if let pickup = record.pickupAddress {
+                        wazeButton("Busca no Waze", systemImage: "figure.wave", address: pickup)
+                    }
+                    if let destination = record.destinationAddress {
+                        wazeButton("Destino no Waze", systemImage: "flag.checkered", address: destination)
+                    }
+                }
+                if let wazeNote {
+                    Text(wazeNote).font(.caption).foregroundStyle(.orange)
+                }
+                Text("O toque envia o endereço à Apple, para achar a coordenada, e ao Waze. A rota de moto no Waze ainda não foi testada neste app.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func wazeButton(_ title: String, systemImage: String, address: String) -> some View {
+        Button {
+            wazeNote = nil
+            Task {
+                switch await WazeLauncher.open(address: address) {
+                case .opened: break
+                case .openedBySearch:
+                    wazeNote = "Waze aberto pela busca por texto. Confira o destino antes de iniciar."
+                case .failed:
+                    wazeNote = "Não consegui abrir o Waze. Confira se está instalado."
+                }
+            }
+        } label: {
+            Label(title, systemImage: systemImage)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     private var startButton: some View {
