@@ -149,23 +149,30 @@ final class CaptureMetricsTests: XCTestCase {
     }
 
     func testRecentMissesExpire() {
-        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let t0: TimeInterval = 1_000
         var misses = RecentMisses(ttl: 300, limit: 50)
         misses.insert("rua x", now: t0)
-        XCTAssertTrue(misses.contains("rua x", now: t0.addingTimeInterval(299)))
-        XCTAssertFalse(misses.contains("rua x", now: t0.addingTimeInterval(300)))
-        XCTAssertFalse(misses.contains("rua y", now: t0))
+        XCTAssertTrue(misses.contains("rua x", now: t0 + 299))
+        XCTAssertFalse(misses.contains("rua y", now: t0 + 299))
+        XCTAssertFalse(misses.contains("rua x", now: t0 + 300))
+    }
+
+    /// Endereço vencido sai da memória na próxima consulta, sem depender de outra falta chegar.
+    func testRecentMissesDropExpiredKeysOnLookup() {
+        var misses = RecentMisses(ttl: 300, limit: 50)
+        misses.insert("rua x", now: 1_000)
+        _ = misses.contains("outra", now: 1_300)
+        XCTAssertTrue(misses.entries.isEmpty)
     }
 
     func testRecentMissesStayBounded() {
-        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let t0: TimeInterval = 1_000
         var misses = RecentMisses(ttl: 300, limit: 3)
-        for i in 0..<5 { misses.insert("k\(i)", now: t0.addingTimeInterval(Double(i))) }
+        for i in 0..<5 { misses.insert("k\(i)", now: t0 + Double(i)) }
         XCTAssertEqual(misses.entries.count, 3)
-        XCTAssertFalse(misses.contains("k0", now: t0.addingTimeInterval(5)))   // o mais antigo sai primeiro
-        XCTAssertTrue(misses.contains("k4", now: t0.addingTimeInterval(5)))
-        // Vencidos saem no próximo insert, mesmo abaixo do limite.
-        misses.insert("novo", now: t0.addingTimeInterval(1_000))
+        XCTAssertFalse(misses.contains("k0", now: t0 + 5))   // o mais antigo sai primeiro
+        XCTAssertTrue(misses.contains("k4", now: t0 + 5))
+        misses.insert("novo", now: t0 + 1_000)
         XCTAssertEqual(Set(misses.entries.keys), ["novo"])
     }
 

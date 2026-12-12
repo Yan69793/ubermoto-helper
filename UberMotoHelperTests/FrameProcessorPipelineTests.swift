@@ -252,6 +252,9 @@ final class FrameProcessorPipelineTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.2)        // A na espera; preciso ainda indisponível
         processor.ingest(frame())                 // B chega e é lido na hora
         XCTAssertTrue(waitFor(5) { reader.calls == 2 })
+        // A oferta de B sai depois da leitura, na fila do OCR (qos utility). Com o runner carregado isso
+        // passou de 1 s em 12/12/2026 e o teste falhou sem bug: espera a entrega em vez de dormir fixo.
+        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 }, "a oferta de B tem de sair")
         reader.unavailable = false                // agora a espera de A poderia reler
         Thread.sleep(forTimeInterval: 1.0)        // mais de três ciclos da espera
         XCTAssertEqual(reader.calls, 2, "o quadro antigo em espera não pode ser relido")

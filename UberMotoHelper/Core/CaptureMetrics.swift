@@ -294,26 +294,38 @@ enum MapLookupOutcome {
 /// Lembra por pouco tempo as chaves que a Apple disse não achar, para a mesma oferta relida (destino,
 /// rota e volta pedem o mesmo endereço em sequência) não gastar outra consulta e o limite de pedidos.
 /// Falha de rede ou de servidor não entra: essas a próxima oferta tenta de novo.
+///
+/// O tempo é monotônico (segundos desde o boot, `ProcessInfo.systemUptime`), para relógio do aparelho
+/// ajustado para trás não esticar a janela. Toda consulta tira as chaves vencidas: endereço não fica
+/// em memória depois dos 5 min só porque nenhuma outra falta chegou.
 struct RecentMisses {
     let ttl: TimeInterval
     let limit: Int
-    private(set) var entries: [String: Date] = [:]
+    private(set) var entries: [String: TimeInterval] = [:]
 
     init(ttl: TimeInterval = 300, limit: Int = 50) {
         self.ttl = ttl
         self.limit = limit
     }
 
-    func contains(_ key: String, now: Date = Date()) -> Bool {
-        guard let at = entries[key] else { return false }
-        return now.timeIntervalSince(at) < ttl
+    static func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// Também tira as vencidas.
+    mutating func contains(_ key: String, now: TimeInterval = RecentMisses.uptime()) -> Bool {
+        prune(now)
+        return entries[key] != nil
     }
 
-    mutating func insert(_ key: String, now: Date = Date()) {
-        entries = entries.filter { now.timeIntervalSince($0.value) < ttl }
+    mutating func insert(_ key: String, now: TimeInterval = RecentMisses.uptime()) {
+        prune(now)
         entries[key] = now
         while entries.count > limit, let oldest = entries.min(by: { $0.value < $1.value })?.key {
             entries[oldest] = nil
         }
+    }
+
+    /// Vencida = passou do prazo, ou gravada "no futuro" (não acontece com uptime; defesa barata).
+    private mutating func prune(_ now: TimeInterval) {
+        entries = entries.filter { now - $0.value >= 0 && now - $0.value < ttl }
     }
 }
