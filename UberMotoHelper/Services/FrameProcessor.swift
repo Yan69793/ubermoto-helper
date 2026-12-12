@@ -33,6 +33,8 @@ final class FrameProcessor: @unchecked Sendable {
     /// O modo preciso não pode ler agora (preso num pedido abandonado, ou aquecendo).
     var accurateUnavailable: @Sendable () -> Bool = { OCRService.stuckAccurateCount > 0 || OCRService.isWarmingUp }
     var degradedSeconds: @Sendable () -> TimeInterval? = { OCRService.degradedSeconds() }
+    /// Teste: chamado quando um `runOCR` termina tudo, inclusive a limpeza. Em produção fica nil.
+    var onRunFinished: (@Sendable () -> Void)?
 
     private let queue = DispatchQueue(label: "ubermoto.ocr", qos: .utility)
     private let lock = NSLock()
@@ -197,6 +199,7 @@ final class FrameProcessor: @unchecked Sendable {
                 if pending != nil { scheduleFlushLocked(after: pendingIsRetry ? retryInterval : minInterval) }
             }
             if retry { scheduleStuckCheck() }
+            onRunFinished?()
         }
         onMetric?(.ocrRun)
         let reading: OCRService.Reading
@@ -343,12 +346,14 @@ final class FrameProcessor: @unchecked Sendable {
     }
 
     /// Avisa uma vez quando o leitor está degradado há mais de `stuckAlertAfter`. Rearma quando volta.
-    /// `epoch` nil = não confere (teste). Com valor, sessão encerrada ou app pausado não alerta.
+    /// `epoch` nil = não confere (teste). Com valor, sessão encerrada não mexe em nada e app pausado não
+    /// alerta. A volta do leitor (nil) ainda rearma com o app pausado: a pausa não zera o episódio, e sem
+    /// isso a próxima degradação depois de voltar ao Uber ficaria sem aviso.
     func reportStuck(stuckFor: TimeInterval?, epoch: Int? = nil) {
         let fire: Bool = lock.withLock {
-            guard isLiveLocked(epoch) else { return false }
+            guard epoch == nil || epoch == self.epoch else { return false }
             guard let stuckFor else { stuckReported = false; return false }
-            guard stuckFor >= stuckAlertAfter, !stuckReported else { return false }
+            guard !paused, stuckFor >= stuckAlertAfter, !stuckReported else { return false }
             stuckReported = true
             return true
         }

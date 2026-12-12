@@ -263,19 +263,20 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let reader = FakeReader()
         let (processor, collector) = pipeline(reader)
         let gate = DispatchSemaphore(value: 0)
-        let done = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
         processor.degradedSeconds = { .infinity }
         processor.readFrame = { _, _ in
+            entered.signal()
             gate.wait()
-            defer { done.signal() }
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -303,9 +304,11 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let once = Once()
         // onDebugText roda dentro de process, depois do isLive do runOCR e antes da deduplicação.
         processor.onDebugText = { _ in once.run { processor.reset() } }
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(reader.calls, 1)
         XCTAssertTrue(collector.offers.isEmpty, "oferta de sessão encerrada não pode avisar")
         XCTAssertFalse(collector.events.contains { if case .consensus = $0 { return true } else { return false } },
                        "leitura de sessão encerrada não entra no consenso da sessão nova")
@@ -318,9 +321,11 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let once = Once()
         // degradedSeconds é lido depois do isLive do runOCR e antes do reportStuck.
         processor.degradedSeconds = { once.run { processor.reset() }; return .infinity }
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(reader.calls, 1)
         XCTAssertEqual(collector.stuck, 0)
     }
 
@@ -338,19 +343,20 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let reader = FakeReader()
         let (processor, collector) = pipeline(reader)
         let gate = DispatchSemaphore(value: 0)
-        let done = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
         processor.degradedSeconds = { .infinity }
         processor.readFrame = { _, _ in
+            entered.signal()
             gate.wait()
-            defer { done.signal() }
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
         processor.setPaused(true)
         gate.signal()
-        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -360,21 +366,43 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let reader = FakeReader()
         let (processor, collector) = pipeline(reader)
         let gate = DispatchSemaphore(value: 0)
-        let done = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        processor.onRunFinished = { finished.signal() }
         processor.degradedSeconds = { .infinity }
         processor.readFrame = { _, _ in
+            entered.signal()
             gate.wait()
-            defer { done.signal() }
             throw ReadFailure()
         }
         processor.ingest(frame())
-        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(collector.stuck, 0)
         XCTAssertFalse(collector.events.contains(.ocrFailure))
+    }
+
+    /// Achado da revisão do CodeRabbit: a volta do leitor com o app pausado ainda rearma o alerta da mesma
+    /// sessão, senão a degradação seguinte, depois de voltar ao Uber, sairia sem aviso. Pausado não alerta.
+    func testRecoveryWhilePausedRearmsStuckAlert() {
+        let (processor, collector) = makeProcessor()
+        processor.reportStuck(stuckFor: .infinity, epoch: 0)
+        XCTAssertEqual(collector.stuck, 1)
+        processor.setPaused(true)
+        processor.reportStuck(stuckFor: nil, epoch: 0)                // leitor voltou com o app na frente
+        processor.reportStuck(stuckFor: .infinity, epoch: 0)          // pausado: não alerta
+        XCTAssertEqual(collector.stuck, 1)
+        processor.setPaused(false)
+        processor.reportStuck(stuckFor: .infinity, epoch: 0)
+        XCTAssertEqual(collector.stuck, 2, "episódio novo depois da volta precisa avisar")
+        // Sessão encerrada não rearma nem alerta a sessão nova.
+        processor.reset()
+        processor.reportStuck(stuckFor: .infinity, epoch: 1)
+        processor.reportStuck(stuckFor: nil, epoch: 0)
+        processor.reportStuck(stuckFor: .infinity, epoch: 1)
+        XCTAssertEqual(collector.stuck, 3)
     }
 
     /// Leitura atrasada de um quadro mais velho que uma oferta já avisada não troca o aviso.
