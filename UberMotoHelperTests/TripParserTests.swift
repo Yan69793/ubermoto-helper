@@ -230,6 +230,52 @@ final class TripParserTests: XCTestCase {
         XCTAssertEqual(r.trips.first?.assumedDay, false)
     }
 
+    // O "Histórico de ganhos" do Uber Driver põe as viagens de 0:00 a 3:59 sob o cabeçalho do dia anterior
+    // (print de 12/12/2026 06:29: 0:48 sob "sex., 11 de dez."; o portal registra sáb. 12/12 00:48).
+    func testListHeaderAfterMidnightIsNextCalendarDay() throws {
+        let r = TripParser.parse(lines: ["sex., 11 de dez.", "R$ 24,64 0:48", "Moto · 19 min 12 segundos · 11.68 km"])
+        let resolved = TripParser.resolve(r.trips, fallbackDay: date(2026, 12, 12, 0, 0),
+                                          reference: date(2026, 12, 12, 6, 30), calendar: calendar)
+        let t = try XCTUnwrap(resolved.trips.first)
+        XCTAssertEqual(t.date, date(2026, 12, 12, 0, 48))
+        XCTAssertFalse(t.assumedDay)
+    }
+
+    func testListHeaderCutAtFourInTheMorning() {
+        var early = ParsedTrip(fare: 10, hour: 3, minute: 59)
+        early.day = TripDay(year: nil, month: 12, day: 11, weekday: 6)
+        var four = ParsedTrip(fare: 11, hour: 4, minute: 0)
+        four.day = TripDay(year: nil, month: 12, day: 11, weekday: 6)
+        let r = TripParser.resolve([early, four], fallbackDay: Date(), reference: date(2026, 12, 12, 6, 30), calendar: calendar)
+        XCTAssertEqual(r.trips.map(\.date), [date(2026, 12, 12, 3, 59), date(2026, 12, 11, 4, 0)])
+    }
+
+    func testListHeaderAfterMidnightAcrossYearEnd() {
+        var t = ParsedTrip(fare: 10, hour: 0, minute: 30)
+        t.day = TripDay(year: nil, month: 12, day: 31, weekday: 5)        // qui., 31/12/2026
+        let r = TripParser.resolve([t], fallbackDay: Date(), reference: date(2027, 1, 1, 6, 0), calendar: calendar)
+        XCTAssertEqual(r.trips.first?.date, date(2027, 1, 1, 0, 30))
+    }
+
+    func testDaylessCardInheritingListHeaderAfterMidnightIsNextDay() {
+        var dated = ParsedTrip(fare: 24.64, hour: 0, minute: 48)
+        dated.day = TripDay(year: nil, month: 12, day: 11, weekday: 6)
+        let dayless = ParsedTrip(fare: 24.64, hour: 0, minute: 48)
+        let r = TripParser.resolve([dayless, dated], fallbackDay: date(2026, 12, 12, 0, 0),
+                                   reference: date(2026, 12, 12, 6, 30), calendar: calendar)
+        XCTAssertEqual(r.trips.count, 1)
+        XCTAssertEqual(r.trips.first?.date, date(2026, 12, 12, 0, 48))
+    }
+
+    func testDetailAndChosenDayAfterMidnightAreNotShifted() {
+        var detail = ParsedTrip(fare: 24.64, hour: 0, minute: 48)
+        detail.day = TripDay(year: 2026, month: 12, day: 12, weekday: nil)
+        let chosen = ParsedTrip(fare: 22.10, hour: 0, minute: 15)
+        let r = TripParser.resolve([detail, chosen], fallbackDay: date(2026, 12, 12, 0, 0),
+                                   reference: date(2026, 12, 12, 6, 30), calendar: calendar)
+        XCTAssertEqual(r.trips.map(\.date), [date(2026, 12, 12, 0, 48), date(2026, 12, 12, 0, 15)])
+    }
+
     func testHeaderWithDayTotalOnSameLine() {
         let r = TripParser.parse(lines: ["qui., 10 de dez. R$ 245,30", "R$ 10,00 21:00", "Moto · 5 min · 2.00 km"])
         XCTAssertEqual(r.trips.first?.day, TripDay(year: nil, month: 12, day: 10, weekday: 5))

@@ -122,6 +122,9 @@ enum TripParser {
         pattern: #"R[\$S]\s*(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})"#)
     // Cartão começa com a tarifa. Até 3 caracteres antes cobrem o ícone do passageiro lido como letra.
     private static let fareStartRegex = try! NSRegularExpression(pattern: #"^\S{0,3}\s*R[\$S]\s*\d"#)
+    /// Hora em que começa o dia de ganhos da Uber. Antes dela, a lista mostra a viagem sob o dia anterior.
+    static let earningsDayStartHour = 4
+
     private static let timeRegex = try! NSRegularExpression(
         pattern: #"(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)"#)
     private static let pureTimeRegex = try! NSRegularExpression(pattern: #"^([01]?\d|2[0-3]):([0-5]\d)$"#)
@@ -300,10 +303,18 @@ enum TripParser {
             let assumed = trip.day == nil && inherited == nil
             let day = trip.day ?? inherited
                 ?? TripDay(year: fallback.year, month: fallback.month ?? 1, day: fallback.day ?? 1)
-            guard let date = date(hour: trip.hour, minute: trip.minute, day: day,
+            guard var date = date(hour: trip.hour, minute: trip.minute, day: day,
                                   reference: reference, calendar: calendar) else {
                 unresolved += 1
                 continue
+            }
+            // O cabeçalho da lista ("sex., 11 de dez.", sem ano) é o dia de ganhos da Uber, que vai até as 4h:
+            // viagem de 0:00 a 3:59 sob ele é do dia seguinte no calendário (print de 12/12/2026 06:29: 0:48 sob
+            // "sex., 11 de dez.", portal com sáb. 12/12 00:48). Detalhe (com ano) e dia escolhido ficam como estão.
+            // O corte das 4h vem do relatório semanal da Uber (seg. 04:00 a seg. 04:00); falta print entre 3h e 6h.
+            if day.year == nil, trip.hour < Self.earningsDayStartHour,
+               let next = calendar.date(byAdding: .day, value: 1, to: date) {
+                date = next
             }
             let key = TripKey.make(date: date, fare: trip.fare)
             if var existing = byKey[key] {
