@@ -62,7 +62,7 @@ struct RideBoard: View {
                     Text("Perdi parte da corrida na tela do Uber e não sei qual das duas é a atual.").font(.subheadline)
                     HStack {
                         Button("A atual está certa") { edit { $0.confirmCurrent() } }
-                        Button("Já é a próxima") { edit { $0.advance() } }
+                        Button("Já é a próxima") { edit { $0.confirmNext() } }
                     }
                     .buttonStyle(.bordered).controlSize(.large)
                 }
@@ -78,7 +78,11 @@ struct RideBoard: View {
                 }
             }
             if let suggested {
-                suggestion(suggested, seen: queue.suggestion?.seenOnScreen == true)
+                let twin = [current, next].compactMap { $0 }.contains {
+                    abs($0.fare - suggested.fare) < 0.005 && abs($0.pickupKm - suggested.pickupKm) <= 0.15
+                        && abs($0.tripKm - suggested.tripKm) <= 0.15
+                }
+                suggestion(suggested, seen: queue.suggestion?.seenOnScreen == true, twin: twin)
             }
             if let current { currentCard(current, detail: queue.detail(current.uid)) }
             if let next { nextCard(next, detail: queue.detail(next.uid)) }
@@ -138,11 +142,15 @@ struct RideBoard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func suggestion(_ record: OfferRecord, seen: Bool) -> some View {
+    private func suggestion(_ record: OfferRecord, seen: Bool, twin: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(seen ? "A tela mostrou um aceite que parece ser desta oferta. Não guardei sozinho, confirme."
                       : "Talvez você tenha aceitado esta oferta. A distância do painel combina com a busca dela.")
                 .font(.subheadline)
+            if twin {
+                Text("Os valores são iguais aos de uma corrida já guardada. Pode ser ela, com a rua mal lida.")
+                    .font(.subheadline)
+            }
             Text(record.destinationAddress ?? "Destino não lido").font(.title3.bold())
             HStack {
                 pinButtons(record)

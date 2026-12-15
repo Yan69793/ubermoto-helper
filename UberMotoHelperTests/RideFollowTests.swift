@@ -228,6 +228,62 @@ final class RideFollowTests: XCTestCase {
         XCTAssertNotNil(pinned.current)
     }
 
+    /// Lida primeiro sem destino: o cartão de aceite completa o registro, e B fica com endereço e aviso.
+    func testAcceptCardFillsMissingAddress() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let o = offer(7.02, to: "Rua B")
+        var blind = o
+        blind.destinationAddress = nil
+        let id = try read(blind, in: monitor)
+        monitor.handleScreen(card(o, after: 5))
+        XCTAssertEqual(DestinationQueue.load().current, id)
+        XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.destinationAddress, o.destinationAddress)
+        XCTAssertEqual(pinned.current, o.destinationAddress)
+    }
+
+    /// Guardada sem destino porque o cartão também veio sem. A releitura com endereço completa a mesma corrida.
+    func testLaterReadFillsKeptRide() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let o = offer(7.02, to: "Rua B")
+        var blind = o
+        blind.destinationAddress = nil
+        let id = try read(blind, in: monitor)
+        monitor.handleScreen(card(blind, after: 5))
+        XCTAssertEqual(DestinationQueue.load().current, id)
+        _ = try read(o, in: monitor)
+        monitor.handleScreen(card(o, after: 70))
+        XCTAssertEqual(DestinationQueue.load().current, id)
+        XCTAssertNil(DestinationQueue.load().next)
+        XCTAssertEqual(pinned.current, o.destinationAddress)
+    }
+
+    /// Endereço já lido não é trocado pelo de outra leitura com os mesmos números.
+    func testKnownAddressIsNeverReplaced() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let a = offer(7.02, to: "Rua A")
+        _ = try read(a, in: monitor)
+        monitor.handleScreen(card(a))
+        let b = offer(7.02, to: "Rua B")
+        _ = try read(b, in: monitor)
+        monitor.handleScreen(card(b, after: 30))
+        XCTAssertEqual(pinned.current, a.destinationAddress)
+    }
+
+    /// "Não aceitei" com o cartão mal lido ainda na tela: não pergunta de novo.
+    func testDismissedSuggestionDoesNotComeBack() throws {
+        let monitor = makeMonitor(Pinned())
+        let id = try read(offer(7.02, to: "Rua Primavera"), in: monitor)
+        let garbled = offer(7.02, to: "Rua Prxmxvxra")
+        monitor.handleScreen(card(garbled, after: 5))
+        XCTAssertEqual(DestinationQueue.load().suggestion?.id, id)
+        DestinationQueue.update { $0.dismissSuggestion() }
+        monitor.handleScreen(card(garbled, after: 8))
+        XCTAssertNil(DestinationQueue.load().suggestion)
+    }
+
     /// Sem a rua no cartão e com duas ofertas iguais nos números, ninguém é guardado.
     func testAmbiguousAcceptCardKeepsNothing() throws {
         let monitor = makeMonitor(Pinned())
@@ -238,6 +294,7 @@ final class RideFollowTests: XCTestCase {
         monitor.handleScreen(card(blind, after: 20))
         XCTAssertNil(DestinationQueue.load().current)
         XCTAssertNil(DestinationQueue.load().next)
+        XCTAssertEqual(DestinationQueue.load().suggestion?.seenOnScreen, true, "pede confirmação")
     }
 
     /// O prazo vence com o Uber na frente: o endereço sai da Central na hora, sem abrir o app.

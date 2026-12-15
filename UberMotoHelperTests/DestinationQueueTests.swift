@@ -180,7 +180,7 @@ final class DestinationQueueTests: XCTestCase {
         XCTAssertTrue(q.needsCheck, "sobrevive a reinício")
         XCTAssertEqual(q.current, a)
         XCTAssertEqual(q.next, b)
-        q.advance(now: at(51))
+        q.confirmNext(now: at(51))
         XCTAssertFalse(q.needsCheck)
         XCTAssertEqual(q.current, b)
         XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(52)), .none)
@@ -225,7 +225,7 @@ final class DestinationQueueTests: XCTestCase {
         XCTAssertEqual(q.next, b)
         XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(15)), .none)
         XCTAssertTrue(q.needsCheck)
-        q.advance(now: at(16))
+        q.confirmNext(now: at(16))
         XCTAssertEqual(q.current, b)
         XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(17)), .none)
         XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(20)), .tripStarted(b))
@@ -243,16 +243,51 @@ final class DestinationQueueTests: XCTestCase {
         XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(9)), .tripStarted(a))
     }
 
-    /// "Já é a próxima" com a viagem de B na tela: quando ela acaba, B encerra.
-    func testConfirmedTripEndsNormally() {
+    /// A em viagem, B na fila e uma queda longa. A tela ainda mostra um "Destino de".
+    private func unsureInTrip() -> DestinationQueue {
         var q = DestinationQueue()
         q.assign(a, asNext: false, readAt: at(0), now: at(0))
         _ = q.observe(.toDestination, minutes: 9, at: at(5))
         q.assign(b, asNext: true, readAt: at(6), now: at(6))
         _ = q.observe(.toDestination, minutes: 9, at: at(40))
-        q.advance(now: at(41))
+        XCTAssertTrue(q.needsCheck)
+        return q
+    }
+
+    /// "Já é a próxima" e a viagem de B segue na tela: quando ela acaba, B encerra.
+    func testConfirmedTripEndsNormally() {
+        var q = unsureInTrip()
+        q.confirmNext(now: at(41))
         XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toDestination, minutes: 7, at: at(42)), .tripStarted(b))
         XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(50)), .ended(b))
+    }
+
+    /// A acabou sem resposta à pergunta. Por qualquer dos três botões, o "Encontro com" seguinte é o embarque de B.
+    func testNextStaysCurrentAtItsOwnPickupAfterGap() {
+        let buttons: [(String, (inout DestinationQueue) -> Void)] = [
+            ("Já é a próxima", { $0.confirmNext(now: self.at(45)) }),
+            ("Tornar atual", { $0.advance(now: self.at(45)) }),
+            ("Encerrar", { $0.close(.finished, now: self.at(45)) })
+        ]
+        for (name, press) in buttons {
+            var q = unsureInTrip()
+            press(&q)
+            XCTAssertEqual(q.current, b, name)
+            XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(46)), .none, name)
+            XCTAssertEqual(q.current, b, name)
+            XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(52)), .tripStarted(b), name)
+            XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(62)), .ended(b), name)
+        }
+    }
+
+    /// "Tornar atual" um pouco antes de A acabar: o resto da viagem de A não conta como viagem de B.
+    func testLeftoverTripOfPreviousRideIsNotTheNextOne() {
+        var q = unsureInTrip()
+        q.advance(now: at(45))
+        XCTAssertEqual(q.observe(.toDestination, minutes: 1, at: at(46)), .none)
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(48)), .none)
+        XCTAssertEqual(q.current, b)
     }
 
     func testDetailWithoutNewFieldsKeepsCorrection() throws {

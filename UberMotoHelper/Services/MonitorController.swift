@@ -476,7 +476,7 @@ final class MonitorController {
         recentReads = Array((recentReads.filter { now.timeIntervalSince($0.at) < 900 } + [read]).suffix(30))
         if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, card.offer.isSameRide(as: offer) {
             acceptedCard = nil
-            applyAccept(read, at: card.at)
+            applyAccept(completed(read, with: card.offer), at: card.at)
         }
     }
 
@@ -515,6 +515,8 @@ final class MonitorController {
     /// Cada aceite lido age uma vez. O cartão fica na tela e o motorista pode ter desfeito. Vale a corrida, e não o
     /// registro: o mesmo cartão relido depois da deduplicação ganha registro novo.
     @ObservationIgnored private var handledAccepts: [(offer: ParsedOffer, at: Date)] = []
+    /// Ofertas já sugeridas com o cartão ainda na tela. Sem isto, "Não aceitei" voltaria a perguntar no quadro seguinte.
+    @ObservationIgnored private var askedAccepts: [(offer: ParsedOffer, at: Date)] = []
     private static let acceptWindow: TimeInterval = 600
     /// Sem ver o cartão por este tempo, um aceite igual é outro aceite.
     private static let sameCardWindow: TimeInterval = 120
@@ -556,13 +558,45 @@ final class MonitorController {
         if card.destinationAddress != nil, let exact = named.last(where: { $0.offer.isSameRide(as: card) }) {
             return applyAccept(exact, at: now)
         }
-        guard let read = named.last else { return applyAccept(latest, at: now) }
+        guard let read = named.last else { return applyAccept(completed(latest, with: card), at: now) }
         let single = named.allSatisfy { a in named.allSatisfy { $0.offer.isReread(of: a.offer) } }
-        guard single else { metrics.record(.ride("aceite lido na tela, ofertas parecidas")); return }
+        guard single else {
+            metrics.record(.ride("aceite lido na tela, ofertas parecidas"))
+            return suggestAccept(named.last { $0.offer.isReread(of: card) } ?? read, at: now)
+        }
         if read.offer.isReread(of: card) { applyAccept(read, at: now) } else { suggestAccept(read, at: now) }
     }
 
+    /// A oferta foi lida sem o destino e o cartão de aceite dela trouxe: o registro passa a ter o endereço.
+    private func completed(_ read: ReadOffer, with card: ParsedOffer) -> ReadOffer {
+        guard read.offer.destinationAddress == nil, card.destinationAddress != nil else { return read }
+        var offer = read.offer
+        offer.destinationAddress = card.destinationAddress
+        offer.pickupAddress = offer.pickupAddress ?? card.pickupAddress
+        let full = ReadOffer(id: read.id, at: read.at, offer: offer)
+        recentReads = recentReads.map { $0.id == read.id ? full : $0 }
+        fillAddress(of: read.id, from: offer)
+        return full
+    }
+
+    /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda.
+    private func fillAddress(of id: UUID, from offer: ParsedOffer) {
+        guard let modelContext, let destination = offer.destinationAddress,
+              let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
+        record.destinationAddress = destination
+        record.pickupAddress = record.pickupAddress ?? offer.pickupAddress
+        try? modelContext.save()
+        let slots = DestinationQueue.load().slots
+        if slots.current == id || slots.next == id { queueChanged() }
+    }
+
     private func suggestAccept(_ read: ReadOffer, at now: Date) {
+        askedAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
+        if let index = askedAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
+            askedAccepts[index].at = now
+            return
+        }
+        askedAccepts.append((read.offer, now))
         let new = DestinationQueue.update { queue in
             let before = queue.suggestion?.id
             queue.suggest(read.id, seenOnScreen: true, at: now)
@@ -586,8 +620,13 @@ final class MonitorController {
 
     private func applyAccept(_ read: ReadOffer, at now: Date) {
         handledAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
+        // Guardada sem destino e relida com ele: completa a que já está na fila.
+        if read.offer.destinationAddress != nil, let kept = queued(like: read), kept.offer.destinationAddress == nil {
+            fillAddress(of: kept.id, from: read.offer)
+        }
         if let index = handledAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
             handledAccepts[index].at = now
+            if handledAccepts[index].offer.destinationAddress == nil { handledAccepts[index].offer = read.offer }
             return
         }
         // Mesmos números e outra rua: ou é o mesmo cartão muito mal lido, ou é outra corrida. O motorista decide.

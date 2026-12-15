@@ -214,19 +214,20 @@ struct DestinationQueue: Codable, Equatable {
     }
 
     /// "Tornar atual": a próxima assume e a atual fica consultável como anterior.
-    mutating func advance(ending: Ending = .finished, automatic: Bool = false, now: Date = .now) {
-        let unsure = needsCheck
+    /// `confirmed` = o motorista respondeu que a próxima já é a corrida da tela.
+    mutating func advance(ending: Ending = .finished, automatic: Bool = false, confirmed: Bool = false, now: Date = .now) {
         remember(automatic: automatic, at: now)
         if !automatic { closedAt = now }
         if let old = slots.current { retire(old, ending) }
         slots.current = slots.next
         slots.next = nil
         // Trocou à mão com a viagem anterior ainda na tela: aquele "Destino de" não é desta corrida.
-        // Depois de muito tempo sem ver o Uber é o contrário: o motorista está dizendo qual corrida é a da tela.
+        // "Já é a próxima" é o contrário, mas a última leitura ainda pode ser da anterior: a viagem desta só começa
+        // com um "Destino de" lido depois do toque. Sem ele, o próximo "Encontro com" é o embarque dela.
         if let id = slots.current {
             var detail = details[id.uuidString] ?? Detail()
-            detail.waitsForPickup = !automatic && !unsure && (inTrip(now) || detail.source == .screen)
-            if unsure, inTrip(now) { detail.tripStartedAt = now; detail.tripConfirmed = true }
+            detail.waitsForPickup = !automatic && !confirmed && (inTrip(now) || detail.source == .screen)
+            if confirmed, inTrip(now) { detail.tripConfirmed = true }
             details[id.uuidString] = detail
         }
         dropUnusedDetails()
@@ -234,6 +235,12 @@ struct DestinationQueue: Codable, Equatable {
 
     /// Encerrada ou cancelada pelo motorista. A próxima assume, se houver.
     mutating func close(_ ending: Ending, now: Date = .now) { advance(ending: ending, now: now) }
+
+    /// "Já é a próxima", em resposta a `needsCheck`.
+    mutating func confirmNext(now: Date = .now) {
+        guard needsCheck, slots.next != nil else { return }
+        advance(confirmed: true, now: now)
+    }
 
     /// "A atual está certa", depois de muito tempo sem ver o Uber.
     mutating func confirmCurrent(now: Date = .now) {
