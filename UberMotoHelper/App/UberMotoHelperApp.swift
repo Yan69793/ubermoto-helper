@@ -46,6 +46,9 @@ struct RootView: View {
         // Pausa o OCR sempre que a tela do app pode estar visível. `.inactive` também conta: alternador de apps,
         // Central de Controle, seletor do sistema e chamada recebida mostram o app por baixo.
         // Só em `.background` (o Uber ou a 99 na frente) a leitura roda.
-        .onChange(of: scenePhase) { _, phase in monitor.appBecameActive(phase != .background) }
+        .onChange(of: scenePhase) { _, phase in
+            monitor.appBecameActive(phase != .background)
+            if phase == .active { monitor.openedByDriver() }
+        }
     }
 }

@@ -100,6 +100,8 @@ final class MonitorController {
     /// Tentativas automáticas desde a última captura estável. Teto evita laço de liga e cai.
     @ObservationIgnored private var autoAttempts = 0
     @ObservationIgnored private var lastResumeAt: Date?
+    /// Última queda, para só religar ao abrir o app enquanto o turno ainda é o mesmo (`ResumePolicy`).
+    @ObservationIgnored private var lastDropAt: Date?
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
@@ -124,7 +126,13 @@ final class MonitorController {
         self.dependencies = dependencies
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
         capture.onStateChange = { [weak self] newState in self?.stateChanged(newState) }
-        capture.onCaptureLost = { [weak self] afterResume in self?.captureLost(afterResume: afterResume) }
+        capture.onCaptureLost = { [weak self] afterResume, byUser in
+            self?.captureLost(afterResume: afterResume, byUser: byUser)
+        }
+        capture.onCaptureError = { [metrics] moment, domain, code in
+            metrics.record(.captureError(moment: moment, label: CaptureFailure.label(domain: domain, code: code),
+                                         background: UIApplication.shared.applicationState == .background))
+        }
         NotificationService.shared.installDelegate()
         NotificationService.shared.onRestartTapped = { [weak self] in self?.restartFromNotification() }
         NotificationService.shared.onAcceptTapped = { [weak self] uid in self?.setAccepted(true, uid: uid) }
@@ -200,10 +208,11 @@ final class MonitorController {
         riskGeneration += 1
         returnTask?.cancel()
         returnTask = nil
-        lastRisk = nil
-        lastRiskUnverified = false
-        routeStatus = .idle
-        returnStatus = .idle
+        // O cartão da última oferta continua na tela, então o alerta que já saiu continua com ele: apagar
+        // faria destino em área de risco parecer destino sem alerta. Só o que estava no meio vira "não verificado".
+        if riskPending { lastRiskUnverified = true; riskPending = false }
+        if routeStatus == .checking { routeStatus = .unverified }
+        if returnStatus == .checking { returnStatus = .unverified }
         resetRecovery()
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
@@ -229,15 +238,24 @@ final class MonitorController {
         waitingForUnlock = false
         autoAttempts = 0
         lastResumeAt = nil
+        lastDropAt = nil
         dependencies.clearCaptureStopped()
     }
 
     /// A captura caiu sem stop(). Tenta religar no desbloqueio. Se já está desbloqueado, tenta em 3 s.
     /// Falhou, ou caiu de novo logo depois de religar: avisa por notificação e ainda espera o próximo desbloqueio.
-    private func captureLost(afterResume: Bool) {
+    private func captureLost(afterResume: Bool, byUser: Bool) {
         if !afterResume {
+            lastDropAt = .now
             metrics.record(.streamDrop)
             drops.drop(at: .now, unlocked: UIApplication.shared.isProtectedDataAvailable)
+        }
+        if byUser {
+            // Encerrada pelo controle do sistema: não religa sozinho. O aviso fica, caso tenha sido sem querer.
+            waitingForUnlock = false
+            NotificationService.shared.notifyCaptureStopped(after: Self.firstDropGrace)
+            metrics.flush()
+            return
         }
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
@@ -292,6 +310,13 @@ final class MonitorController {
         capture.resume()
     }
 
+    /// O app veio para a frente com a captura caída. Sem código no iPhone este é o único gatilho certo.
+    func openedByDriver() {
+        guard waitingForUnlock, capture.canResume, ResumePolicy.allowsOnOpen(droppedAt: lastDropAt, now: .now)
+        else { return }
+        tryResume()
+    }
+
     /// Toque em "Captura parou": o app já está na frente, então o seletor do sistema funciona.
     private func restartFromNotification() {
         guard !isRunning else { return }
@@ -308,6 +333,7 @@ final class MonitorController {
     /// Entrada única para uma oferta lida, venha da captura ou do teste manual.
     /// `simulated` = teste manual: mostra o cartão e notifica, mas não grava no histórico real.
     func handle(_ output: FrameProcessor.Output, simulated: Bool = false) {
+        guard processor.isCurrentSession(output.epoch) else { return }      // Parar entrou antes deste aviso
         let settings = SettingsStore.current()
         let analysis = OfferCalculator.analyze(output.offer, settings: settings)
         lastAnalysis = analysis
@@ -387,6 +413,7 @@ final class MonitorController {
     /// não depende de a corrida compensar.
     /// `recordUID` = registro do histórico desta oferta, onde o resultado fica guardado (nil em oferta simulada).
     private func checkRisk(of analysis: OfferAnalysis, recordUID: UUID?) {
+        riskPending = false
         lastRisk = nil
         lastRiskUnverified = false
         routeStatus = .idle
@@ -412,6 +439,7 @@ final class MonitorController {
         }
 
         let dependencies = self.dependencies
+        riskPending = true
         riskTask = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
             let risk = await dependencies.assessDestination(destination)
@@ -419,6 +447,7 @@ final class MonitorController {
             // O resultado pertence a ESTA oferta: grava no histórico mesmo que outra já tenha chegado.
             self.saveToHistory(recordUID) { $0.setRisk(risk) }
             guard self.riskGeneration == generation else { return }
+            self.riskPending = false
             self.lastRisk = risk
             self.lastRiskUnverified = risk == nil
             if let risk { dependencies.notifyRisk(risk, SettingsStore.soundEnabled) }
@@ -451,6 +480,8 @@ final class MonitorController {
 
     @ObservationIgnored private var riskTask: Task<Void, Never>?
     @ObservationIgnored private var riskGeneration = 0
+    /// A consulta do destino da última oferta ainda não voltou.
+    @ObservationIgnored private var riskPending = false
     /// Segundos até o cartão desistir de "conferindo o trajeto". Premissa minha, a confirmar no aparelho.
     private static let routeCheckDeadline: Double = 20
 

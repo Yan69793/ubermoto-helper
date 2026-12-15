@@ -27,7 +27,10 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     var onStateChange: (@MainActor (State) -> Void)?
     /// Chamado na main thread quando a captura cai sem o usuário ter pedido stop() (tela bloqueada,
     /// sistema encerrou o stream) ou quando uma tentativa de `resume()` falha (`afterResume` = true).
-    var onCaptureLost: (@MainActor (_ afterResume: Bool) -> Void)?
+    /// `byUser` = a pessoa encerrou pelo controle do sistema.
+    var onCaptureLost: (@MainActor (_ afterResume: Bool, _ byUser: Bool) -> Void)?
+    /// Todo erro do sistema na captura, para a telemetria. Chamado na main thread.
+    var onCaptureError: (@MainActor (CaptureFailure.Moment, _ domain: String, _ code: Int) -> Void)?
 
     /// Lote de contagem de quadros para a telemetria, chamado na fila de captura a cada `statsInterval`
     /// e quando o stream para. Conta TODOS os quadros, antes do filtro de quadro completo.
@@ -85,6 +88,13 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     func start() {
         nativeSize = UIScreen.main.nativeBounds.size
         generation += 1
+        // Só há stream aqui se um religamento ainda está subindo. O seletor manda: sem largar esse stream,
+        // cancelar o seletor deixaria o app parado em "escolhendo".
+        if let current = stream {
+            stream = nil
+            sampleQueue.async { [weak self] in self?.flushStats(closing: true) }
+            Task { try? await current.stopCapture() }
+        }
         wantsCapture = true
         resuming = false
         let picker = SCContentSharingPicker.shared
@@ -125,8 +135,9 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         } catch {
             resuming = false
+            report(error, at: isResume ? .resume : .start)
             onStateChange?(.failed("Não consegui ligar a saída de vídeo: \(error.localizedDescription)"))
-            if isResume { onCaptureLost?(true) }
+            if isResume { onCaptureLost?(true, false) }
             return
         }
         self.stream = stream
@@ -149,8 +160,9 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
                 // Falha de uma geração antiga não interessa: o estado atual é de outro start ou de um stop.
                 guard self.generation == myGeneration, self.wantsCapture else { return }
                 self.resuming = false
+                self.report(error, at: isResume ? .resume : .start)
                 self.onStateChange?(.failed("A captura não iniciou: \(error.localizedDescription)"))
-                if isResume { self.onCaptureLost?(true) }
+                if isResume { self.onCaptureLost?(true, false) }
             }
         }
     }
@@ -162,8 +174,19 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
         sampleQueue.async { [weak self] in self?.flushStats(closing: true) }
         // -3824 = missingBackgroundMode: falta "screen-capture" em UIBackgroundModes.
         // Bloquear a tela costuma derrubar o stream (iOS 27 tem SCStreamError.systemStoppedStream).
-        onStateChange?(.failed("A captura parou: \(error.localizedDescription). Tento religar ao desbloquear."))
-        if wantsCapture { onCaptureLost?(false) }
+        let failure = error as NSError
+        let byUser = CaptureFailure.isUserStop(domain: failure.domain, code: failure.code)
+        report(error, at: .drop)
+        onStateChange?(.failed(byUser
+            ? "A captura foi encerrada pelo sistema. Toque em Iniciar para ligar de novo."
+            : "A captura parou: \(error.localizedDescription). Tento religar ao desbloquear ou ao abrir o app."))
+        if wantsCapture { onCaptureLost?(false, byUser) }
+    }
+
+    @MainActor
+    private func report(_ error: Error, at moment: CaptureFailure.Moment) {
+        let failure = error as NSError
+        onCaptureError?(moment, failure.domain, failure.code)
     }
 
     private func report(_ state: State) {

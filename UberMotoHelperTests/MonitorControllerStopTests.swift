@@ -34,8 +34,50 @@ final class MonitorControllerStopTests: XCTestCase {
         await fulfillment(of: [unexpected], timeout: 0.2)
 
         XCTAssertNil(monitor.lastRisk)
+        XCTAssertTrue(monitor.lastRiskUnverified, "consulta interrompida não pode parecer destino sem risco")
+        XCTAssertEqual(monitor.routeStatus, .noPickup)
+    }
+
+    /// O cartão continua na tela depois de Parar, então o alerta que já saiu não pode sumir dele.
+    func testFinishedRiskStaysOnCardAfterStop() async {
+        let saved = configure(home: "", risk: true, route: false)
+        defer { restore(saved) }
+        let notified = expectation(description: "alerta de destino")
+        let dependencies = MonitorController.Dependencies(
+            notifyOffer: { _, _, _ in },
+            assessDestination: { _ in
+                RiskAssessment(level: .inside(name: "Área Teste", bairro: "Bairro Teste"), approximate: false)
+            },
+            notifyRisk: { _, _ in notified.fulfill() },
+            clearCaptureStopped: {}
+        )
+        let monitor = MonitorController(dependencies: dependencies)
+
+        monitor.handle(Self.output(pickup: nil, destination: "Destino Teste"), simulated: true)
+        await fulfillment(of: [notified], timeout: 1)
+        monitor.stop()
+
+        XCTAssertNotNil(monitor.lastAnalysis)
+        XCTAssertEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
         XCTAssertFalse(monitor.lastRiskUnverified)
-        XCTAssertEqual(monitor.routeStatus, .idle)
+    }
+
+    /// Oferta que saiu do processador antes do Parar e chega à main depois dele.
+    func testOfferFromEndedSessionIsIgnored() {
+        var notified = 0
+        let monitor = MonitorController(dependencies: .init(notifyOffer: { _, _, _ in notified += 1 },
+                                                            clearCaptureStopped: {}))
+        var output = Self.output(pickup: nil, destination: nil)
+        output.epoch = 0
+        monitor.stop()
+        monitor.handle(output, simulated: true)
+
+        XCTAssertNil(monitor.lastAnalysis)
+        XCTAssertEqual(notified, 0)
+
+        output.epoch = 1
+        monitor.handle(output, simulated: true)
+        XCTAssertEqual(notified, 1, "oferta da sessão em curso tem de avisar")
     }
 
     func testRouteFinishedAfterStopDoesNotNotify() async {
@@ -69,7 +111,7 @@ final class MonitorControllerStopTests: XCTestCase {
         await gate.open()
         await fulfillment(of: [unexpected], timeout: 0.2)
 
-        XCTAssertEqual(monitor.routeStatus, .idle)
+        XCTAssertEqual(monitor.routeStatus, .unverified)
     }
 
     func testReturnFinishedAfterStopDoesNotNotify() async {
@@ -99,7 +141,7 @@ final class MonitorControllerStopTests: XCTestCase {
         await gate.open()
         await fulfillment(of: [unexpected], timeout: 0.2)
 
-        XCTAssertEqual(monitor.returnStatus, .idle)
+        XCTAssertEqual(monitor.returnStatus, .unverified)
     }
 
     private static func output(pickup: String?, destination: String?) -> FrameProcessor.Output {

@@ -15,6 +15,8 @@ final class FrameProcessor: @unchecked Sendable {
     struct Output: Sendable {
         let offer: ParsedOffer
         let rawText: String
+        /// Sessão em que a oferta foi lida. nil = teste manual, sem captura.
+        var epoch: Int? = nil
     }
 
     var onOffer: (@Sendable (Output) -> Void)?
@@ -243,6 +245,12 @@ final class FrameProcessor: @unchecked Sendable {
         process(reading, frameAt: frameAt, epoch: epoch)
     }
 
+    /// A oferta ainda é da sessão em curso? Entre `onOffer` e a main thread há um salto, e o Parar pode
+    /// entrar no meio. Chamado na main, a mesma thread do `reset()` do Parar, não sobra vão.
+    func isCurrentSession(_ epoch: Int?) -> Bool {
+        lock.withLock { epoch == nil || epoch == self.epoch }
+    }
+
     private func isLive(_ epoch: Int) -> Bool {
         lock.withLock { isLiveLocked(epoch) }
     }
@@ -365,7 +373,7 @@ final class FrameProcessor: @unchecked Sendable {
         case .repeated: onMetric?(.offerRepeated); return
         case .deliver: break
         }
-        onOffer?(Output(offer: offer, rawText: text))
+        onOffer?(Output(offer: offer, rawText: text, epoch: epoch))
         onMetric?(.offerDelivered(latency: Date().timeIntervalSince(frameAt),
                                   minNumberConfidence: reading.minNumberConfidence))
     }

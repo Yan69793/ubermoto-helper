@@ -30,6 +30,9 @@ enum CaptureEvent: Equatable, Sendable {
     case captureBackUnverified(seconds: Double, automatic: Bool)
     /// A queda terminou sem a captura voltar: Parar, seletor cancelado ou app encerrado.
     case dropAbandoned
+    /// Erro do sistema numa queda, num religamento ou numa subida pelo seletor. Só domínio e código
+    /// (`CaptureFailure.label`): sem ele a telemetria dizia que o religamento falhava, mas não por quê.
+    case captureError(moment: CaptureFailure.Moment, label: String, background: Bool)
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
     /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` vem de `MapLookupOutcome`: "ok",
@@ -68,10 +71,12 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case buffer = "buffer"
         case maps = "mapa"
         case ocrFallback = "reserva"
+        case captureError = "captura"
 
         var title: String {
             switch self {
             case .maps: return "Consultas de mapa"
+            case .captureError: return "Erros da captura"
             case .ocrFallback: return "Reserva do OCR (modo rápido não avisa oferta)"
             case .rejection: return "Telas sem oferta"
             // Do quadro que virou oferta até ela sair do processador. Não inclui leituras anteriores
@@ -160,6 +165,8 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.secondsUnverified, Swift.max(0, seconds))
         case .dropAbandoned:
             add(.dropAbandoned)
+        case let .captureError(moment, label, background):
+            add(.captureError, key: "\(moment.rawValue) \(label) (\(background ? "fundo" : "frente"))")
         case .missedByUser:
             add(.missedByUser)
         case let .mapLookup(kind, outcome, background):

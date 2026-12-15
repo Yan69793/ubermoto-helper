@@ -29,6 +29,7 @@ let package = Package(
                 "DropTrackerTests.swift",
                 "TripParserTests.swift",
                 "WazeLinkTests.swift",
+                "CaptureFailureTests.swift",
             ]
         ),
     ]

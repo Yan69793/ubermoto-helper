@@ -110,7 +110,7 @@ struct AnalysisCard: View {
             Label("Destino fora da área coberta pelo mapa (só município do Rio).", systemImage: "map")
                 .font(.caption).foregroundStyle(.secondary)
         case nil:
-            Label("Área de risco não verificada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
+            Label("Área de risco não verificada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -127,7 +127,7 @@ struct AnalysisCard: View {
             Label("Trajeto não verificado: a oferta não traz o endereço de busca.", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .unverified:
-            Label("Trajeto não verificado (sem rede, endereço não achado ou fora do município do Rio).",
+            Label("Trajeto não verificado (sem rede, endereço não achado, consulta interrompida ou fora do município do Rio).",
                   systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .done(let a):
@@ -170,7 +170,7 @@ struct AnalysisCard: View {
             Label("Calculando a volta para casa…", systemImage: "house")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .unverified:
-            Label("Volta para casa não calculada (sem rede ou endereço não achado).", systemImage: "questionmark.circle")
+            Label("Volta para casa não calculada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .done(let r):
             VStack(alignment: .leading, spacing: 6) {
