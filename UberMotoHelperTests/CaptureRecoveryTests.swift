@@ -71,8 +71,13 @@ final class CaptureRecoveryTests: XCTestCase {
 
     func testStopFromSystemIsNotResumedOnOpen() {
         let capture = FakeCapture()
-        let monitor = make(capture)
+        var warnings = 0
+        let monitor = make(capture, onWarning: { _ in warnings += 1 })
         capture.drop(byUser: true)
+        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertFalse(capture.canResume)
+        XCTAssertEqual(warnings, 0)
+        capture.canResume = true
         monitor.openedByDriver()
         XCTAssertEqual(capture.resumes, 0)
     }

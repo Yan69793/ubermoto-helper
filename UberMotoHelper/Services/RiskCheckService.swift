@@ -48,6 +48,12 @@ struct RouteAssessment: Equatable {
     }
     /// Busca ou destino só foram achados no nível de bairro: o trajeto pode estar deslocado.
     let approximate: Bool
+    var drivingMinutes: Double? = nil
+
+    static func estimatedMinutes(seconds: Double, confirmed: Bool) -> Double? {
+        guard confirmed, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds / 60
+    }
 }
 
 /// Endereço -> coordenada (MapKit, servidor da Apple) -> índice local de áreas. Fase 2 acrescenta o trajeto.
@@ -67,8 +73,12 @@ final class RiskCheckService {
     private struct Geocoded {
         let coordinate: CLLocationCoordinate2D
         let approximate: Bool
-        /// A Apple achou a porta, não só a rua. Só o Waze usa: para a área de risco a rua já serve.
-        let hasNumber: Bool
+        let street: String?
+        let door: String?
+        let city: String?
+        func confirms(_ address: String) -> Bool {
+            !approximate && WazeLink.matches(address, street: street, number: door, city: city)
+        }
         let locality: Locality
         var outsideRio: Bool { locality == .other }
     }
@@ -95,7 +105,7 @@ final class RiskCheckService {
 
     private var geoCache: [String: Geocoded] = [:]
     private var geoOrder: [String] = []
-    private var routeCache: [String: RouteAssessment] = [:]
+    private var routeCache: [String: (at: ContinuousClock.Instant, value: RouteAssessment)] = [:]
     private var routeOrder: [String] = []
     private var driveCache: [String: Drive] = [:]
     private var driveOrder: [String] = []
@@ -179,7 +189,7 @@ final class RiskCheckService {
     func coordinate(for address: String) async -> MapPoint? {
         guard let g = await geocode(address) else { return nil }
         return MapPoint(latitude: g.coordinate.latitude, longitude: g.coordinate.longitude,
-                        approximate: g.approximate || (WazeLink.hasHouseNumber(address) && !g.hasNumber))
+                        approximate: !g.confirms(address))
     }
 
     // MARK: Volta para casa
@@ -214,7 +224,7 @@ final class RiskCheckService {
         let key = Self.normalized(pickup) + ">" + Self.normalized(destination) + "|" + ignored.sorted().joined(separator: ",")
         guard !Self.normalized(pickup).isEmpty, !Self.normalized(destination).isEmpty,
               let index = RiskZoneIndex.bundled else { return nil }
-        if let hit = routeCache[key] { return hit }
+        if let hit = routeCache[key], hit.at.duration(to: .now) < .seconds(300) { return hit.value }
 
         guard let from = await geocode(pickup), let to = await geocode(destination),
               !from.outsideRio, !to.outsideRio else { return nil }
@@ -235,8 +245,11 @@ final class RiskCheckService {
         let result = RouteAssessment(
             primary: primary,
             alternative: RouteAssessment.bestAlternative(alternatives),
-            approximate: from.approximate || to.approximate)
-        routeCache[key] = result
+            approximate: from.approximate || to.approximate,
+            drivingMinutes: RouteAssessment.estimatedMinutes(seconds: first.expectedTravelTime,
+                confirmed: from.confirms(pickup) && to.confirms(destination)))
+        routeCache[key] = (.now, result)
+        routeOrder.removeAll { $0 == key }
         routeOrder.append(key)
         if routeOrder.count > Self.cacheLimit { routeCache[routeOrder.removeFirst()] = nil }
         return result
@@ -283,7 +296,8 @@ final class RiskCheckService {
             return .found(Geocoded(coordinate: placemark.coordinate,
                                    // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
                                    approximate: placemark.thoroughfare == nil || placemark.locality == nil,
-                                   hasNumber: placemark.subThoroughfare != nil,
+                                   street: placemark.thoroughfare, door: placemark.subThoroughfare,
+                                   city: placemark.locality,
                                    locality: Self.locality(from: placemark.locality)))
         }
         geoInFlight[key] = task

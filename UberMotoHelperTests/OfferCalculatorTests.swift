@@ -63,6 +63,31 @@ final class OfferCalculatorTests: XCTestCase {
         XCTAssertEqual(a.verdict, .green)
     }
 
+    func testNetFloorAndMissingTime() {
+        var config = settings
+        config.minProfitPerHour = 30
+        let offer = ParsedOffer(fare: 15, pickupKm: 2, tripKm: 10, pickupMin: 5, tripMin: 20)
+        let a = OfferCalculator.analyze(offer, settings: config)
+        XCTAssertEqual(a.profitPerHour ?? 0, 24.48, accuracy: 0.001)
+        XCTAssertEqual(a.verdict, .yellow)
+        XCTAssertEqual(OfferCalculator.analyze(offer, settings: settings).verdict, .green)
+        XCTAssertEqual(ReturnTrip.evaluate(a, returnKm: 1, returnMinutes: 4, settings: config).verdict, .red)
+        let food = ParsedOffer(fare: 9.09, pickupKm: 0, tripKm: 5.8, pickupMin: nil, tripMin: nil, pickupUnknown: true)
+        let partial = OfferCalculator.analyze(food, settings: config)
+        XCTAssertNil(partial.profitPerHour)
+        XCTAssertEqual(partial.verdict, .green)
+        XCTAssertTrue(OfferParser.isOwnLine("Parcial por km"))
+        XCTAssertTrue(OfferParser.isOwnLine("Líquido/h 24,48"))
+    }
+
+    func testCostBreakdown() throws {
+        let cost = try XCTUnwrap(MotoCost.calculate(gas: 6, efficiency: 30, km: 10000, wear: [600, 400], fixed: [500]))
+        XCTAssertEqual(cost.variable, 0.30, accuracy: 0.0001)
+        XCTAssertEqual(cost.full, 0.35, accuracy: 0.0001)
+        XCTAssertNil(MotoCost.calculate(gas: 6, efficiency: 0, km: 10000, wear: [], fixed: []))
+        XCTAssertNil(MotoCost.calculate(gas: 6, efficiency: 30, km: 0, wear: [], fixed: []))
+    }
+
     func testLossIsRed() {
         let offer = ParsedOffer(fare: 2.00, pickupKm: 3.0, tripKm: 3.0, pickupMin: 5, tripMin: 5)
         XCTAssertEqual(OfferCalculator.analyze(offer, settings: settings).verdict, .red)

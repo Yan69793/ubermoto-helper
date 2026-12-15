@@ -24,12 +24,14 @@ struct ReturnTrip: Equatable {
         let revenuePerKm = allKm > 0 ? a.offer.fare / allKm : 0
         let profit = a.profit - cost
         var grossPerHour: Double?
+        var net: Double?
         if let p = a.offer.pickupMin, let t = a.offer.tripMin, let r = returnMinutes, p + t + r > 0 {
+            net = profit / ((p + t + r) / 60)
             grossPerHour = a.offer.fare / ((p + t + r) / 60)
         }
         return ReturnTrip(km: km, minutes: returnMinutes, cost: cost, revenuePerKm: revenuePerKm, profit: profit,
                           grossPerHour: grossPerHour,
                           verdict: OfferCalculator.verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour,
-                                                           profit: profit, settings: settings))
+                                                           profitPerHour: net, profit: profit, settings: settings))
     }
 }

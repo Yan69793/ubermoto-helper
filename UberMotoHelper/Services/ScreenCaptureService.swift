@@ -172,7 +172,9 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
                 self.resuming = false
                 self.onStateChange?(.running)
             } catch {
-                if self.stream === stream { self.stream = nil }
+                // Se didStop já tratou este stream, não registrar nem agendar outra queda.
+                guard self.stream === stream else { return }
+                self.stream = nil
                 // Falha de uma geração antiga não interessa: o estado atual é de outro start ou de um stop.
                 guard self.generation == myGeneration, self.wantsCapture else { return }
                 self.resuming = false
@@ -192,9 +194,15 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         // Bloquear a tela costuma derrubar o stream (iOS 27 tem SCStreamError.systemStoppedStream).
         let failure = error as NSError
         let byUser = CaptureFailure.isUserStop(domain: failure.domain, code: failure.code)
-        report(error, at: .drop)
-        onStateChange?(.failed("A captura parou: \(error.localizedDescription). Tento religar ao desbloquear."))
-        if wantsCapture { onCaptureLost?(false, byUser) }
+        let duringResume = resuming
+        resuming = false
+        report(error, at: duringResume ? .resume : .drop)
+        if byUser {
+            onCaptureLost?(false, true)
+        } else if wantsCapture {
+            onStateChange?(.failed("Captura interrompida. Se não voltar, toque em Iniciar."))
+            onCaptureLost?(duringResume, false)
+        }
     }
 
     @MainActor

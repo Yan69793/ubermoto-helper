@@ -25,6 +25,7 @@ struct RootView: View {
     var body: some View {
         TabView {
             Tab("Monitor", systemImage: "scope") { MonitorView() }
+            Tab("Meu turno", systemImage: "chart.bar") { ShiftView() }
             Tab("Histórico", systemImage: "clock.arrow.circlepath") { HistoryView() }
             Tab("Ajustes", systemImage: "gearshape") { SettingsView() }
         }

@@ -34,9 +34,15 @@ final class MetricsStore: @unchecked Sendable {
     func record(_ event: CaptureEvent, now: Date = Date()) {
         lock.withLock {
             rollIfNeeded(now)
-            current.record(event)
+            current.record(event, now: now)
             dirty = true
-            if now.timeIntervalSince(lastSave) >= saveInterval { saveLocked(now) }
+            // Uma queda pode suspender o processo antes do próximo lote de quadros.
+            switch event {
+            case .streamDrop, .captureError, .captureBack, .captureBackUnverified, .resumeAttempt:
+                saveLocked(now)
+            default:
+                if now.timeIntervalSince(lastSave) >= saveInterval { saveLocked(now) }
+            }
         }
     }
 

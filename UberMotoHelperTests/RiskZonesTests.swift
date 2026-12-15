@@ -119,7 +119,7 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertNil(RouteAssessment.bestAlternative([]))
         let route = RouteAssessment(primary: primary, alternative: alt, approximate: false)
         let banner = try XCTUnwrap(NotificationService.routeBanner(route, excluding: nil))
-        XCTAssertEqual(banner.body, "Área de risco: Vila\nCobertura do trajeto de carro não confirmada. Rota alternativa não verificada.")
+        XCTAssertEqual(banner.body, "Área mapeada: Vila\nCobertura do trajeto de carro não confirmada. Rota alternativa não verificada.")
     }
 
     func testEmptyAndSinglePointRoutes() {
@@ -175,19 +175,20 @@ final class RiskZonesTests: XCTestCase {
 
     func testRouteBannerTextForInsideAndNear() throws {
         let inside = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Rocinha")], alt: true, approx: true), excluding: nil))
-        XCTAssertEqual(inside.title, "⚠️ Rota passa por área de risco")
-        XCTAssertEqual(inside.body, "Área de risco: Rocinha\nHá rota alternativa fora das áreas.\nEndereço aproximado: a Apple só achou o bairro.")
+        XCTAssertEqual(inside.title, "Rota passa por área mapeada")
+        XCTAssertEqual(inside.body, "Área mapeada: Rocinha\nHá rota alternativa fora das áreas.\nEndereço aproximado: a Apple só achou o bairro.")
         assertBanner(inside)
 
-        let near = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Rocinha", inside: false)]), excluding: nil))
-        XCTAssertEqual(near.title, "⚠️ Rota passa perto de área de risco")
-        assertBanner(near)
+        let near = assessment([hit("Rocinha", inside: false)])
+        XCTAssertNil(NotificationService.routeBanner(near, excluding: nil))
+        let mixed = assessment([hit("Perto", inside: false), hit("Dentro")])
+        XCTAssertFalse(try XCTUnwrap(NotificationService.routeBanner(mixed, excluding: nil)).body.contains("Perto"))
     }
 
     func testRouteBannerWhenAlternativesAlsoTouchAreas() throws {
         // Rota completa: a linha da alternativa fica sozinha e precisa casar com ownLineMarkers por conta própria.
         let banner = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Rocinha")], alt: false), excluding: nil))
-        XCTAssertEqual(banner.body, "Área de risco: Rocinha\nAs alternativas também passam por área de risco ou perto dela.")
+        XCTAssertEqual(banner.body, "Área mapeada: Rocinha\nAs alternativas também passam por área de risco ou perto dela.")
         assertBanner(banner)
     }
 
@@ -195,7 +196,7 @@ final class RiskZonesTests: XCTestCase {
         let route = assessment([hit("Vila Alfa", "Bairro X"), hit("Vila Alfa", "Bairro Y")])
         // Só a do bairro X é a do destino: a homônima do bairro Y continua avisando.
         let banner = try XCTUnwrap(NotificationService.routeBanner(route, excluding: (name: "Vila Alfa", bairro: "Bairro X")))
-        XCTAssertEqual(banner.body, "Área de risco: Vila Alfa")
+        XCTAssertEqual(banner.body, "Área mapeada: Vila Alfa")
         // As duas excluídas: nada a avisar.
         XCTAssertNil(NotificationService.routeBanner(assessment([hit("Vila Alfa", "Bairro X")]),
                                                      excluding: (name: "Vila Alfa", bairro: "Bairro X")))
@@ -205,10 +206,10 @@ final class RiskZonesTests: XCTestCase {
     func testRouteBannerNamesAreDigitFreeDeduplicatedAndNeverEmpty() throws {
         // "Vila 1" e "Vila 2" ficam iguais sem dígito: aparece uma vez. Nome só de número some.
         let dup = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("Vila 1"), hit("Vila 2"), hit("123")]), excluding: nil))
-        XCTAssertEqual(dup.body, "Área de risco: Vila")
-        // Tudo vazio: texto de reserva, sem "Área de risco:  e outras".
+        XCTAssertEqual(dup.body, "Área mapeada: Vila")
+        // Tudo vazio: texto de reserva, sem "Área mapeada:  e outras".
         let empty = try XCTUnwrap(NotificationService.routeBanner(assessment([hit("1"), hit("22")]), excluding: nil))
-        XCTAssertEqual(empty.body, "Área de risco: comunidade mapeada")
+        XCTAssertEqual(empty.body, "Área mapeada: comunidade mapeada")
         assertBanner(dup)
         assertBanner(empty)
     }
@@ -216,7 +217,7 @@ final class RiskZonesTests: XCTestCase {
     func testRouteBannerListsThreeNamesAndMarksTheRest() throws {
         let many = try XCTUnwrap(NotificationService.routeBanner(
             assessment([hit("A a"), hit("B b"), hit("C c"), hit("D d"), hit("E e")]), excluding: nil))
-        XCTAssertEqual(many.body, "Área de risco: A a, B b, C c e outras")
+        XCTAssertEqual(many.body, "Área mapeada: A a, B b, C c e outras")
         assertBanner(many)
     }
 
@@ -245,7 +246,7 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertTrue(OfferParser.isOwnLine("⚠️ Destino em área de risco"))
         XCTAssertTrue(OfferParser.isOwnLine("Destino perto de area de risco"))
         XCTAssertTrue(OfferParser.isOwnLine("Endereço aproximado: a Apple só achou o bairro."))
-        XCTAssertTrue(OfferParser.isOwnLine("Área de risco: Vila de Maio, Bairro"))
+        XCTAssertTrue(OfferParser.isOwnLine("Área mapeada: Vila de Maio, Bairro"))
         XCTAssertTrue(OfferParser.isOwnLine("Captura parou"))
         XCTAssertTrue(OfferParser.isOwnLine("A leitura das ofertas está desligada. Toque para religar."))
     }

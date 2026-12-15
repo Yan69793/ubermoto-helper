@@ -7,6 +7,28 @@ import XCTest
 
 /// Telemetria da captura (pesquisa de 10/12/2026, ideias 1 e 2).
 final class CaptureMetricsTests: XCTestCase {
+    func testMonitoringSkipsSuspensionAndChargingInBatteryRate() throws {
+        var metrics = CaptureMetrics(day: "2026-12-15")
+        metrics.record(.monitoring(seconds: 16, dischargePoints: 10))
+        metrics.record(.monitoring(seconds: 10, dischargePoints: nil))
+        metrics.record(.monitoring(seconds: -1, dischargePoints: 1))
+        for _ in 0..<89 { metrics.record(.monitoring(seconds: 10, dischargePoints: 0)) }
+        XCTAssertNil(metrics.batteryPointsPerHour)
+        metrics.record(.monitoring(seconds: 10, dischargePoints: 3))
+        XCTAssertEqual(metrics.value(.monitoredSeconds), 910)
+        XCTAssertEqual(metrics.value(.batterySeconds), 900)
+        XCTAssertEqual(try XCTUnwrap(metrics.batteryPointsPerHour), 12, accuracy: 0.001)
+    }
+
+    func testLastOfferTimeIgnoresRepetitionAndLateEvent() {
+        var metrics = CaptureMetrics(day: "2026-12-15")
+        XCTAssertEqual(metrics.value(.lastOfferTimestamp), 0)
+        for t in [50.0, 40.0] {
+            metrics.record(.offerDelivered(latency: 1, minNumberConfidence: nil), now: Date(timeIntervalSince1970: t))
+        }
+        metrics.record(.offerRepeated)
+        XCTAssertEqual(metrics.value(.lastOfferTimestamp), 50)
+    }
 
     func testFramesAddUpAndKeepLongestGap() {
         var m = CaptureMetrics(day: "2026-12-10")

@@ -6,6 +6,8 @@ enum SettingsKeys {
     static let costPerKm = "costPerKm"
     static let minRevenuePerKm = "minRevenuePerKm"
     static let minRevenuePerHour = "minRevenuePerHour"
+    static let minProfitPerHour = "minProfitPerHour"
+    static let compactMoto = "compactMoto"
     static let soundEnabled = "soundEnabled"
     static let notifyOnlyGreenYellow = "notifyOnlyGreenYellow"
     static let addressRetentionHours = "addressRetentionHours"
@@ -64,7 +66,8 @@ enum SettingsStore {
         return CostSettings(
             costPerKm: d.double(forKey: SettingsKeys.costPerKm),
             minRevenuePerKm: d.double(forKey: SettingsKeys.minRevenuePerKm),
-            minRevenuePerHour: d.double(forKey: SettingsKeys.minRevenuePerHour)
+            minRevenuePerHour: d.double(forKey: SettingsKeys.minRevenuePerHour),
+            minProfitPerHour: d.double(forKey: SettingsKeys.minProfitPerHour)
         )
     }
 

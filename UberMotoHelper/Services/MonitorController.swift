@@ -123,6 +123,9 @@ final class MonitorController {
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
+    @ObservationIgnored private var previousSample: (date: Date, charge: Double?)?
+    @ObservationIgnored private var enabledBattery = false
+    @ObservationIgnored private var readingEnabled = false
     @ObservationIgnored private var lockObserver: NSObjectProtocol?
     /// Episódio de queda aberto (regras em Core/DropTracker.swift). O "aberto" também fica em UserDefaults:
     /// queda aberta quando o app morre conta como queda sem volta no próximo início.
@@ -180,10 +183,28 @@ final class MonitorController {
         }
         processor.onMetric = { [metrics] event in metrics.record(event) }
         processor.onOCRStuck = { NotificationService.shared.notifyOCRStuck() }
-        capture.onFrameStats = { [metrics] s in
+        capture.onFrameStats = { [weak self, metrics] s in
             metrics.record(.frames(complete: s.complete, idle: s.idle, other: s.other,
                                    longestGapAny: s.longestGapAny, longestGapComplete: s.longestGapComplete))
+            let date = Date.now
+            Task { @MainActor [weak self] in self?.sampleCapture(at: date) }
         }
+    }
+
+    /// Intervalos entre lotes reais, sem contar interrupções, pausas ou tempo na tela do app.
+    private func sampleCapture(at date: Date) {
+        guard state == .running, readingEnabled, Date.now.timeIntervalSince(date) < 2 else {
+            previousSample = nil
+            return
+        }
+        let device = UIDevice.current
+        let level = Double(device.batteryLevel)
+        let charge: Double? = device.batteryState == .unplugged && level >= 0 ? level : nil
+        defer { previousSample = (date, charge) }
+        guard let previousSample, Calendar.current.isDate(previousSample.date, inSameDayAs: date) else { return }
+        var discharge: Double?
+        if let charge, let last = previousSample.charge, last >= charge { discharge = (last - charge) * 100 }
+        metrics.record(.monitoring(seconds: date.timeIntervalSince(previousSample.date), dischargePoints: discharge))
     }
 
     /// Botão "Perdi uma oferta" do diagnóstico.
@@ -242,6 +263,14 @@ final class MonitorController {
 
     private func stateChanged(_ newState: ScreenCaptureService.State) {
         state = newState
+        previousSample = nil
+        if newState == .running && !UIDevice.current.isBatteryMonitoringEnabled {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            enabledBattery = true
+        } else if newState != .running && enabledBattery {
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            enabledBattery = false
+        }
         if newState == .running {
             waitingForUnlock = false
             pickerIfResumeFails = false
@@ -271,6 +300,10 @@ final class MonitorController {
             lastDropAt = .now
             lastDropByUser = byUser
             pickerIfResumeFails = false
+            if byUser {
+                stop()
+                return
+            }
             metrics.record(.streamDrop)
             drops.drop(at: .now, unlocked: UIApplication.shared.isProtectedDataAvailable)
         }
@@ -319,7 +352,7 @@ final class MonitorController {
 
     private func deviceUnlocked() {
         drops.unlocked(at: .now)      // sempre recomeça: a queda pode ter sido o próprio bloqueio
-        guard waitingForUnlock else { return }
+        guard waitingForUnlock, ResumePolicy.allowsOnOpen(droppedAt: lastDropAt, byUser: lastDropByUser, now: .now) else { return }
         tryResume()
     }
 
@@ -334,7 +367,10 @@ final class MonitorController {
         lastResumeAt = .now
         metrics.record(.resumeAttempt)
         startIsResume = true
-        capture.resume()
+        if !capture.resume() {
+            startIsResume = false
+            dependencies.notifyCaptureStopped(nil)
+        }
     }
 
     /// O app veio para a frente com a captura caída. Sem código no iPhone este é o único gatilho certo.
@@ -369,6 +405,8 @@ final class MonitorController {
     /// `visible` = o app pode estar na tela (scenePhase diferente de .background). Nesse caso o OCR pausa,
     /// porque a tela do app tem R$ e km. A captura continua viva e a leitura volta quando o Uber vem para a frente.
     func appBecameActive(_ visible: Bool) {
+        readingEnabled = !visible
+        previousSample = nil
         processor.setPaused(visible)
         if visible { purgeOldAddresses() } else { metrics.flush() }
     }
@@ -507,7 +545,7 @@ final class MonitorController {
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
             var destinationZone: (name: String, bairro: String)?
             switch risk?.level {
-            case .inside(let name, let bairro)?, .near(let name, let bairro, _)?: destinationZone = (name, bairro)
+            case .inside(let name, let bairro)?: destinationZone = (name, bairro)
             default: break
             }
             dependencies.notifyRoute(route, destinationZone, SettingsStore.soundEnabled)

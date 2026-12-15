@@ -1,3 +1,4 @@
+import MapKit
 import SwiftData
 import SwiftUI
 
@@ -8,18 +9,11 @@ struct MonitorView: View {
     @State private var showOCR = false
     @State private var diagnosticLines: [String] = []
     @State private var missedNoted = false
-    @State private var wazeNote: String?
-    @State private var wazeBusy = false
-
-    /// Destino da oferta mais recente, lido do histórico: sobrevive ao cartão do Uber sumir e ao app reabrir.
-    @Query(OfferRecord.latest) private var latestRecords: [OfferRecord]
-    @AppStorage("destinationDismissedAt") private var destinationDismissedAt: Double = 0
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
-                    pinnedDestination
+                    DestinationBoard()
                     startButton
                     statusLine
 
@@ -43,88 +37,6 @@ struct MonitorView: View {
             // O processador ignora frames com este texto: impede o app de analisar a própria tela.
             .navigationTitle("UberMoto Helper")
         }
-    }
-
-    /// O Uber esconde o destino depois do aceite. Aqui ele fica fixado até chegar outra oferta ou o motorista limpar.
-    /// Não dá para saber qual oferta foi aceita (falta o texto da tela pós-aceite), então é a mais recente lida.
-    /// Sempre a oferta MAIS RECENTE lida. Se o destino dela não foi lido, diz isso, em vez de mostrar o de
-    /// uma oferta anterior. Some depois de `pinnedDestinationMaxHours` para oferta velha não parecer atual.
-    @ViewBuilder private var pinnedDestination: some View {
-        if let record = latestRecords.first,
-           record.date.timeIntervalSince1970 > destinationDismissedAt,
-           Date.now.timeIntervalSince(record.date) < SettingsKeys.pinnedDestinationMaxHours * 3_600 {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Label("Destino da última oferta lida", systemImage: "mappin.and.ellipse").font(.caption.bold())
-                    Spacer()
-                    Text(record.date, style: .relative).font(.caption2)
-                    Button("Limpar", systemImage: "xmark.circle.fill") {
-                        destinationDismissedAt = record.date.timeIntervalSince1970
-                    }
-                    .labelStyle(.iconOnly)
-                }
-                .foregroundStyle(.secondary)
-                Text(record.destinationAddress ?? "Destino não lido nesta oferta")
-                    .font(.title3.bold())
-                    .foregroundStyle(record.destinationAddress == nil ? .secondary : .primary)
-                    .textSelection(.enabled)
-                Text("Pode não ser a corrida que você aceitou, se chegou outra oferta depois.")
-                    .font(.caption2).foregroundStyle(.secondary)
-                if let pickup = record.pickupAddress {
-                    Text("Busca em \(pickup)").font(.caption).foregroundStyle(.secondary)
-                }
-                wazeButtons(for: record)
-                    .onChange(of: record.date) { wazeNote = nil }      // nota da oferta anterior
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
-        }
-    }
-
-    /// O Waze leva um destino por vez, sempre a partir de onde o motorista está: primeiro a busca, depois,
-    /// com o passageiro a bordo, o destino. O toque é do motorista, o app não abre nada sozinho.
-    @ViewBuilder private func wazeButtons(for record: OfferRecord) -> some View {
-        if record.pickupAddress != nil || record.destinationAddress != nil {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    if let pickup = record.pickupAddress {
-                        wazeButton("Busca no Waze", systemImage: "figure.wave", address: pickup)
-                    }
-                    if let destination = record.destinationAddress {
-                        wazeButton("Destino no Waze", systemImage: "flag.checkered", address: destination)
-                    }
-                }
-                if wazeBusy { Text("Procurando o endereço…").font(.caption).foregroundStyle(.secondary) }
-                if let wazeNote {
-                    Text(wazeNote).font(.caption).foregroundStyle(.orange)
-                }
-                Text("O toque envia o endereço à Apple, para achar a coordenada, e ao Waze. A rota de moto no Waze ainda não foi testada neste app.")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func wazeButton(_ title: String, systemImage: String, address: String) -> some View {
-        Button {
-            wazeNote = nil
-            wazeBusy = true
-            Task {
-                defer { wazeBusy = false }
-                switch await WazeLauncher.open(address: address) {
-                case .opened: break
-                case .openedBySearch:
-                    wazeNote = "Waze aberto pela busca por texto. Confira o destino antes de iniciar."
-                case .failed:
-                    wazeNote = "Não consegui abrir o Waze. Tente de novo com este app na tela e confira se o Waze está instalado."
-                }
-            }
-        } label: {
-            Label(title, systemImage: systemImage)
-                .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(wazeBusy)
     }
 
     private var startButton: some View {
@@ -209,4 +121,230 @@ struct MonitorView: View {
                 .textSelection(.enabled)
         }
     }
+}
+
+/// Só os IDs ficam nas preferências. Nenhuma seleção confirma uma corrida na plataforma.
+struct DestinationQueue: Codable, Equatable {
+    var current: UUID?
+    var next: UUID?
+
+    mutating func assign(_ id: UUID, asNext: Bool) {
+        if asNext {
+            if current == id { current = nil }
+            next = id
+        } else {
+            if next == id { next = nil }
+            current = id
+        }
+    }
+
+    mutating func advance() {
+        current = next
+        next = nil
+    }
+
+    static func lifetime(hours: Double) -> TimeInterval {
+        let limit = SettingsKeys.pinnedDestinationMaxHours
+        return (hours > 0 ? min(limit, hours) : limit) * 3_600
+    }
+}
+
+private struct DestinationBoard: View {
+    @AppStorage("pinnedTripIDs") private var saved = Data()
+    @AppStorage("destinationDismissedAt") private var dismissed = 0.0
+    @AppStorage(SettingsKeys.addressRetentionHours) private var hours = 24.0
+    @Query private var records: [OfferRecord]
+
+    init() {
+        let cutoff = Date.now.addingTimeInterval(-SettingsKeys.pinnedDestinationMaxHours * 3_600)
+        _records = Query(filter: #Predicate<OfferRecord> { $0.date > cutoff },
+                         sort: \OfferRecord.date, order: .reverse)
+    }
+
+    private var queue: DestinationQueue {
+        (try? JSONDecoder().decode(DestinationQueue.self, from: saved)) ?? DestinationQueue()
+    }
+
+    private func edit(_ update: (inout DestinationQueue) -> Void) {
+        var copy = queue
+        update(&copy)
+        if let data = try? JSONEncoder().encode(copy) { saved = data }
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 10)) { _ in
+            let now = Date.now
+            let recent = records.filter {
+                let age = now.timeIntervalSince($0.date)
+                return age >= 0 && age < DestinationQueue.lifetime(hours: hours)
+            }
+            let current = recent.first { $0.uid != nil && $0.uid == queue.current }
+            let next = recent.first { $0.uid != nil && $0.uid == queue.next }
+            VStack(spacing: 12) {
+                if let current {
+                    card(current, title: "Corrida atual") {
+                        Button("Desafixar atual") { edit { $0.current = nil } }
+                    }
+                }
+                if let next {
+                    card(next, title: "Próxima corrida") {
+                        Button("Tornar atual") { edit { $0.advance() } }
+                        Button("Desafixar próxima") { edit { $0.next = nil } }
+                    }
+                }
+                if let last = recent.first, last.date.timeIntervalSince1970 > dismissed,
+                   last.uid == nil || (last.uid != current?.uid && last.uid != next?.uid) {
+                    card(last, title: "Última oferta lida, aceite desconhecido") {
+                        pinButtons(last)
+                        Button("Ocultar") { dismissed = last.date.timeIntervalSince1970 }
+                    }
+                }
+                if !recent.isEmpty {
+                    DisclosureGroup("Escolher entre ofertas recentes") {
+                        Text("Fixar substitui a seleção daquele espaço. O app não identifica nem aceita corridas. Confira o endereço lido. O cartão fica disponível por até três horas.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(recent) { item in
+                            VStack(alignment: .leading) {
+                                Text(item.date, style: .time).font(.caption)
+                                Text(item.destinationAddress ?? "Destino não lido").bold()
+                                if let pickup = item.pickupAddress { Text("Busca em \(pickup)").font(.caption) }
+                                HStack { pinButtons(item) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                            Divider()
+                        }
+                    }
+                }
+            }
+            .privacySensitive()
+        }
+    }
+
+    @ViewBuilder private func pinButtons(_ record: OfferRecord) -> some View {
+        if let id = record.uid, record.destinationAddress != nil {
+            Button("Fixar atual") { edit { $0.assign(id, asNext: false) } }
+            Button("Fixar próxima") { edit { $0.assign(id, asNext: true) } }
+        }
+    }
+
+    private func card<Actions: View>(_ record: OfferRecord, title: String,
+                                     @ViewBuilder actions: () -> Actions) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).bold()
+                Spacer()
+                Text(record.date, style: .time)
+            }.font(.caption)
+            Text(record.destinationAddress ?? "Destino não lido nesta oferta")
+                .font(.title3.bold()).textSelection(.enabled)
+            if let pickup = record.pickupAddress { Text("Busca em \(pickup)").font(.caption) }
+            HStack { actions() }.buttonStyle(.bordered).font(.subheadline)
+            DestinationActions(record: record)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
+        .id(record.persistentModelID)
+    }
+}
+
+private struct DestinationActions: View {
+    let record: OfferRecord
+    @State private var wazeNote: String?
+    @State private var wazeBusy = false
+    @State private var launch: Task<Void, Never>?
+    @State private var showMap = false
+    @State private var point: RiskCheckService.MapPoint?
+    @State private var loading = false
+
+    var body: some View {
+        if let destination = record.destinationAddress {
+            Button(showMap ? "Fechar mapa" : "Ver destino no mapa da Apple") {
+                point = nil
+                showMap.toggle()
+            }
+            if showMap {
+                VStack {
+                    if loading {
+                        ProgressView()
+                    } else if let point {
+                        let center = CLLocationCoordinate2D(latitude: point.latitude, longitude: point.longitude)
+                        let radius = point.approximate ? 2_000.0 : 450.0
+                        if point.approximate {
+                            Text("Região aproximada. Endereço não confirmado. Confira a busca no Waze.")
+                                .foregroundStyle(.orange).font(.caption)
+                        }
+                        Map(initialPosition: .region(MKCoordinateRegion(center: center,
+                            latitudinalMeters: radius, longitudinalMeters: radius))) {
+                            if !point.approximate { Marker("Destino", coordinate: center) }
+                        }
+                        .frame(height: 240)
+                    } else {
+                        Text("Sem localização confirmada. Tente a busca no Waze.").font(.caption)
+                    }
+                }
+                .task(id: destination) {
+                    loading = true
+                    let result = await WazeLauncher.answer(within: WazeLauncher.lookupDeadline) {
+                        await RiskCheckService.shared.coordinate(for: destination)
+                    }
+                    guard !Task.isCancelled else { return }
+                    point = result
+                    loading = false
+                }
+            }
+        }
+        wazeButtons(for: record)
+            .onDisappear {
+                launch?.cancel()
+                launch = nil
+                wazeBusy = false
+            }
+    }
+    /// O Waze leva um destino por vez, sempre a partir de onde o motorista está: primeiro a busca, depois,
+    /// com o passageiro a bordo, o destino. O toque é do motorista, o app não abre nada sozinho.
+    @ViewBuilder private func wazeButtons(for record: OfferRecord) -> some View {
+        if record.pickupAddress != nil || record.destinationAddress != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    if let pickup = record.pickupAddress {
+                        wazeButton("Busca no Waze", systemImage: "figure.wave", address: pickup)
+                    }
+                    if let destination = record.destinationAddress {
+                        wazeButton("Destino no Waze", systemImage: "flag.checkered", address: destination)
+                    }
+                }
+                if wazeBusy { Text("Procurando o endereço…").font(.caption).foregroundStyle(.secondary) }
+                if let wazeNote {
+                    Text(wazeNote).font(.caption).foregroundStyle(.orange)
+                }
+                Text("O toque envia o endereço à Apple, para achar a coordenada, e ao Waze. A rota de moto no Waze ainda não foi testada neste app.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func wazeButton(_ title: String, systemImage: String, address: String) -> some View {
+        Button {
+            wazeNote = nil
+            wazeBusy = true
+            launch = Task {
+                defer { wazeBusy = false }
+                switch await WazeLauncher.open(address: address) {
+                case .opened: break
+                case .openedBySearch:
+                    wazeNote = "Waze aberto pela busca por texto. Confira o destino antes de iniciar."
+                case .failed:
+                    wazeNote = "Não consegui abrir o Waze. Tente de novo com este app na tela e confira se o Waze está instalado."
+                }
+            }
+        } label: {
+            Label(title, systemImage: systemImage)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(wazeBusy)
+    }
+
 }

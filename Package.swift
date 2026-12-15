@@ -30,6 +30,7 @@ let package = Package(
                 "TripParserTests.swift",
                 "WazeLinkTests.swift",
                 "CaptureFailureTests.swift",
+                "ShiftStatsTests.swift",
             ]
         ),
     ]

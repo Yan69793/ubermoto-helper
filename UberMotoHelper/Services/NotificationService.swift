@@ -28,7 +28,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
                                    hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
             UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: Self.riskCategory, actions: [], intentIdentifiers: [],
-                                   hiddenPreviewsBodyPlaceholder: "Área de risco", options: [])
+                                   hiddenPreviewsBodyPlaceholder: "Área mapeada", options: [])
         ])
     }
 
@@ -70,20 +70,20 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request)
     }
 
-    /// Alerta de destino dentro ou perto de área mapeada. Só dispara nesses dois casos.
+    /// Proximidade fica apenas no cartão.
     /// Regra do banner mais rígida que a da oferta: nenhum dígito, porque nome de área pode ter número
     /// e o banner capturado não pode virar tarifa nem perna. Título casa com OfferParser.ownLineMarkers.
     func notifyRisk(_ risk: RiskAssessment, sound: Bool) {
         let name: String, bairro: String, title: String
         switch risk.level {
-        case .inside(let n, let b): (name, bairro, title) = (n, b, "⚠️ Destino em área de risco")
-        case .near(let n, let b, _): (name, bairro, title) = (n, b, "⚠️ Destino perto de área de risco")
+        case .inside(let n, let b): (name, bairro, title) = (n, b, "Destino em área mapeada")
+        case .near: return
         case .clear, .outsideCoverage: return
         }
         let content = UNMutableNotificationContent()
         content.title = title
-        // "Área de risco:" na frente marca a linha como do próprio app se o banner for capturado.
-        var body = "Área de risco: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
+        // "Área mapeada:" na frente marca a linha como do próprio app se o banner for capturado.
+        var body = "Área mapeada: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
         if risk.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
         content.body = body
         content.sound = sound ? .default : nil
@@ -114,18 +114,17 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// A área do destino é excluída por nome E bairro: homônima em outro bairro continua avisando.
     static func routeBanner(_ route: RouteAssessment,
                             excluding zone: (name: String, bairro: String)?) -> (title: String, body: String)? {
-        let hits = route.primary.hits.filter { !(zone != nil && $0.name == zone?.name && $0.bairro == zone?.bairro) }
+        let hits = route.primary.hits.filter { $0.inside && !(zone != nil && $0.name == zone?.name && $0.bairro == zone?.bairro) }
         guard !hits.isEmpty else { return nil }
         // Sem dígito, sem vazio e sem repetição ("Vila 1" e "Vila 2" viram a mesma "Vila").
         var seen = Set<String>()
         let all = hits.map { withoutDigits($0.name) }.filter { !$0.isEmpty && seen.insert($0).inserted }
         let shown = Array(all.prefix(3))
-        var body = "Área de risco: " + (shown.isEmpty ? "comunidade mapeada" : shown.joined(separator: ", "))
+        var body = "Área mapeada: " + (shown.isEmpty ? "comunidade mapeada" : shown.joined(separator: ", "))
         if all.count > shown.count { body += " e outras" }
         if !route.notes.isEmpty { body += "\n" + route.notes }
         if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
-        let title = hits.contains(where: \.inside) ? "⚠️ Rota passa por área de risco"
-                                                    : "⚠️ Rota passa perto de área de risco"
+        let title = "Rota passa por área mapeada"
         return (title, body)
     }
 
@@ -219,7 +218,17 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             ? "\(marker) \(a.verdict.label) · busca não informada"
             : "\(marker) \(a.verdict.label) · busca custa \(a.pickupCost.plainBRL)"
         var body = "\(a.revenuePerKm.plainBRL)/km total · lucro \(a.profit.plainBRL)"
-        if let h = a.grossPerHour { body += " · \(h.plainBRL)/h" }
+        if let h = a.profitPerHour {
+            if UserDefaults.standard.object(forKey: SettingsKeys.compactMoto) as? Bool ?? true {
+                body = "Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL)"
+            } else {
+                body += ", líquido/h \(h.plainBRL)"
+            }
+        } else {
+            content.title = "\(marker) Parcial por km, \(a.verdict.label)"
+            if !a.offer.pickupUnknown { body += ", busca custa \(a.pickupCost.plainBRL)" }
+            else { body += ", busca não informada" }
+        }
         // Destino no corpo: a notificação fica na Central e continua consultável depois do aceite,
         // quando o Uber já escondeu o endereço. Limpo de "R$" e de "<n> km/m" pela mesma regra acima.
         if recordUID != nil, let destination = a.offer.destinationAddress {

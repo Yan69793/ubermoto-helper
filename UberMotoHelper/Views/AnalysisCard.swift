@@ -23,7 +23,7 @@ struct AnalysisCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Circle().fill(analysis.verdict.color).frame(width: 14, height: 14)
-                Text(analysis.verdict.label).font(.headline)
+                Text(analysis.grossPerHour == nil ? "Parcial por km, " + analysis.verdict.label : analysis.verdict.label).font(.headline)
                 Spacer()
                 Text(analysis.offer.fare.brl).font(.title2.bold()).monospacedDigit()
             }
@@ -73,13 +73,22 @@ struct AnalysisCard: View {
                     metric("Lucro estimado", analysis.profit.brl)
                 }
                 GridRow {
-                    metric("R$/hora", analysis.grossPerHour?.brl ?? "sem tempo")
+                    metric("Bruto/h", analysis.grossPerHour?.brl ?? "sem tempo")
                     metric("Distância paga", analysis.offer.pickupUnknown
                            ? "não informada" : "\(Int((analysis.paidDistanceShare * 100).rounded()))%")
                 }
                 GridRow {
                     metric("Km total", "\(analysis.totalKm.br()) km")
                     metric("Custo total", analysis.totalCost.brl)
+                }
+            }
+
+            if let net = analysis.profitPerHour {
+                LabeledContent("Lucro estimado por hora", value: net.brl).bold()
+            } else {
+                Text("Sem duração total. A meta por hora ficou fora da cor.").font(.caption)
+                if case .done(let result) = route, let minutes = result.drivingMinutes {
+                    Text("Tempo de carro estimado pela Apple do embarque ao destino, \(minutes.rounded(.up).br(0)) min. Não inclui busca ou espera.").font(.caption)
                 }
             }
 
@@ -96,13 +105,13 @@ struct AnalysisCard: View {
         let approx = risk?.approximate == true ? " Endereço aproximado: a Apple só achou o bairro." : ""
         switch risk?.level {
         case .inside(let name, let bairro)?:
-            Label("Destino dentro de área de risco: \(place(name, bairro)).\(approx)",
+            Label("Destino dentro de área mapeada: \(place(name, bairro)).\(approx)",
                   systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
         case .near(let name, let bairro, let meters)?:
-            Label("Destino perto de área de risco: \(place(name, bairro)), a \(Int(meters.rounded())) m.\(approx)",
-                  systemImage: "exclamationmark.triangle")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+            Label("Destino perto de área mapeada: \(place(name, bairro)), a \(Int(meters.rounded())) m.\(approx)",
+                  systemImage: "info.circle")
+                .font(.caption).foregroundStyle(.secondary)
         case .clear?:
             Label("Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do destino.\(approx)",
                   systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
@@ -110,7 +119,7 @@ struct AnalysisCard: View {
             Label("Destino fora da área coberta pelo mapa (só município do Rio).", systemImage: "map")
                 .font(.caption).foregroundStyle(.secondary)
         case nil:
-            Label("Área de risco não verificada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
+            Label("Área mapeada não verificada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -141,11 +150,11 @@ struct AnalysisCard: View {
                       systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(a.primary.entersAny ? "Trajeto de carro passa por área de risco:"
-                                               : "Trajeto de carro passa perto de área de risco:",
-                          systemImage: a.primary.entersAny ? "exclamationmark.triangle.fill" : "exclamationmark.triangle")
+                    Label(a.primary.entersAny ? "Trajeto de carro passa por área mapeada:"
+                                               : "Trajeto de carro passa perto de área mapeada:",
+                          systemImage: a.primary.entersAny ? "exclamationmark.triangle.fill" : "info.circle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(a.primary.entersAny ? .red : .orange)
+                        .foregroundStyle(a.primary.entersAny ? Color.red : Color.secondary)
                     ForEach(Array(hits.prefix(4).enumerated()), id: \.offset) { _, hit in
                         Text("• " + place(hit.name, hit.bairro) + (hit.inside ? "" : ", a \(Int(hit.closestMeters.rounded())) m"))
                             .font(.caption)

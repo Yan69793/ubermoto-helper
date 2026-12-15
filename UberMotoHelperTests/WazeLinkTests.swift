@@ -7,6 +7,22 @@ import XCTest
 
 /// Link universal do Waze (Fase 1, pedido de 12/12). Um destino por link, sempre a partir da posição atual.
 final class WazeLinkTests: XCTestCase {
+    func testDirectNavigationRequiresAllThreeFields() {
+        let requested = "Av. Exemplo, nº 1.200 - Jardim, Município Teste - RJ"
+        func matches(_ street: String?, _ number: String?, _ city: String?) -> Bool {
+            WazeLink.matches(requested, street: street, number: number, city: city)
+        }
+        XCTAssertTrue(matches("Avenida Exemplo", "1200", "Municipio Teste"))
+        XCTAssertFalse(matches("Avenida Exemplo", "120", "Municipio Teste"))
+        XCTAssertFalse(matches("Avenida Exemplo", "1200A", "Municipio Teste"))
+        XCTAssertFalse(matches("Avenida Exemplo", nil, "Municipio Teste"))
+        XCTAssertFalse(matches("Rua Exemplo", "1200", "Municipio Teste"))
+        XCTAssertFalse(matches("Av. Exemplo", "1200", "Jardim"))
+        XCTAssertFalse(matches("Av. Exemplo", "1200", nil))
+        XCTAssertFalse(WazeLink.matches("Rua Exemplo, 120", street: "R. Exemplo", number: "120", city: "Rio de Janeiro"))
+        XCTAssertFalse(WazeLink.matches("Rua Exemplo, 120-A, Cidade", street: "R. Exemplo", number: "120", city: "Cidade"))
+        XCTAssertTrue(WazeLink.matches("Rua 7 de Teste, 012, Cidade", street: "R. 7 de Teste", number: "12", city: "Cidade"))
+    }
 
     private func query(_ url: URL?) -> [String: String] {
         guard let url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return [:] }

@@ -16,8 +16,7 @@ enum CaptureFailure {
     private static func isStreamError(_ domain: String) -> Bool { domain.contains("SCStreamError") }
 
     /// Encerrar pelo sistema é pedido de parar: abrir o app depois não religa a captura sozinho.
-    /// As tentativas antigas (3 s depois da queda e no desbloqueio) seguem iguais até a telemetria mostrar
-    /// qual código o bloqueio de tela devolve: se for este mesmo, cortá-las mataria o religamento.
+    /// O pedido cancela inclusive a tentativa dos 3 s e a do desbloqueio.
     static func isUserStop(domain: String, code: Int) -> Bool {
         isStreamError(domain) && code == userStoppedCode
     }

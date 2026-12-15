@@ -1,0 +1,273 @@
+import SwiftData
+import SwiftUI
+import MapKit
+
+struct ShiftView: View {
+    @Query(sort: \TripRecord.date, order: .reverse) private var records: [TripRecord]
+    @AppStorage(SettingsKeys.costPerKm) private var cost = 0.40
+    @AppStorage("workShifts.v1") private var saved = Data()
+    @AppStorage("workShiftGrossTarget") private var target = 0.0
+    @State private var editing: WorkShift?
+    @State private var message: String?
+
+    private var shifts: [WorkShift]? {
+        if saved.isEmpty { return [] }
+        return try? JSONDecoder().decode([WorkShift].self, from: saved)
+    }
+
+    private var samples: [ShiftStats.Sample] {
+        records.map { .init(trip: $0.figure, origin: $0.originBairro, destination: $0.destinationBairro, assumedDay: $0.assumedDay) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let shifts {
+                    if let active = shifts.first(where: { $0.end == nil }) {
+                        Section("Em andamento") {
+                            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                                ShiftSummary(shift: active, samples: samples, now: tick.date)
+                            }
+                            Button("Encerrar turno") {
+                                var closed = active
+                                closed.end = .now
+                                editing = closed
+                            }
+                        }
+                    } else {
+                        Button("Iniciar turno") { editing = WorkShift(start: .now, costPerKm: cost) }
+                    }
+                    Section("Histórico de turnos") {
+                        ForEach(shifts.filter { $0.end != nil }) { shift in
+                            DisclosureGroup(shift.start.formatted(date: .abbreviated, time: .shortened)) {
+                                ShiftSummary(shift: shift, samples: samples, now: .now)
+                                Button("Corrigir horários e odômetro") { editing = shift }
+                            }
+                        }
+                        Button("Registrar turno anterior") {
+                            editing = WorkShift(start: .now, end: .now, costPerKm: cost)
+                        }
+                    }
+                } else {
+                    Text("Não foi possível ler os turnos salvos. Os registros foram preservados.")
+                }
+                Section {
+                    NavigationLink("Inteligência e mapa") {
+                        ShiftInsights(samples: samples, cost: cost)
+                    }
+                } footer: {
+                    Text("Só entram viagens concluídas importadas no Histórico. Importar depois atualiza os turnos pelo horário de início de cada viagem.")
+                }
+                Section("Meta bruta diária") {
+                    HStack {
+                        Text("Meta em reais")
+                        TextField("Sem meta", value: $target, format: .number)
+                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    }
+                    TimelineView(.periodic(from: .now, by: 60)) { tick in
+                        let today = samples.filter { Calendar.current.isDate($0.trip.date, inSameDayAs: tick.date) }
+                        let gross = ShiftStats(today, cost: cost).gross
+                        LabeledContent("Hoje, desde 0h", value: gross.brl)
+                        if target > 0 {
+                            ProgressView(value: min(max(0, gross), target), total: target)
+                            LabeledContent("Faltam", value: max(0, target - gross).brl)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Meu turno")
+            .sheet(item: $editing) { shift in
+                ShiftEditor(shift: shift, existing: shifts ?? []) { changed in
+                    guard let shifts, let data = try? JSONEncoder().encode(
+                        ([changed] + shifts.filter { $0.id != changed.id }).sorted { $0.start > $1.start }
+                    ) else {
+                        message = "Não foi possível salvar o turno."
+                        editing = nil
+                        return
+                    }
+                    saved = data
+                    editing = nil
+                }
+            }
+            .alert("Turno", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("OK") { message = nil }
+            } message: { Text(message ?? "") }
+        }
+    }
+}
+
+private struct ShiftEditor: View {
+    @State var shift: WorkShift
+    let existing: [WorkShift]
+    let save: (WorkShift) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Início", selection: $shift.start, in: ...Date.now)
+                if let end = shift.end {
+                    DatePicker("Fim", selection: Binding(get: { end }, set: { shift.end = $0 }), in: ...Date.now)
+                }
+                Section {
+                    TextField("Odômetro inicial (km)", value: $shift.initialKm, format: .number)
+                    if shift.end != nil {
+                        TextField("Odômetro final (km)", value: $shift.finalKm, format: .number)
+                    }
+                } header: {
+                    Text("Odômetro opcional")
+                } footer: {
+                    Text("Com as duas leituras calculamos o custo de todo o percurso a \(shift.costPerKm.brl)/km. Confirme que importou todas as viagens.")
+                }.keyboardType(.decimalPad)
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle(shift.end == nil ? "Abrir turno" : "Fechar turno")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Salvar") {
+                        // O histórico importado tem precisão de minuto. Não deixe segundos invisíveis
+                        // excluir uma viagem cujo início coincide com a hora exibida.
+                        let calendar = Calendar.current
+                        shift.start = calendar.dateInterval(of: .minute, for: shift.start)?.start ?? shift.start
+                        if let end = shift.end {
+                            shift.end = calendar.dateInterval(of: .minute, for: end)?.start ?? end
+                        }
+                        if let end = shift.end, end <= shift.start {
+                            error = "O fim deve ser posterior ao início."
+                        } else if existing.contains(where: { $0.id != shift.id && shift.overlaps($0) }) {
+                            error = "Esse intervalo coincide com outro turno."
+                        } else if (shift.initialKm ?? 0) < 0 || (shift.finalKm != nil && shift.distance == nil) {
+                            error = "Confira os dois valores do odômetro."
+                        } else { save(shift) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ShiftSummary: View {
+    let shift: WorkShift
+    let samples: [ShiftStats.Sample]
+    let now: Date
+
+    var body: some View {
+        let stats = ShiftStats(samples.filter { shift.contains($0.trip.date, now: now) }, cost: shift.costPerKm)
+        let seconds = (shift.end ?? now).timeIntervalSince(shift.start)
+        LabeledContent("Início", value: shift.start.formatted(date: .abbreviated, time: .shortened))
+        if let end = shift.end {
+            LabeledContent("Fim", value: end.formatted(date: .abbreviated, time: .shortened))
+        }
+        LabeledContent("Tempo total", value: "\((seconds / 3600).br(2)) h")
+        LabeledContent("Bruto de \(stats.count) viagens", value: stats.gross.brl)
+        if stats.assumed > 0 { Text("Dia escolhido na importação em \(stats.assumed) viagens.").font(.caption) }
+        if stats.kmCount > 0 {
+            LabeledContent("Km pagos em \(stats.kmCount) viagens", value: stats.knownKm.br())
+        }
+        if let distance = shift.distance {
+            LabeledContent("Km no odômetro", value: distance.br())
+            LabeledContent("Custo estimado", value: (distance * shift.costPerKm).brl)
+            if let net = shift.net(for: stats), seconds > 0 {
+                LabeledContent("Líquido estimado", value: net.brl)
+                LabeledContent("Por hora de turno", value: (net * 3600 / seconds).brl)
+            } else { Text("Confira o odômetro e as viagens importadas para calcular o líquido.") }
+        }
+        Text("Pausas entram no turno. Não há registro separado de espera.").font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct ShiftInsights: View {
+    let samples: [ShiftStats.Sample]
+    let cost: Double
+    @State private var dimension = ShiftStats.Dimension.origin
+    @State private var days = 0
+    @State private var hour: Int = -1
+    @State private var weekday = 0
+
+    private var calendar: Calendar {
+        var c = Calendar.current
+        c.locale = Locale(identifier: "pt_BR")
+        return c
+    }
+
+    var body: some View {
+        let c = calendar
+        let start = c.date(byAdding: .day, value: 1 - days, to: c.startOfDay(for: .now)) ?? .now
+        let filtered = samples.filter {
+            (days == 0 || $0.trip.date >= start)
+            && (hour < 0 || c.component(.hour, from: $0.trip.date) == hour)
+            && (weekday == 0 || c.component(.weekday, from: $0.trip.date) == weekday)
+        }
+        let stats = ShiftStats(filtered, cost: cost)
+        let groups = ShiftStats.grouped(filtered, by: dimension, cost: cost, calendar: c)
+        List {
+            Section {
+                Picker("Período", selection: $days) {
+                    Text("Tudo").tag(0)
+                    Text("7 dias").tag(7)
+                    Text("30 dias").tag(30)
+                }
+                Picker("Dia", selection: $weekday) {
+                    Text("Todos").tag(0)
+                    ForEach(1...7, id: \.self) { day in Text(c.weekdaySymbols[day - 1]).tag(day) }
+                }
+                Picker("Hora de início", selection: $hour) {
+                    Text("Todas").tag(-1)
+                    ForEach(0..<24, id: \.self) { h in Text("\(h)h").tag(h) }
+                }
+                Picker("Agrupar", selection: $dimension) {
+                    ForEach(ShiftStats.Dimension.allCases, id: \.self) { d in Text(d.rawValue).tag(d) }
+                }.pickerStyle(.segmented)
+            } footer: {
+                Text("\(stats.count) viagens, \(stats.completeCount) com km e tempo. Dia escolhido na importação em \(stats.assumed). Margem por hora paga usa só viagens completas a \(cost.brl)/km, sem busca, volta ou espera. Não mede demanda.")
+            }
+            if dimension == .origin || dimension == .destination {
+                NeighborhoodMap(groups: groups, total: stats.count)
+            }
+            if groups.isEmpty { Text("Sem dados para este agrupamento.") }
+            ForEach(groups) { group in
+                VStack(alignment: .leading) {
+                    LabeledContent(group.id, value: group.stats.gross.brl)
+                    Text("\(group.stats.count) viagens, \(group.stats.completeCount) completas").font(.caption)
+                    if let rate = group.stats.marginPerPaidHour {
+                        Text("Margem por hora paga \(rate.brl)").font(.subheadline)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Inteligência")
+    }
+}
+
+private struct NeighborhoodMap: View {
+    let groups: [ShiftStats.Group]
+    let total: Int
+
+    var body: some View {
+        let mapped = groups.filter { ShiftStats.centers[ShiftStats.key($0.id)] != nil }
+        Section {
+            if !mapped.isEmpty {
+                Map {
+                    ForEach(mapped) { group in
+                        if let center = ShiftStats.centers[ShiftStats.key(group.id)] {
+                            Annotation(group.id, coordinate: CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude)) {
+                                VStack(spacing: 0) {
+                                    Text(group.stats.marginPerPaidHour?.brl ?? "Sem taxa").bold()
+                                    Text("\(group.stats.completeCount) de \(group.stats.count)")
+                                }
+                                .font(.caption).padding(5).background(.regularMaterial, in: .capsule)
+                            }
+                        }
+                    }
+                }.frame(height: 325).id(mapped.map(\.id))
+            }
+        } header: {
+            Text("Margem por hora paga")
+        } footer: {
+            Text("\(mapped.reduce(0) { $0 + $1.stats.count }) de \(total) viagens no mapa. Pontos médios de bairros da Prefeitura do Rio. Município presumido pelo nome do bairro. A fração mostra viagens completas sobre o total. Poucas observações limitam a comparação.")
+        }
+    }
+}

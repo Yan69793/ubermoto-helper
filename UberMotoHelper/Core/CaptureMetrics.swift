@@ -3,6 +3,7 @@ import Foundation
 /// O que a captura reporta para a telemetria (pesquisa de 10/12/2026, ideias 1 e 2).
 /// Só contagem e tempo. Nada de endereço, tarifa ou texto lido.
 enum CaptureEvent: Equatable, Sendable {
+    case monitoring(seconds: Double, dischargePoints: Double?)
     /// Quadros entregues pelo SCStream desde o último lote, por status, antes de qualquer filtro.
     case frames(complete: Int, idle: Int, other: Int, longestGapAny: Double, longestGapComplete: Double)
     /// Formato do buffer no começo da sessão. Serve para decidir a pendência do padding da luminância.
@@ -46,6 +47,7 @@ enum CaptureEvent: Equatable, Sendable {
 struct CaptureMetrics: Codable, Equatable, Sendable {
 
     enum Counter: String, CaseIterable {
+        case monitoredSeconds, batterySeconds, batteryPoints
         case frameComplete, frameIdle, frameOther
         case ocrRun, ocrFailure
         case offerDelivered, offerRepeated, missedByUser
@@ -56,6 +58,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     }
 
     enum Maximum: String, CaseIterable {
+        case lastOfferTimestamp
         case longestGapAny, longestGapComplete, longestBlind
     }
 
@@ -109,8 +112,21 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.key < $1.key }
     }
 
-    mutating func record(_ event: CaptureEvent) {
+    var batteryPointsPerHour: Double? {
+        let duration = value(.batterySeconds)
+        guard duration >= 900 else { return nil }
+        return value(.batteryPoints) * 3600 / duration
+    }
+
+    mutating func record(_ event: CaptureEvent, now: Date = .now) {
         switch event {
+        case let .monitoring(seconds, discharge):
+            guard seconds > 0, seconds <= 15 else { return }
+            add(.monitoredSeconds, seconds)
+            if let discharge, (0...100).contains(discharge) {
+                add(.batterySeconds, seconds)
+                add(.batteryPoints, discharge)
+            }
         case let .frames(complete, idle, other, gapAny, gapComplete):
             add(.frameComplete, Double(complete))
             add(.frameIdle, Double(idle))
@@ -128,6 +144,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case .rejection(let reason):
             add(.rejection, key: Self.rejectionKey(reason))
         case let .offerDelivered(latency, confidence):
+            raise(.lastOfferTimestamp, to: now.timeIntervalSince1970)
             add(.offerDelivered)
             add(.latency, key: Self.bucket(seconds: latency))
             if let confidence { add(.confidence, key: Self.bucket(confidence: confidence)) }
