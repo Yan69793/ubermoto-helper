@@ -20,7 +20,8 @@ final class MonitorControllerStopTests: XCTestCase {
                 return RiskAssessment(level: .inside(name: "Área Teste", bairro: "Bairro Teste"),
                                       approximate: false)
             },
-            notifyRisk: { _, _ in unexpected.fulfill() }
+            notifyRisk: { _, _ in unexpected.fulfill() },
+            clearCaptureStopped: {}
         )
         let monitor = MonitorController(dependencies: dependencies)
 
@@ -55,7 +56,8 @@ final class MonitorControllerStopTests: XCTestCase {
                 return RouteAssessment(primary: RiskZoneIndex.RouteRisk(hits: [hit], sampleCount: 1),
                                        alternative: nil, approximate: false)
             },
-            notifyRoute: { _, _, _ in unexpected.fulfill() }
+            notifyRoute: { _, _, _ in unexpected.fulfill() },
+            clearCaptureStopped: {}
         )
         let monitor = MonitorController(dependencies: dependencies)
 
@@ -84,7 +86,8 @@ final class MonitorControllerStopTests: XCTestCase {
                 await gate.wait()
                 return RiskCheckService.Drive(km: 4.2, minutes: 12)
             },
-            notifyReturn: { _, _ in unexpected.fulfill() }
+            notifyReturn: { _, _ in unexpected.fulfill() },
+            clearCaptureStopped: {}
         )
         let monitor = MonitorController(dependencies: dependencies)
 

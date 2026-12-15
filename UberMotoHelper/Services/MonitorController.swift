@@ -49,6 +49,11 @@ final class MonitorController {
         var notifyReturn: @MainActor (ReturnTrip, Bool) -> Void = { trip, sound in
             NotificationService.shared.notifyReturn(trip, sound: sound)
         }
+        /// O daemon de notificações do simulador pode bloquear por minutos na primeira limpeza.
+        /// Testes do controlador substituem esta chamada; o app mantém a limpeza real por padrão.
+        var clearCaptureStopped: @MainActor () -> Void = {
+            NotificationService.shared.clearCaptureStopped()
+        }
     }
 
     private(set) var state: ScreenCaptureService.State = .idle
@@ -224,7 +229,7 @@ final class MonitorController {
         waitingForUnlock = false
         autoAttempts = 0
         lastResumeAt = nil
-        NotificationService.shared.clearCaptureStopped()
+        dependencies.clearCaptureStopped()
     }
 
     /// A captura caiu sem stop(). Tenta religar no desbloqueio. Se já está desbloqueado, tenta em 3 s.
