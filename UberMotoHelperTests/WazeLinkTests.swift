@@ -15,10 +15,11 @@ final class WazeLinkTests: XCTestCase {
 
     func testHouseNumberDetection() {
         for address in ["Avenida Teste, 1200 - Bairro", "Rua Teste, n 45", "Rua Teste, nº 45, Bairro",
-                        "Rua Teste 45 - Bairro", "Rua 7 de Teste, 55"] {
+                        "Rua Teste 45 - Bairro", "Rua 7 de Teste, 55", "Rua Teste 45 Bairro",
+                        "Rua Teste 45-Bairro", "Avenida Teste 1.200 - Bairro"] {
             XCTAssertTrue(WazeLink.hasHouseNumber(address), address)
         }
-        for address in ["Avenida Teste - Bairro", "Rua Teste, Bairro, 22000-000", "Rua 7 de Teste, Bairro", ""] {
+        for address in ["Avenida Teste - Bairro", "Rua Teste, Bairro, 22000-000", "Rua Teste, Bairro, 22.000-000", "Rua 7 de Teste, Bairro", ""] {
             XCTAssertFalse(WazeLink.hasHouseNumber(address), address)
         }
     }

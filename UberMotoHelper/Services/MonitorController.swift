@@ -355,10 +355,13 @@ final class MonitorController {
         tapCount += 1
         let tap = tapCount
         // `startCapture` não tem prazo próprio: sem isto, um que nunca volta deixaria o toque sem efeito.
+        let tappedAt = Date.now
         Task { @MainActor [weak self, patience = dependencies.resumePatience] in
             try? await Task.sleep(for: .seconds(patience))
             guard let self, self.tapCount == tap, self.pickerIfResumeFails, !self.isRunning else { return }
             self.pickerIfResumeFails = false
+            // App suspenso durante a espera: acordar muito depois não é mais resposta ao toque.
+            guard Date.now.timeIntervalSince(tappedAt) < patience + 10 else { return }
             if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
         }
     }

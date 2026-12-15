@@ -17,9 +17,36 @@ enum WazeLauncher {
         case failed
     }
 
+    /// A geocodificação da Apple não tem prazo próprio. Passou disto, o Waze abre na busca por texto.
+    static let lookupDeadline: TimeInterval = 8
+
+    /// Primeira resposta que chegar: a de `work` ou nil no fim do prazo. Não usa TaskGroup, que esperaria
+    /// `work` terminar mesmo depois do prazo.
+    static func answer<T: Sendable>(within seconds: TimeInterval,
+                                    _ work: @escaping @MainActor () async -> T?) async -> T? {
+        let once = Once<T>()
+        return await withCheckedContinuation { continuation in
+            once.continuation = continuation
+            Task { @MainActor in once.finish(await work()) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                once.finish(nil)
+            }
+        }
+    }
+
+    @MainActor
+    private final class Once<T: Sendable> {
+        var continuation: CheckedContinuation<T?, Never>?
+        func finish(_ value: T?) {
+            continuation?.resume(returning: value)
+            continuation = nil
+        }
+    }
+
     static func open(address: String?) async -> Outcome {
         guard let address, !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .failed }
-        let point = await RiskCheckService.shared.coordinate(for: address)
+        let point = await answer(within: lookupDeadline) { await RiskCheckService.shared.coordinate(for: address) }
         let precise = point.flatMap { $0.approximate ? nil : WazeLink.navigate(latitude: $0.latitude, longitude: $0.longitude) }
         if let url = precise {
             return await UIApplication.shared.open(url) ? .opened : .failed
