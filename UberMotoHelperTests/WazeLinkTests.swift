@@ -24,6 +24,13 @@ final class WazeLinkTests: XCTestCase {
         XCTAssertTrue(WazeLink.matches("Rua 7 de Teste, 012, Cidade", street: "R. 7 de Teste", number: "12", city: "Cidade"))
     }
 
+    func testPickupWithoutNumberIsNotPrecise() {
+        let text = "R. Exemplo, Bairro, Rio de Janeiro"
+        XCTAssertTrue(WazeLink.matchesStreetOnly(text, street: "Rua Exemplo", city: "Rio de Janeiro"))
+        XCTAssertFalse(WazeLink.matches(text, street: "Rua Exemplo", number: "5", city: "Rio de Janeiro"))
+        XCTAssertFalse(WazeLink.matchesStreetOnly("Rua Exemplo, 123, Rio de Janeiro", street: "Rua Exemplo", city: "Rio de Janeiro"))
+    }
+
     private func query(_ url: URL?) -> [String: String] {
         guard let url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return [:] }
         return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })

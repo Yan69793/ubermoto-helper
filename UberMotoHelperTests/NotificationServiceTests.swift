@@ -5,6 +5,36 @@ import XCTest
 /// Toque na notificação (crashes de 07/12 e 08/12). Só no alvo do app.
 final class NotificationServiceTests: XCTestCase {
 
+    func testPinUsesOriginalOfferAndRejectsOldBanner() throws {
+        let id = UUID()
+        let info: [AnyHashable: Any] = ["recordUID": id.uuidString, "created": Date.now.timeIntervalSince1970]
+        XCTAssertEqual(NotificationService.route(action: NotificationService.pinNext,
+                       category: NotificationService.destinationCategory, userInfo: info), .pin(id, next: true))
+        XCTAssertEqual(NotificationService.route(action: NotificationService.pinNext,
+                       category: NotificationService.category, userInfo: info), .none)
+        XCTAssertEqual(NotificationService.route(action: NotificationService.pinCurrent,
+                       category: NotificationService.destinationCategory,
+                       userInfo: ["recordUID": id.uuidString, "created": 1.0]), .none)
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = UUID()
+        DestinationQueue.pin(first, next: false, defaults: defaults)
+        DestinationQueue.pin(id, next: true, defaults: defaults)
+        let data = try XCTUnwrap(defaults.data(forKey: DestinationQueue.key))
+        let queue = try JSONDecoder().decode(DestinationQueue.self, from: data)
+        XCTAssertEqual(queue.current, first)
+        XCTAssertEqual(queue.next, id)
+    }
+
+    func testDifferentSoundsAndPartialOffer() {
+        let sounds = MotoTone.allCases.map { $0.wav() }
+        XCTAssertEqual(Set(sounds).count, 4)
+        XCTAssertTrue(sounds.allSatisfy { $0.starts(with: "RIFF".utf8) })
+        let food = ParsedOffer(fare: 10, pickupKm: 0, tripKm: 5, pickupMin: nil, tripMin: nil, pickupUnknown: true)
+        XCTAssertEqual(MotoTone.select(OfferCalculator.analyze(food, settings: CostSettings())), .incomplete)
+    }
+
     func testAcceptActionWithRecordRoutesToAccept() {
         let uid = UUID()
         let route = NotificationService.route(action: NotificationService.acceptAction,

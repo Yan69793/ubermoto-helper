@@ -12,16 +12,23 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// Botão "Aceitei" da notificação de oferta, com o uid do registro. Chamado na main thread.
     var onAcceptTapped: (@MainActor (UUID) -> Void)?
     static let acceptAction = "aceitei"
+    static let destinationCategory = "destino-oferta"
+    static let pinCurrent = "fixar-atual"
+    static let pinNext = "fixar-proxima"
     static let riskCategory = "risco"
 
     /// Precisa rodar no lançamento do app: o toque numa notificação só chega se o delegate já estiver posto.
     func installDelegate() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        Task.detached(priority: .utility) { MotoTone.prepare() }
         // O corpo tem o endereço do passageiro. Com "Mostrar pré-visualizações: Quando desbloqueado"
         // (Ajustes > Notificações), a tela bloqueada mostra só este texto.
         center.setNotificationCategories([
-            // Sem botão "Aceitei" desde 11/12/2026: o histórico vem dos prints do Uber (pedido do Yan).
+            UNNotificationCategory(identifier: Self.destinationCategory, actions: [
+                UNNotificationAction(identifier: Self.pinNext, title: "Fixar próxima", options: [.authenticationRequired]),
+                UNNotificationAction(identifier: Self.pinCurrent, title: "Fixar atual", options: [.authenticationRequired])
+            ], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
             UNNotificationCategory(identifier: Self.category,
                                    actions: [],
                                    intentIdentifiers: [],
@@ -98,7 +105,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// nenhum dígito (por isso "e outras" no lugar de uma contagem). Título e linhas casam com
     /// OfferParser.ownLineMarkers ("rota passa", "área de risco", "rota alternativa", "endereço aproximado").
     func notifyRoute(_ route: RouteAssessment, excluding zone: (name: String, bairro: String)?, sound: Bool) {
-        guard let banner = Self.routeBanner(route, excluding: zone) else { return }
+        guard !route.approximate, let banner = Self.routeBanner(route, excluding: zone) else { return }
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
@@ -168,12 +175,20 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     /// O que um toque na notificação pede ao app. Separado para ser testado sem `UNNotificationResponse`.
     enum TapRoute: Equatable {
+        case pin(UUID, next: Bool)
         case accept(UUID)
         case restartCapture
         case none
     }
 
     static func route(action: String, category: String, userInfo: [AnyHashable: Any]) -> TapRoute {
+        if category == destinationCategory, action == pinCurrent || action == pinNext,
+           let raw = userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw),
+           let timestamp = userInfo["created"] as? Double {
+            let age = Date.now.timeIntervalSince1970 - timestamp
+            guard age >= 0, age < DestinationQueue.lifetime(hours: SettingsStore.addressRetentionHours) else { return .none }
+            return .pin(uid, next: action == pinNext)
+        }
         if action == acceptAction, let raw = userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw) {
             return .accept(uid)
         }
@@ -193,6 +208,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 switch route {
+                case .pin(let uid, let next): DestinationQueue.pin(uid, next: next)
                 case .accept(let uid): self.onAcceptTapped?(uid)
                 case .restartCapture: self.onRestartTapped?()
                 case .none: break
@@ -229,6 +245,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             if !a.offer.pickupUnknown { body += ", busca custa \(a.pickupCost.plainBRL)" }
             else { body += ", busca não informada" }
         }
+        if let reference = FoodHistory.estimate(a.offer) { body += "\n" + reference }
         // Destino no corpo: a notificação fica na Central e continua consultável depois do aceite,
         // quando o Uber já escondeu o endereço. Limpo de "R$" e de "<n> km/m" pela mesma regra acima.
         if recordUID != nil, let destination = a.offer.destinationAddress {
@@ -237,12 +254,15 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.body = body
         // Som opcional. Com o iPhone no silencioso, o som vira vibração.
         content.sound = sound ? .default : nil
+        if sound && UserDefaults.standard.bool(forKey: "motoDistinctSounds") {
+            content.sound = MotoTone.select(a).notification
+        }
         // .timeSensitive exige a capability Time Sensitive Notifications; sem ela cai para .active em silêncio.
         content.interruptionLevel = a.verdict == .red ? .passive : .active
         content.threadIdentifier = "ofertas"
         if let recordUID {
-            content.categoryIdentifier = Self.category
-            content.userInfo = ["recordUID": recordUID.uuidString]
+            content.categoryIdentifier = a.offer.destinationAddress == nil ? Self.category : Self.destinationCategory
+            content.userInfo = ["recordUID": recordUID.uuidString, "created": Date.now.timeIntervalSince1970]
         } else {
             content.categoryIdentifier = "oferta-teste"   // sem categoria registrada: sem botão "Aceitei"
         }
@@ -261,7 +281,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         center.getDeliveredNotifications { delivered in
             let legacy = delivered.compactMap { notification -> String? in
                 let request = notification.request
-                guard request.content.categoryIdentifier == Self.category,
+                guard [Self.category, Self.destinationCategory].contains(request.content.categoryIdentifier),
                       let uid = request.content.userInfo["recordUID"] as? String,
                       ids.contains(uid), request.identifier != uid else { return nil }
                 return request.identifier

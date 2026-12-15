@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var ignoredZoneError: String?
 
     @AppStorage(SettingsKeys.minProfitPerHour) private var netFloor = 0.0
+    @AppStorage("motoDistinctSounds") private var tones = false
     @AppStorage(SettingsKeys.compactMoto) private var compact = true
 
     var body: some View {
@@ -59,6 +60,10 @@ struct SettingsView: View {
                 Section("Aviso") {
                     Toggle("Modo moto, priorizar lucro por hora", isOn: $compact)
                     Toggle("Som e vibração", isOn: $soundEnabled)
+                    Toggle("Tons por avaliação", isOn: $tones).disabled(!soundEnabled)
+                    if tones && soundEnabled {
+                        Text("Verde sobe, amarelo repete e vermelho desce. Um tom indica avaliação parcial. O iOS pode silenciar avisos passivos, incluindo o vermelho.").font(.caption)
+                    }
                     Toggle("Não avisar ofertas vermelhas", isOn: $notifyOnlyGreenYellow)
                 }
 

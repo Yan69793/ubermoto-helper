@@ -74,7 +74,7 @@ enum OfferParser {
     /// Defesa em profundidade: a notificação já não leva "R$" nem distância em km (ver NotificationService),
     /// então pedaço de banner quebrado pelo OCR não vira tarifa nem perna. Estes marcadores pegam o resto.
     /// "km total" sem a barra: se o OCR perder o "/" de "1,63/km total", a linha ainda é reconhecida.
-    static let ownLineMarkers = ["ubermoto helper", "parcial por km", "área mapeada", "area mapeada", "líquido/h", "liquido/h", "tempo de carro", "km total", "lucro", "custo até o passageiro",
+    static let ownLineMarkers = ["ubermoto helper", "parcial por km", "mediana food", "área mapeada", "area mapeada", "líquido/h", "liquido/h", "tempo de carro", "km total", "lucro", "custo até o passageiro",
                                  "· até o passageiro", "km sem receber", "+ viagem",
                                  "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
                                  "destino final:", "área de risco", "area de risco", "endereço aproximado",

@@ -44,10 +44,16 @@ enum WazeLauncher {
         }
     }
 
+    // Cada cartão tem seu próprio ciclo de vida. Só o último toque pode abrir outro app.
+    private static var latestRequest: UUID?
+
     static func open(address: String?) async -> Outcome {
         guard let address, !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .failed }
+        let requestID = UUID()
+        latestRequest = requestID
+        defer { if latestRequest == requestID { latestRequest = nil } }
         let point = await answer(within: lookupDeadline) { await RiskCheckService.shared.coordinate(for: address) }
-        guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return .failed }
+        guard latestRequest == requestID, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return .failed }
         let precise = point.flatMap { $0.approximate ? nil : WazeLink.navigate(latitude: $0.latitude, longitude: $0.longitude) }
         if let url = precise {
             return await UIApplication.shared.open(url) ? .opened : .failed

@@ -87,6 +87,10 @@ struct AnalysisCard: View {
                 LabeledContent("Lucro estimado por hora", value: net.brl).bold()
             } else {
                 Text("Sem duração total. A meta por hora ficou fora da cor.").font(.caption)
+                if let reference = FoodHistory.estimate(analysis.offer) { Text(reference).bold() }
+                if analysis.offer.pickupUnknown {
+                    Text("99 Food pode mostrar só o nome da loja. Sem os dois endereços confirmados e a consulta de trajeto ativa, não há tempo da Apple.").font(.caption2)
+                }
                 if case .done(let result) = route, let minutes = result.drivingMinutes {
                     Text("Tempo de carro estimado pela Apple do embarque ao destino, \(minutes.rounded(.up).br(0)) min. Não inclui busca ou espera.").font(.caption)
                 }
@@ -119,7 +123,7 @@ struct AnalysisCard: View {
             Label("Destino fora da área coberta pelo mapa (só município do Rio).", systemImage: "map")
                 .font(.caption).foregroundStyle(.secondary)
         case nil:
-            Label("Área mapeada não verificada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
+            Label("Área mapeada não verificada (sem rede, endereço sem confirmação ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -136,13 +140,16 @@ struct AnalysisCard: View {
             Label("Trajeto não verificado: a oferta não traz o endereço de busca.", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .unverified:
-            Label("Trajeto não verificado (sem rede, endereço não achado, consulta interrompida ou fora do município do Rio).",
+            Label("Trajeto não verificado (sem rede, endereço sem confirmação, consulta interrompida ou fora do município do Rio).",
                   systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .done(let a):
             let hits = a.primary.hits
             let approx = a.approximate ? " Endereço aproximado: a Apple só achou o bairro." : ""
-            if a.state == .indeterminate {
+            if a.approximate {
+                Text(a.primary.entersAny ? "Embarque aproximado. A rota simulada cruza área mapeada. Trajeto real não confirmado." : "Embarque sem número confirmado. Trajeto real não verificado.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if a.state == .indeterminate {
                 Label(RouteAssessment.unverifiedText + approx, systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             } else if a.state == .clear {
@@ -179,7 +186,7 @@ struct AnalysisCard: View {
             Label("Calculando a volta para casa…", systemImage: "house")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .unverified:
-            Label("Volta para casa não calculada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
+            Label("Volta para casa não calculada (sem rede, endereço sem confirmação ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .done(let r):
             VStack(alignment: .leading, spacing: 6) {

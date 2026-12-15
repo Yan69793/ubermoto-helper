@@ -40,7 +40,7 @@ struct RouteAssessment: Equatable {
         }
         switch alternative {
         case .clear: parts.append("Há rota alternativa fora das áreas.")
-        case .touchesArea: parts.append("As alternativas também passam por área de risco ou perto dela.")
+        case .touchesArea: parts.append("As alternativas também passam por área mapeada ou perto dela.")
         case .indeterminate: parts.append("Rota alternativa não verificada.")
         case nil: break
         }
@@ -78,6 +78,9 @@ final class RiskCheckService {
         let city: String?
         func confirms(_ address: String) -> Bool {
             !approximate && WazeLink.matches(address, street: street, number: door, city: city)
+        }
+        func streetOnly(_ address: String) -> Bool {
+            !approximate && WazeLink.matchesStreetOnly(address, street: street, city: city)
         }
         let locality: Locality
         var outsideRio: Bool { locality == .other }
@@ -167,6 +170,7 @@ final class RiskCheckService {
     /// nil = não deu para verificar (sem base, sem rede, Apple recusou ou endereço não achado).
     func assess(destination address: String) async -> RiskAssessment? {
         guard let index = RiskZoneIndex.bundled, let g = await geocode(address) else { return nil }
+        guard g.confirms(address) else { return nil }
         if g.outsideRio { return RiskAssessment(level: .outsideCoverage, approximate: false) }
         let point = GeoPoint(lat: g.coordinate.latitude, lon: g.coordinate.longitude)
         guard let level = Self.destinationLevel(point: point, locality: g.locality, index: index,
@@ -227,6 +231,7 @@ final class RiskCheckService {
         if let hit = routeCache[key], hit.at.duration(to: .now) < .seconds(300) { return hit.value }
 
         guard let from = await geocode(pickup), let to = await geocode(destination),
+              (from.confirms(pickup) || from.streetOnly(pickup)), to.confirms(destination),
               !from.outsideRio, !to.outsideRio else { return nil }
 
         let request = MKDirections.Request()
@@ -245,7 +250,7 @@ final class RiskCheckService {
         let result = RouteAssessment(
             primary: primary,
             alternative: RouteAssessment.bestAlternative(alternatives),
-            approximate: from.approximate || to.approximate,
+            approximate: !from.confirms(pickup),
             drivingMinutes: RouteAssessment.estimatedMinutes(seconds: first.expectedTravelTime,
                 confirmed: from.confirms(pickup) && to.confirms(destination)))
         routeCache[key] = (.now, result)

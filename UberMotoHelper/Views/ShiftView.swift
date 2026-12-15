@@ -52,6 +52,7 @@ struct ShiftView: View {
                     Text("Não foi possível ler os turnos salvos. Os registros foram preservados.")
                 }
                 Section {
+                    NavigationLink("Tempos da 99 Food") { FoodTimingView() }
                     NavigationLink("Inteligência e mapa") {
                         ShiftInsights(samples: samples, cost: cost)
                     }

@@ -88,6 +88,15 @@ final class OfferCalculatorTests: XCTestCase {
         XCTAssertNil(MotoCost.calculate(gas: 6, efficiency: 30, km: 0, wear: [], fixed: []))
     }
 
+    func testFoodMedianNeedsRecentComparableDeliveries() throws {
+        let samples = [12, 20, 17, 70, 19, 25].map { FoodTiming(km: 5, minutes: Double($0)) }
+        XCTAssertNil(FoodTiming.median(km: 5, samples: Array(samples.prefix(4))))
+        XCTAssertNil(FoodTiming.median(km: 9, samples: samples))
+        XCTAssertNil(FoodTiming.median(km: 5, samples: samples, now: Date.now.addingTimeInterval(31 * 86400)))
+        XCTAssertEqual(try XCTUnwrap(FoodTiming.median(km: 5, samples: samples)).minutes, 19.5)
+        XCTAssertTrue(OfferParser.isOwnLine("Mediana Food 20 minutos em 6 entregas"))
+    }
+
     func testLossIsRed() {
         let offer = ParsedOffer(fare: 2.00, pickupKm: 3.0, tripKm: 3.0, pickupMin: 5, tripMin: 5)
         XCTAssertEqual(OfferCalculator.analyze(offer, settings: settings).verdict, .red)

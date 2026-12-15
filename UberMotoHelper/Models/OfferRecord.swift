@@ -99,6 +99,11 @@ final class OfferRecord {
             routeLevel = "unverified"; routeZones = nil; routeAltClear = nil
             routeNotes = nil
         case .done(let a):
+            if a.approximate {
+                routeLevel = "unverified"; routeZones = nil; routeAltClear = nil
+                routeNotes = "Endereço de embarque sem confirmação."
+                return
+            }
             let hits = a.primary.hits
             switch a.state {
             case .clear: routeLevel = "clear"

@@ -125,6 +125,15 @@ struct MonitorView: View {
 
 /// Só os IDs ficam nas preferências. Nenhuma seleção confirma uma corrida na plataforma.
 struct DestinationQueue: Codable, Equatable {
+    static let key = "pinnedTripIDs"
+
+    static func pin(_ id: UUID, next: Bool, defaults: UserDefaults = .standard) {
+        let saved = defaults.data(forKey: key) ?? Data()
+        var queue = (try? JSONDecoder().decode(Self.self, from: saved)) ?? Self()
+        queue.assign(id, asNext: next)
+        if let data = try? JSONEncoder().encode(queue) { defaults.set(data, forKey: key) }
+    }
+
     var current: UUID?
     var next: UUID?
 
@@ -150,7 +159,7 @@ struct DestinationQueue: Codable, Equatable {
 }
 
 private struct DestinationBoard: View {
-    @AppStorage("pinnedTripIDs") private var saved = Data()
+    @AppStorage(DestinationQueue.key) private var saved = Data()
     @AppStorage("destinationDismissedAt") private var dismissed = 0.0
     @AppStorage(SettingsKeys.addressRetentionHours) private var hours = 24.0
     @Query private var records: [OfferRecord]
@@ -201,7 +210,7 @@ private struct DestinationBoard: View {
                 }
                 if !recent.isEmpty {
                     DisclosureGroup("Escolher entre ofertas recentes") {
-                        Text("Fixar substitui a seleção daquele espaço. O app não identifica nem aceita corridas. Confira o endereço lido. O cartão fica disponível por até três horas.")
+                        Text("Fixar substitui a seleção daquele espaço. O app não identifica nem aceita corridas. Confira o endereço lido. Também dá para fixar pela notificação expandida. O cartão fica disponível por até três horas.")
                             .font(.caption).foregroundStyle(.secondary)
                         ForEach(recent) { item in
                             VStack(alignment: .leading) {
@@ -331,7 +340,9 @@ private struct DestinationActions: View {
             wazeBusy = true
             launch = Task {
                 defer { wazeBusy = false }
-                switch await WazeLauncher.open(address: address) {
+                let outcome = await WazeLauncher.open(address: address)
+                guard !Task.isCancelled else { return }
+                switch outcome {
                 case .opened: break
                 case .openedBySearch:
                     wazeNote = "Waze aberto pela busca por texto. Confira o destino antes de iniciar."
