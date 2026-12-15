@@ -96,6 +96,12 @@ struct AnalysisCard: View {
                 }
             }
 
+            if let chained = analysis.chained { chainedRow(chained) }
+            if let trip = analysis.offer.tripMin, let factor = RideTiming.factor(RideTiming.load(), at: .now) {
+                Text("Nas suas \(factor.count) corridas perto deste horário, a viagem levou \(factor.ratio.br(2)) vez o informado. Aqui daria \((trip * factor.ratio).br(0)) min.")
+                    .font(.caption)
+            }
+
             if let date {
                 Text(date.formatted(date: .omitted, time: .standard)).font(.caption2).foregroundStyle(.secondary)
             }
@@ -103,6 +109,26 @@ struct AnalysisCard: View {
         .padding()
         .background(analysis.verdict.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(analysis.verdict.color, lineWidth: 2))
+    }
+
+    private func range(_ r: ClosedRange<Double>) -> String {
+        r.upperBound - r.lowerBound < 0.01 ? r.lowerBound.brl : "\(r.lowerBound.brl) a \(r.upperBound.brl)"
+    }
+
+    /// Recebida com outra viagem em andamento. Faixa porque a Uber não diz se a busca já conta o resto da atual.
+    private func chainedRow(_ c: ChainedRide) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Durante outra viagem").font(.headline)
+            LabeledContent("Lucro que ela acrescenta", value: c.addedProfit.brl)
+            if let added = c.addedPerHour { LabeledContent("Lucro/h dela", value: range(added)) }
+            if let both = c.combinedProfit { LabeledContent("Lucro das duas", value: both.brl) }
+            if let both = c.combinedPerHour { LabeledContent("Lucro/h das duas", value: range(both)) }
+            if let end = c.minutesToFinish {
+                LabeledContent("Até terminar tudo", value: "\(end.lowerBound.br(0)) a \(end.upperBound.br(0)) min")
+            }
+            Text("Em faixa, porque a Uber não informa se a busca já conta o resto da viagem atual. Sem espera.").font(.caption2)
+        }
+        .font(.subheadline)
     }
 
     @ViewBuilder private var riskRow: some View {

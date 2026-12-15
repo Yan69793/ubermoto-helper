@@ -19,6 +19,10 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.minProfitPerHour) private var netFloor = 0.0
     @AppStorage("motoDistinctSounds") private var tones = false
     @AppStorage(SettingsKeys.compactMoto) private var compact = true
+    @AppStorage(SettingsKeys.showWaze) private var showWaze = false
+    @AppStorage(SettingsKeys.followRide) private var followRide = true
+    @AppStorage(SettingsKeys.pinnedNotice) private var pinnedNotice = true
+    @Environment(MonitorController.self) private var monitor
 
     var body: some View {
         NavigationStack {
@@ -55,6 +59,17 @@ struct SettingsView: View {
                     Text("Volta para casa")
                 } footer: {
                     Text("Inclua rua, número e município para a confirmação. Com o endereço preenchido, o cartão mostra a oferta contando a volta vazia do destino até aqui. O endereço fica só neste iPhone e vai para o serviço de mapas da Apple para calcular a rota. Vazio desliga.")
+                }
+
+                Section {
+                    Toggle("Acompanhar pela tela do Uber", isOn: $followRide)
+                    Toggle("Endereços guardados na Central", isOn: $pinnedNotice)
+                        .onChange(of: pinnedNotice) { monitor.queueChanged() }
+                    Toggle("Mostrar botões do Waze", isOn: $showWaze)
+                } header: {
+                    Text("Corridas guardadas")
+                } footer: {
+                    Text("Acompanhar lê “Encontro com”, “Destino de” e “Viagem encontrada” no Uber. Guarda a corrida só em espaço vazio e passa a próxima para atual quando a viagem termina, sempre com Desfazer. Não aceita nem recusa nada. O aviso da Central é silencioso e mostra o endereço. Para esconder na tela bloqueada, use Pré-visualizações nos Ajustes do iPhone.")
                 }
 
                 Section("Aviso") {
@@ -115,7 +130,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacidade")
                 } footer: {
-                    Text("As ofertas lidas ficam neste iPhone e não aparecem mais no Histórico. As viagens importadas guardam só o bairro, nunca o endereço. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Ver o destino no mapa envia o endereço à Apple mesmo com o alerta desligado. Ao tocar em “Busca no Waze” ou “Destino no Waze”, o app envia à Apple o endereço daquele toque, mesmo com o alerta desligado, e o Waze recebe a coordenada ou o texto. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
+                    Text("As ofertas lidas ficam neste iPhone e não aparecem mais no Histórico. As viagens importadas guardam só o bairro, nunca o endereço. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Ver as corridas ou o destino no mapa envia os endereços à Apple mesmo com o alerta desligado. Com o alerta ligado, o mapa das corridas guardadas abre sozinho. Sua posição só é lida quando você toca em “Incluir minha posição”, vai à Apple para calcular o trecho e não é gravada. O aviso das corridas guardadas deixa o endereço na Central de Notificações até a corrida sair da fila. Ao tocar em “Busca no Waze” ou “Destino no Waze”, o app envia à Apple o endereço daquele toque, mesmo com o alerta desligado, e o Waze recebe a coordenada ou o texto. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
                 }
 
             }

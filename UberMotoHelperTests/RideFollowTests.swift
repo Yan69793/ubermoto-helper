@@ -1,0 +1,191 @@
+import SwiftData
+import XCTest
+@testable import UberMotoHelper
+
+/// Da leitura da tela até a fila guardada e o aviso, passando pelo controlador e pelo banco em memória.
+@MainActor
+final class RideFollowTests: XCTestCase {
+    private var container: ModelContainer!
+    private var savedDefaults: [(String, Any?)] = []
+    private let keys = [DestinationQueue.key, RideTiming.key, SettingsKeys.followRide, SettingsKeys.pinnedNotice,
+                        SettingsKeys.riskAlertEnabled, SettingsKeys.homeAddress, SettingsKeys.addressRetentionHours]
+
+    override func setUp() async throws {
+        SettingsStore.register()
+        let defaults = UserDefaults.standard
+        savedDefaults = keys.map { ($0, defaults.object(forKey: $0)) }
+        keys.forEach { defaults.removeObject(forKey: $0) }
+        defaults.set(false, forKey: SettingsKeys.riskAlertEnabled)
+        container = try ModelContainer(for: OfferRecord.self, TripRecord.self,
+                                       configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+
+    override func tearDown() async throws {
+        for (key, value) in savedDefaults {
+            if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        container = nil
+    }
+
+    private final class Pinned { var current: String?; var next: String? }
+
+    private func makeMonitor(_ pinned: Pinned) -> MonitorController {
+        let monitor = MonitorController(dependencies: .init(
+            notifyOffer: { _, _, _ in },
+            showPinned: { current, next in pinned.current = current; pinned.next = next },
+            clearCaptureStopped: {}))
+        monitor.attach(container.mainContext)
+        return monitor
+    }
+
+    private func offer(_ fare: Double, pickupKm: Double = 1.1, to street: String) -> ParsedOffer {
+        var o = ParsedOffer(fare: fare, pickupKm: pickupKm, tripKm: 3.2, pickupMin: 4, tripMin: 9)
+        o.pickupAddress = "Rua Busca, Bairro, Rio de Janeiro"
+        o.destinationAddress = "\(street), 10, Bairro, Rio de Janeiro"
+        return o
+    }
+
+    private func read(_ o: ParsedOffer, in monitor: MonitorController) throws -> UUID {
+        monitor.handle(.init(offer: o, rawText: "oferta de teste"))
+        return try XCTUnwrap(monitor.lastRecordUID)
+    }
+
+    /// Duas leituras do mesmo painel, como a captura entrega.
+    private func panel(_ stage: NavigationReading.Stage, minutes: Double, km: Double = 2, at date: Date, in monitor: MonitorController) {
+        for offset in [0.0, 4.0] {
+            monitor.handleScreen(.init(navigation: .init(stage: stage, minutes: minutes, km: km), acceptedOffer: nil,
+                                       phrases: [], at: date.addingTimeInterval(offset)))
+        }
+    }
+
+    /// Critério principal do pedido de 15/12/2026.
+    func testOfferCNeverReplacesAcceptedB() throws {
+        let pinned = Pinned()
+        var monitor = makeMonitor(pinned)
+        let start = Date.now
+        let a = try read(offer(10, to: "Rua A"), in: monitor)
+        DestinationQueue.pin(a, next: false, readAt: start)
+        panel(.toPickup, minutes: 4, at: start.addingTimeInterval(30), in: monitor)
+        panel(.toDestination, minutes: 9, at: start.addingTimeInterval(300), in: monitor)
+        let b = try read(offer(20, to: "Rua B"), in: monitor)
+        DestinationQueue.pin(b, next: true, readAt: start.addingTimeInterval(400))
+        monitor.queueChanged()
+        let c = try read(offer(30, to: "Rua C"), in: monitor)
+        XCTAssertNotEqual(c, b)
+        XCTAssertEqual(DestinationQueue.load().next, b)
+        XCTAssertEqual(pinned.next, "Rua B, 10, Bairro, Rio de Janeiro")
+
+        // App encerrado e aberto de novo, com a viagem A ainda em curso.
+        monitor = makeMonitor(pinned)
+        XCTAssertEqual(pinned.next, "Rua B, 10, Bairro, Rio de Janeiro")
+        panel(.toDestination, minutes: 1, at: start.addingTimeInterval(840), in: monitor)
+        panel(.toPickup, minutes: 5, at: start.addingTimeInterval(900), in: monitor)
+
+        let queue = DestinationQueue.load()
+        XCTAssertEqual(queue.current, b)
+        XCTAssertNil(queue.next)
+        XCTAssertEqual(queue.previous, a)
+        XCTAssertEqual(pinned.current, "Rua B, 10, Bairro, Rio de Janeiro")
+        XCTAssertNil(pinned.next)
+        XCTAssertEqual(RideTiming.load().count, 1, "a corrida A foi vista do embarque ao fim")
+    }
+
+    /// O cartão de aceite vem no mesmo quadro que a oferta, e chega à main antes dela.
+    func testAcceptedCardKeepsRideWithoutTouch() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let o = offer(12.43, to: "Rua A")
+        let screen = FrameProcessor.Screen(navigation: nil, acceptedOffer: o, phrases: [], at: .now)
+        monitor.handleScreen(screen)
+        XCTAssertNil(DestinationQueue.load().current)
+        let id = try read(o, in: monitor)
+        XCTAssertEqual(DestinationQueue.load().current, id)
+        XCTAssertEqual(DestinationQueue.load().detail(id)?.source, .screen)
+        XCTAssertEqual(pinned.current, "Rua A, 10, Bairro, Rio de Janeiro")
+
+        // Desfeito pelo motorista com o cartão ainda na tela: não volta sozinho.
+        DestinationQueue.update { $0.undo() }
+        monitor.handleScreen(screen)
+        XCTAssertNil(DestinationQueue.load().current)
+    }
+
+    func testOfferThatOnlyDisappearsIsNotAccepted() throws {
+        let monitor = makeMonitor(Pinned())
+        _ = try read(offer(10, to: "Rua A"), in: monitor)
+        monitor.handleScreen(.init(navigation: nil, acceptedOffer: nil, phrases: ["próxima viagem"], at: .now))
+        let queue = DestinationQueue.load()
+        XCTAssertNil(queue.current)
+        XCTAssertNil(queue.next)
+        XCTAssertNil(queue.suggestion)
+    }
+
+    func testPickupPanelOnlySuggestsMatchingOffer() throws {
+        let monitor = makeMonitor(Pinned())
+        _ = try read(offer(10, pickupKm: 1.1, to: "Rua A"), in: monitor)
+        let b = try read(offer(20, pickupKm: 3.4, to: "Rua B"), in: monitor)
+        panel(.toPickup, minutes: 8, km: 3.2, at: Date.now.addingTimeInterval(5), in: monitor)
+        let queue = DestinationQueue.load()
+        XCTAssertEqual(queue.suggestion?.id, b)
+        XCTAssertNil(queue.current, "sugestão não ocupa espaço")
+    }
+
+    func testTurnedOffFollowNeverTouchesQueue() throws {
+        UserDefaults.standard.set(false, forKey: SettingsKeys.followRide)
+        let monitor = makeMonitor(Pinned())
+        let a = try read(offer(10, to: "Rua A"), in: monitor)
+        let b = try read(offer(20, to: "Rua B"), in: monitor)
+        DestinationQueue.pin(a, next: false, readAt: .now)
+        DestinationQueue.pin(b, next: true, readAt: .now)
+        panel(.toDestination, minutes: 1, at: .now, in: monitor)
+        panel(.toPickup, minutes: 5, at: Date.now.addingTimeInterval(60), in: monitor)
+        XCTAssertEqual(DestinationQueue.load().current, a)
+        XCTAssertEqual(DestinationQueue.load().next, b)
+    }
+
+    func testChainedNumbersOnlyDuringFreshTrip() throws {
+        let monitor = makeMonitor(Pinned())
+        _ = try read(offer(10, to: "Rua A"), in: monitor)
+        XCTAssertNil(monitor.lastAnalysis?.chained)
+        panel(.toDestination, minutes: 4, at: Date.now.addingTimeInterval(-10), in: monitor)
+        _ = try read(offer(20, to: "Rua B"), in: monitor)
+        XCTAssertNotNil(monitor.lastAnalysis?.chained?.addedPerHour)
+        panel(.toDestination, minutes: 4, at: Date.now.addingTimeInterval(-600), in: monitor)
+        _ = try read(offer(21, to: "Rua C"), in: monitor)
+        XCTAssertNil(monitor.lastAnalysis?.chained, "painel velho não serve")
+    }
+
+    /// O aviso aparece na captura se o motorista puxar a Central: não pode virar oferta nem navegação.
+    func testPinnedNoticeIsIgnoredByParsers() throws {
+        XCTAssertNil(NotificationService.pinnedNotice(current: nil, next: nil))
+        let notice = try XCTUnwrap(NotificationService.pinnedNotice(current: "Rua A, 1 km 5", next: "Rua B, R$ 9"))
+        XCTAssertFalse(notice.body.contains("R$"))
+        XCTAssertTrue(notice.body.hasPrefix("Destino final da próxima: Rua B"))
+        for line in [notice.title] + notice.body.components(separatedBy: "\n") {
+            XCTAssertTrue(OfferParser.isOwnLine(line), line)
+        }
+    }
+
+    /// O processador entrega painel e aceite, e o painel não vira oferta.
+    func testProcessorSeparatesPanelFromOffer() {
+        let processor = FrameProcessor()
+        final class Box: @unchecked Sendable { var screens: [FrameProcessor.Screen] = []; var offers = 0 }
+        let box = Box()
+        processor.onScreen = { box.screens.append($0) }
+        processor.onOffer = { _ in box.offers += 1 }
+        let now = Date()
+        func reading(_ lines: [String], _ level: OCRService.Level = .accurate) -> OCRService.Reading {
+            .init(lines: lines, minNumberConfidence: 0.9, level: level)
+        }
+        processor.process(reading(NavigationParserTests.pickupPanel), frameAt: now)
+        XCTAssertEqual(box.offers, 0)
+        XCTAssertEqual(box.screens.last?.navigation?.stage, .toPickup)
+        processor.process(reading(NavigationParserTests.accepted), frameAt: now.addingTimeInterval(2))
+        XCTAssertEqual(box.offers, 1)
+        XCTAssertEqual(box.screens.last?.acceptedOffer?.fare, 7.02)
+        // Leitura atrasada e modo rápido não mexem na corrida.
+        let count = box.screens.count
+        processor.process(reading(NavigationParserTests.tripPanel), frameAt: now.addingTimeInterval(1))
+        processor.process(reading(NavigationParserTests.tripPanel, .fast), frameAt: now.addingTimeInterval(3))
+        XCTAssertEqual(box.screens.count, count)
+    }
+}

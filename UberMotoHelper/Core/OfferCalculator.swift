@@ -34,6 +34,8 @@ struct OfferAnalysis: Equatable {
     let profitPerHour: Double?
     let paidDistanceShare: Double   // % da distância que é paga
     let verdict: Verdict
+    /// Conta da oferta recebida durante outra viagem. Só informa, não muda a cor.
+    var chained: ChainedRide? = nil
 }
 
 enum OfferCalculator {

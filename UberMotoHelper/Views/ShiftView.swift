@@ -53,6 +53,7 @@ struct ShiftView: View {
                 }
                 Section {
                     NavigationLink("Tempos da 99 Food") { FoodTimingView() }
+                    NavigationLink("Tempos medidos no Uber") { RideTimingView() }
                     NavigationLink("Inteligência e mapa") {
                         ShiftInsights(samples: samples, cost: cost)
                     }

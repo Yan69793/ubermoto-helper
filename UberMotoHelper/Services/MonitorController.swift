@@ -49,6 +49,10 @@ final class MonitorController {
         var notifyReturn: @MainActor (ReturnTrip, Bool) -> Void = { trip, sound in
             NotificationService.shared.notifyReturn(trip, sound: sound)
         }
+        /// Aviso silencioso com os destinos guardados (atual, próxima). Os dois nil = tirar o aviso.
+        var showPinned: @MainActor (_ current: String?, _ next: String?) -> Void = { current, next in
+            NotificationService.shared.showPinned(current: current, next: next)
+        }
         /// O daemon de notificações do simulador pode bloquear por minutos na primeira limpeza.
         /// Testes do controlador substituem esta chamada; o app mantém a limpeza real por padrão.
         var clearCaptureStopped: @MainActor () -> Void = {
@@ -178,6 +182,10 @@ final class MonitorController {
         processor.onOffer = { [weak self] output in
             Task { @MainActor in self?.handle(output) }
         }
+        processor.onScreen = { [weak self] screen in
+            Task { @MainActor in self?.handleScreen(screen) }
+        }
+        NotificationService.shared.onQueueChanged = { [weak self] in self?.queueChanged() }
         processor.onDebugText = { [weak self] text in
             Task { @MainActor in self?.lastOCRText = text }
         }
@@ -217,11 +225,15 @@ final class MonitorController {
         modelContext = context
         applyPendingAccepts()
         purgeOldAddresses()
+        queueChanged()
     }
 
     /// Retenção do endereço do passageiro (Ajustes). Roda ao abrir o app e sempre que ele volta para a tela.
     func purgeOldAddresses() {
+        let before = DestinationQueue.load().slots
+        DestinationQueue.update { $0.prune(lifetime: Self.queueLifetime) }
         guard let modelContext else { return }
+        if DestinationQueue.load().slots != before { queueChanged() }
         let purged = OfferRecord.purgeAddresses(olderThan: SettingsStore.addressRetentionHours, in: modelContext)
         NotificationService.shared.removeDeliveredOffers(for: purged)
     }
@@ -234,6 +246,7 @@ final class MonitorController {
         await dependencies.requestAuthorization()
         resetRecovery()
         processor.reset()
+        forgetScreen()
         OCRService.warmUp()
         startIsResume = false
         capture.start()
@@ -243,6 +256,7 @@ final class MonitorController {
         // OCR, geocodificação e rotas podem terminar depois deste ponto: nenhum trabalho da sessão
         // encerrada pode gravar, mudar o cartão ou avisar. A geração também invalida o vigia da rota.
         processor.reset()
+        forgetScreen()
         riskTask?.cancel()
         riskTask = nil
         riskGeneration += 1
@@ -257,6 +271,14 @@ final class MonitorController {
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
         metrics.flush()
+    }
+
+    /// Sessão nova: leitura do painel da sessão anterior não confirma nada. A fila guardada continua.
+    private func forgetScreen() {
+        navigation = nil
+        navigationAt = nil
+        stageFilter = StageFilter()
+        acceptedCard = nil
     }
 
     // MARK: Religamento
@@ -416,7 +438,8 @@ final class MonitorController {
     func handle(_ output: FrameProcessor.Output, simulated: Bool = false) {
         guard processor.isCurrentSession(output.epoch) else { return }      // Parar entrou antes deste aviso
         let settings = SettingsStore.current()
-        let analysis = OfferCalculator.analyze(output.offer, settings: settings)
+        var analysis = OfferCalculator.analyze(output.offer, settings: settings)
+        if !simulated { analysis.chained = chainedRide(with: analysis) }
         lastAnalysis = analysis
         lastAnalysisDate = .now
         if !simulated { offersSeen += 1 }
@@ -431,11 +454,21 @@ final class MonitorController {
         }
         lastRecordUID = record?.uid
         lastAccepted = false
+        if let uid = record?.uid { remember(output.offer, id: uid, at: record?.date ?? .now) }
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
             dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
         }
         checkRisk(of: analysis, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
+    }
+
+    private func remember(_ offer: ParsedOffer, id: UUID, at now: Date) {
+        let read = ReadOffer(id: id, at: now, offer: offer)
+        recentReads = Array((recentReads.filter { now.timeIntervalSince($0.at) < 900 } + [read]).suffix(30))
+        if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, Self.same(card.offer, offer) {
+            acceptedCard = nil
+            applyAccept(read, at: card.at)
+        }
     }
 
     /// Distância do destino até casa, para mostrar a oferta com a volta vazia. Não depende do alerta de risco.
@@ -459,8 +492,129 @@ final class MonitorController {
         }
     }
 
-    // MARK: Corrida aceita
+    // MARK: Corrida em andamento
 
+    /// Última leitura do painel do Uber. Fica na tela com o horário, porque a leitura pausa com este app aberto.
+    private(set) var navigation: NavigationReading?
+    private(set) var navigationAt: Date?
+    @ObservationIgnored private var stageFilter = StageFilter()
+    private struct ReadOffer { let id: UUID; let at: Date; let offer: ParsedOffer }
+    /// Ofertas lidas há pouco, para ligar um sinal da tela à oferta certa.
+    @ObservationIgnored private var recentReads: [ReadOffer] = []
+    /// O cartão de aceite chega à main antes da oferta que veio no mesmo quadro.
+    @ObservationIgnored private var acceptedCard: (offer: ParsedOffer, at: Date)?
+    /// Cada aceite lido age uma vez. O cartão fica segundos na tela e o motorista pode ter desfeito.
+    @ObservationIgnored private var handledAccepts = Set<UUID>()
+    /// Idade máxima do painel para a conta da corrida encadeada.
+    private static let chainedFreshness: TimeInterval = 120
+
+    private static var queueLifetime: TimeInterval {
+        DestinationQueue.lifetime(hours: SettingsStore.addressRetentionHours)
+    }
+
+    var phase: RidePhase {
+        .resolve(queue: DestinationQueue.load(), reading: navigation, readingAt: navigationAt, lastOfferAt: lastAnalysisDate)
+    }
+
+    func handleScreen(_ screen: FrameProcessor.Screen) {
+        guard processor.isCurrentSession(screen.epoch) else { return }
+        for phrase in screen.phrases { metrics.record(.screenPhrase(phrase)) }
+        if let reading = screen.navigation {
+            navigation = reading
+            navigationAt = screen.at
+        }
+        guard SettingsStore.followRide else { return }
+        // Corrida esquecida de horas atrás não pode ocupar espaço nem receber evidência de outra.
+        DestinationQueue.update { $0.prune(lifetime: Self.queueLifetime, now: screen.at) }
+        if let reading = screen.navigation, stageFilter.confirm(reading.stage, at: screen.at) {
+            observe(reading, at: screen.at)
+        }
+        if let offer = screen.acceptedOffer {
+            if let read = recentReads.last(where: { Self.same($0.offer, offer) && screen.at.timeIntervalSince($0.at) <= 600 }) {
+                applyAccept(read, at: screen.at)
+            } else {
+                acceptedCard = (offer, screen.at)
+            }
+        }
+    }
+
+    private static func same(_ a: ParsedOffer, _ b: ParsedOffer) -> Bool {
+        abs(a.fare - b.fare) < 0.005 && abs(a.tripKm - b.tripKm) <= 0.2
+    }
+
+    private func applyAccept(_ read: ReadOffer, at now: Date) {
+        guard handledAccepts.insert(read.id).inserted else { return }
+        let kept = DestinationQueue.update { $0.acceptedOnScreen(read.id, readAt: read.at, at: now) }
+        metrics.record(.ride(kept ? "aceite lido na tela, guardada" : "aceite lido na tela, sem mudar a fila"))
+        queueChanged()
+    }
+
+    private func observe(_ reading: NavigationReading, at now: Date) {
+        let before = DestinationQueue.load()
+        let change = DestinationQueue.update { $0.observe(reading.stage, minutes: reading.minutes, at: now) }
+        let entered = before.stage != reading.stage
+        if entered { metrics.record(.ride(reading.stage == .toPickup ? "encontro com" : "destino de")) }
+        switch change {
+        case .none:
+            guard entered, reading.stage == .toPickup, before.current == nil else { return }
+            let candidates = recentReads.filter { !$0.offer.pickupUnknown }.map {
+                DestinationQueue.Candidate(id: $0.id, readAt: $0.at, pickupKm: $0.offer.pickupKm)
+            }
+            guard let id = DestinationQueue.likelyAccepted(candidates, remainingKm: reading.km, now: now) else { return }
+            DestinationQueue.update { $0.suggest(id, at: now) }
+            metrics.record(.ride("possível aceite sugerido"))
+        case .tripStarted:
+            metrics.record(.ride("viagem da atual começou"))
+        case .advanced(let from, _):
+            metrics.record(.ride("próxima virou atual"))
+            measure(from, before: before)
+            queueChanged()
+        case .ended(let id):
+            metrics.record(.ride("atual encerrada sem próxima"))
+            measure(id, before: before)
+            queueChanged()
+        }
+    }
+
+    /// Fim = última vez que "Destino de" apareceu. O painel da corrida seguinte pode demorar a entrar.
+    private func measure(_ id: UUID?, before: DestinationQueue) {
+        guard let id, let detail = before.detail(id), before.stage == .toDestination, let modelContext,
+              let record = OfferRecord.record(uid: id, in: modelContext) else { return }
+        guard let sample = RideTiming.measure(detail: detail, endedAt: before.stageAt, remainingAtEnd: before.stageMinutes,
+                                              offeredPickup: record.pickupMin, offeredTrip: record.tripMin,
+                                              origin: RideTiming.bairro(in: record.pickupAddress),
+                                              destination: RideTiming.bairro(in: record.destinationAddress)) else { return }
+        RideTiming.append(sample)
+        metrics.record(.ride("tempo medido"))
+    }
+
+    /// A fila mudou, por toque, aviso ou tela: o aviso com os endereços guardados acompanha.
+    func queueChanged() {
+        guard let modelContext else { return }       // app aberto só para tratar a ação: `attach` refaz
+        let queue = DestinationQueue.load()
+        func address(_ id: UUID?) -> String? {
+            guard let id, let record = OfferRecord.record(uid: id, in: modelContext) else { return nil }
+            return queue.detail(id)?.correctedDestination ?? record.destinationAddress
+        }
+        dependencies.showPinned(SettingsStore.pinnedNotice ? address(queue.current) : nil,
+                                SettingsStore.pinnedNotice ? address(queue.next) : nil)
+    }
+
+    /// Só com o painel mostrando viagem em andamento há pouco. Sem isso, a oferta não é encadeada.
+    private func chainedRide(with analysis: OfferAnalysis, now: Date = .now) -> ChainedRide? {
+        guard let navigation, navigation.stage == .toDestination, let navigationAt,
+              (0..<Self.chainedFreshness).contains(now.timeIntervalSince(navigationAt)) else { return nil }
+        var current: ChainedRide.Current?
+        if let id = DestinationQueue.load().current, let modelContext,
+           let record = OfferRecord.record(uid: id, in: modelContext) {
+            var minutes: Double?
+            if let pickup = record.pickupMin, let trip = record.tripMin { minutes = pickup + trip }
+            current = .init(profit: record.profit, minutes: minutes)
+        }
+        return ChainedRide.evaluate(next: analysis, current: current, remainingMinutes: navigation.minutes)
+    }
+
+    // MARK: Corrida aceita
     /// Registro da última oferta. nil em oferta simulada (teste manual não entra no histórico).
     private(set) var lastRecordUID: UUID?
     private(set) var lastAccepted = false

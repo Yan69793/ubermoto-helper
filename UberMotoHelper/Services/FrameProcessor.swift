@@ -19,7 +19,18 @@ final class FrameProcessor: @unchecked Sendable {
         var epoch: Int? = nil
     }
 
+    /// Leitura precisa da sessão em curso, com ou sem oferta. Só quem acompanha a corrida usa.
+    struct Screen: Sendable {
+        let navigation: NavigationReading?
+        /// Cartão "Viagem encontrada" com "Iniciar navegação".
+        let acceptedOffer: ParsedOffer?
+        let phrases: Set<String>
+        let at: Date
+        var epoch: Int? = nil
+    }
+
     var onOffer: (@Sendable (Output) -> Void)?
+    var onScreen: (@Sendable (Screen) -> Void)?
     var onDebugText: (@Sendable (String) -> Void)?
     /// Telemetria (pesquisa de 10/12/2026). Só observa: nenhuma regra abaixo depende dela.
     var onMetric: (@Sendable (CaptureEvent) -> Void)?
@@ -60,6 +71,7 @@ final class FrameProcessor: @unchecked Sendable {
     /// Quadro mais novo que já virou aviso. Leitura de quadro mais velho (atrasada ou relida) não avisa,
     /// senão o cartão da tela voltaria para uma oferta que já foi embora.
     private var newestDeliveredFrameAt = Date.distantPast
+    private var newestScreenAt = Date.distantPast
     private var flushScheduled = false
     private var recentOffers: [String: Date] = [:]
     /// Consenso 2 de 3 em sombra: só mede, não decide se a oferta é avisada.
@@ -136,6 +148,7 @@ final class FrameProcessor: @unchecked Sendable {
             stuckCheckScheduled = false      // timer de outra sessão não mexe nesta flag (ver armStuckCheck)
             stuckCheckDeferred = false
             newestDeliveredFrameAt = .distantPast
+            newestScreenAt = .distantPast
             epoch &+= 1
         }
     }
@@ -342,6 +355,13 @@ final class FrameProcessor: @unchecked Sendable {
         let fast = reading.level == .fast
         let prefix = fast ? "[modo rápido, só medido, não avisa]\n" : ""
         onDebugText?(prefix + (rejection.map { "[descartado: \($0)]\n" + text } ?? text))
+        // Antes da deduplicação: o cartão de aceite repete tarifa e distância da oferta já avisada.
+        if !fast, isCurrentAndNewest(frameAt, epoch: epoch) {
+            let screen = Screen(navigation: NavigationParser.read(lines),
+                                acceptedOffer: NavigationParser.isAcceptedCard(lines) ? parsed : nil,
+                                phrases: ScreenVocabulary.phrases(in: lines), at: frameAt, epoch: epoch)
+            if screen.navigation != nil || screen.acceptedOffer != nil || !screen.phrases.isEmpty { onScreen?(screen) }
+        }
         guard let offer = parsed else { onMetric?(.rejection(rejection)); return }
         // Leitura do modo rápido fica em sombra: ele troca 1 por 7 e vírgula, e número errado no aviso é
         // pior que aviso atrasado (AGENTS.md: não inventar tempo nem distância). Não entra no consenso nem
@@ -376,6 +396,15 @@ final class FrameProcessor: @unchecked Sendable {
         onOffer?(Output(offer: offer, rawText: text, epoch: epoch))
         onMetric?(.offerDelivered(latency: Date().timeIntervalSince(frameAt),
                                   minNumberConfidence: reading.minNumberConfidence))
+    }
+
+    /// Leitura atrasada não pode contar a corrida de trás para frente.
+    private func isCurrentAndNewest(_ frameAt: Date, epoch: Int?) -> Bool {
+        lock.withLock {
+            guard isLiveLocked(epoch), frameAt >= newestScreenAt else { return false }
+            newestScreenAt = frameAt
+            return true
+        }
     }
 
     /// Avisa uma vez quando o leitor está degradado há mais de `stuckAlertAfter`. Rearma quando volta.

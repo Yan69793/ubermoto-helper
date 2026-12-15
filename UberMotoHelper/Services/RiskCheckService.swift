@@ -185,6 +185,10 @@ final class RiskCheckService {
         let longitude: Double
         /// Sem rua, sem cidade confirmada ou sem o número que o endereço pedia: o ponto pode não ser o endereço.
         let approximate: Bool
+        /// Aproximado, mas a rua e o município conferem. Falta só o número, comum no embarque da Uber.
+        var onStreet = false
+
+        var coordinate: CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
     }
 
     /// Endereço -> coordenada, com o mesmo cache e a mesma vigia da checagem de risco. Usado quando o
@@ -193,7 +197,21 @@ final class RiskCheckService {
     func coordinate(for address: String) async -> MapPoint? {
         guard let g = await geocode(address) else { return nil }
         return MapPoint(latitude: g.coordinate.latitude, longitude: g.coordinate.longitude,
-                        approximate: !g.confirms(address))
+                        approximate: !g.confirms(address), onStreet: g.streetOnly(address))
+    }
+
+    /// Trecho entre dois pontos para o mapa das corridas. De carro, porque a Apple não tem rota de moto.
+    struct Leg { let km: Double; let minutes: Double; let path: [CLLocationCoordinate2D] }
+
+    func leg(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) async -> Leg? {
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
+        request.transportType = .automobile
+        guard let route = await Self.directions(request)?.routes.first, route.distance.isFinite,
+              route.expectedTravelTime.isFinite, route.expectedTravelTime > 0 else { return nil }
+        return Leg(km: route.distance / 1_000, minutes: route.expectedTravelTime / 60,
+                   path: route.polyline.geoPoints.map { .init(latitude: $0.lat, longitude: $0.lon) })
     }
 
     // MARK: Volta para casa

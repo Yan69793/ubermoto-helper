@@ -34,6 +34,10 @@ enum CaptureEvent: Equatable, Sendable {
     /// Erro do sistema numa queda, num religamento ou numa subida pelo seletor. Só domínio e código
     /// (`CaptureFailure.label`): sem ele a telemetria dizia que o religamento falhava, mas não por quê.
     case captureError(moment: CaptureFailure.Moment, label: String, background: Bool)
+    /// O que a tela do Uber disse sobre a corrida e o que o app fez com isso. Texto fixo do app.
+    case ride(String)
+    /// Frase de interface já filtrada por `ScreenVocabulary`. Nunca leva nome, rua nem valor.
+    case screenPhrase(String)
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
     /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` vem de `MapLookupOutcome`: "ok",
@@ -65,6 +69,8 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     /// Volta depois de mais que isso, com o aparelho desbloqueado, é tratada como pausa do motorista
     /// (almoço, fim do turno) e não soma no tempo cego. Fica em contador próprio.
     static let longBreak: TimeInterval = 1_800
+    /// Frases diferentes por dia. O arquivo não cresce sem limite.
+    static let maxPhrases = 80
 
     enum Group: String, CaseIterable {
         case rejection = "rejeicao"
@@ -75,9 +81,13 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case maps = "mapa"
         case ocrFallback = "reserva"
         case captureError = "captura"
+        case ride = "corrida"
+        case screenPhrase = "frase"
 
         var title: String {
             switch self {
+            case .ride: return "Corrida lida na tela"
+            case .screenPhrase: return "Frases de tela ainda sem uso"
             case .maps: return "Consultas de mapa"
             case .captureError: return "Erros da captura"
             case .ocrFallback: return "Reserva do OCR (modo rápido não avisa oferta)"
@@ -184,6 +194,11 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.dropAbandoned)
         case let .captureError(moment, label, background):
             add(.captureError, key: "\(moment.rawValue) \(label) (\(background ? "fundo" : "frente"))")
+        case .ride(let what):
+            add(.ride, key: what)
+        case .screenPhrase(let phrase):
+            let known = counters[Group.screenPhrase.rawValue + "." + phrase] != nil
+            if known || entries(.screenPhrase).count < Self.maxPhrases { add(.screenPhrase, key: phrase) }
         case .missedByUser:
             add(.missedByUser)
         case let .mapLookup(kind, outcome, background):

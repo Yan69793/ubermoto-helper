@@ -11,7 +11,11 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     var onRestartTapped: (@MainActor () -> Void)?
     /// Botão "Aceitei" da notificação de oferta, com o uid do registro. Chamado na main thread.
     var onAcceptTapped: (@MainActor (UUID) -> Void)?
+    /// A fila de corridas mudou por um botão da notificação. Chamado na main thread.
+    var onQueueChanged: (@MainActor () -> Void)?
     static let acceptAction = "aceitei"
+    static let pinnedCategory = "corridas-guardadas"
+    static let pinnedID = "corridas-guardadas"
     static let destinationCategory = "destino-oferta"
     static let pinCurrent = "fixar-atual"
     static let pinNext = "fixar-proxima"
@@ -33,6 +37,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
                                    actions: [],
                                    intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
+            UNNotificationCategory(identifier: Self.pinnedCategory, actions: [], intentIdentifiers: [],
+                                   hiddenPreviewsBodyPlaceholder: "Corridas guardadas", options: []),
             UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: Self.riskCategory, actions: [], intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Área mapeada", options: [])
@@ -166,6 +172,32 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    /// Um aviso só, trocado no lugar, sem som e sem banner: o motorista puxa a Central por cima do Uber e lê o
+    /// destino guardado sem trocar de app. Nenhum texto daqui confirma aceite na plataforma.
+    @MainActor
+    func showPinned(current: String?, next: String?) {
+        let center = UNUserNotificationCenter.current()
+        guard let notice = Self.pinnedNotice(current: current, next: next) else {
+            center.removeDeliveredNotifications(withIdentifiers: [Self.pinnedID])
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        content.interruptionLevel = .passive
+        content.threadIdentifier = "corridas"
+        content.categoryIdentifier = Self.pinnedCategory
+        center.add(UNNotificationRequest(identifier: Self.pinnedID, content: content, trigger: nil))
+    }
+
+    /// A próxima vem primeiro: é a que o Uber esconde. Linhas casam com OfferParser.ownLineMarkers.
+    static func pinnedNotice(current: String?, next: String?) -> (title: String, body: String)? {
+        var lines: [String] = []
+        if let next { lines.append("Destino final da próxima: " + bannerSafe(next)) }
+        if let current { lines.append("Destino final da atual: " + bannerSafe(current)) }
+        return lines.isEmpty ? nil : ("Corridas guardadas", lines.joined(separator: "\n"))
+    }
+
     /// Tira o aviso da Central e cancela o agendado quando a captura volta.
     func clearCaptureStopped() {
         let center = UNUserNotificationCenter.current()
@@ -205,10 +237,13 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let content = response.notification.request.content
         let route = Self.route(action: response.actionIdentifier, category: content.categoryIdentifier,
                                userInfo: content.userInfo)
+        let readAt = (content.userInfo["created"] as? Double).map(Date.init(timeIntervalSince1970:))
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 switch route {
-                case .pin(let uid, let next): DestinationQueue.pin(uid, next: next)
+                case .pin(let uid, let next):
+                    DestinationQueue.pin(uid, next: next, readAt: readAt)
+                    self.onQueueChanged?()
                 case .accept(let uid): self.onAcceptTapped?(uid)
                 case .restartCapture: self.onRestartTapped?()
                 case .none: break
@@ -244,6 +279,9 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             content.title = "\(marker) Parcial por km, \(a.verdict.label)"
             if !a.offer.pickupUnknown { body += ", busca custa \(a.pickupCost.plainBRL)" }
             else { body += ", busca não informada" }
+        }
+        if let range = a.chained?.addedPerHour {
+            body += "\nLíquido/h encadeada, de \(range.lowerBound.plainBRL) a \(range.upperBound.plainBRL)"
         }
         if let reference = FoodHistory.estimate(a.offer) { body += "\n" + reference }
         // Destino no corpo: a notificação fica na Central e continua consultável depois do aceite,

@@ -31,6 +31,9 @@ let package = Package(
                 "WazeLinkTests.swift",
                 "CaptureFailureTests.swift",
                 "ShiftStatsTests.swift",
+                "NavigationParserTests.swift",
+                "DestinationQueueTests.swift",
+                "ChainedRideTests.swift",
             ]
         ),
     ]

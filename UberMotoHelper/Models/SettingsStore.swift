@@ -22,7 +22,13 @@ enum SettingsKeys {
     /// `preferBackgroundProcessing` do Vision. Teste, desligado por padrão: pode alongar a leitura.
     static let ocrPreferBackground = "ocrPreferBackground"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
-    static let pinnedDestinationMaxHours = 3.0
+    static let pinnedDestinationMaxHours = DestinationQueue.maxHours
+    /// Botões do Waze. Desligado por padrão (pedido de 15/12/2026): o motorista usa a navegação da Uber.
+    static let showWaze = "showWaze"
+    /// Acompanha a corrida pelo painel do Uber: guarda a aceita em espaço vazio e faz a próxima virar atual.
+    static let followRide = "followRide"
+    /// Mantém os endereços guardados num aviso silencioso da Central de Notificações.
+    static let pinnedNotice = "pinnedNotice"
 }
 
 enum SettingsStore {
@@ -45,6 +51,9 @@ enum SettingsStore {
             SettingsKeys.ignoredRiskZones: ["Humaitá"],
             SettingsKeys.ocrContrastBoost: false,
             SettingsKeys.ocrPreferBackground: false,
+            SettingsKeys.showWaze: false,
+            SettingsKeys.followRide: true,
+            SettingsKeys.pinnedNotice: true,
         ])
     }
 
@@ -75,6 +84,8 @@ enum SettingsStore {
     static var riskAlertEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.riskAlertEnabled) }
     static var routeCheckEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.routeCheckEnabled) }
     static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
+    static var followRide: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.followRide) }
+    static var pinnedNotice: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.pinnedNotice) }
     static var ocrContrastBoost: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrContrastBoost) }
     static var ocrPreferBackground: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrPreferBackground) }
 }

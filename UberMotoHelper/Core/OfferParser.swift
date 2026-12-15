@@ -82,7 +82,7 @@ enum OfferParser {
                                  "endereco aproximado", "captura parou", "leitura das ofertas",
                                  "leitura travada", "leitor de texto", "parou de responder", "abra de novo",
                                  "rota passa", "rota alternativa", "trajeto de carro",
-                                 "volta para casa", "com a volta"]
+                                 "volta para casa", "com a volta", "corridas guardadas", "endereços guardados", "destino final da"]
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()
@@ -102,6 +102,9 @@ enum OfferParser {
 
     /// Mesma coisa, com o motivo da rejeição para o texto de depuração do app.
     static func parse(lines rawLines: [String], rejection: inout String?) -> ParsedOffer? {
+        // Painel de navegação do Uber: tem duas distâncias, e um valor solto em outra parte da tela (aviso de outro
+        // app) virava tarifa. 17 registros falsos no iPhone entre 07/12 e 14/12/2026, nenhum virou viagem.
+        guard NavigationParser.read(rawLines) == nil else { rejection = "tela de navegação"; return nil }
         let lines = joinBrokenPerKm(rawLines.map(normalize).filter { !$0.isEmpty && !isOwnLine($0) })
         guard let (fare, fareIndex) = extractFareWithIndex(lines) else { rejection = "sem tarifa"; return nil }
 
@@ -184,7 +187,7 @@ enum OfferParser {
     /// "verificado" é o selo do passageiro, na mesma faixa da nota. O OCR às vezes o entrega antes da nota
     /// e ele grudava no endereço ("..., Rio de Janeiro Verificado", teste real de 07/12).
     private static let stopWords = ["tenho interesse", "aceitar", "recusar", "aceite", "selecionar", "confirmar",
-                                    "verificado"]
+                                    "verificado", "iniciar navega"]
     // Nota do passageiro: "4,89 (1478)" ou "★ 4,92".
     private static let ratingRegex = try! NSRegularExpression(pattern: #"^[★*☆]?\s*\d[.,]\d{1,2}(\s*\(\d+\))?$"#)
 
