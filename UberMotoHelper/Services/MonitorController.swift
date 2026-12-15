@@ -562,9 +562,24 @@ final class MonitorController {
         let single = named.allSatisfy { a in named.allSatisfy { $0.offer.isReread(of: a.offer) } }
         guard single else {
             metrics.record(.ride("aceite lido na tela, ofertas parecidas"))
-            return suggestAccept(named.last { $0.offer.isReread(of: card) } ?? read, at: now)
+            return suggestAmong(named, latest: read, card: card, at: now)
         }
         if read.offer.isReread(of: card) { applyAccept(read, at: now) } else { suggestAccept(read, at: now) }
+    }
+
+    /// Duas ofertas com os mesmos números. Sugere a que parece com o cartão. Sem nenhuma parecida, a mais recente,
+    /// e só se este aceite ainda não foi guardado nem perguntado: uma leitura ruim não troca uma sugestão boa.
+    private func suggestAmong(_ named: [ReadOffer], latest: ReadOffer, card: ParsedOffer, at now: Date) {
+        func recent(_ list: [(offer: ParsedOffer, at: Date)], _ same: (ParsedOffer) -> Bool) -> Bool {
+            list.contains { now.timeIntervalSince($0.at) <= Self.sameCardWindow && same($0.offer) }
+        }
+        if card.destinationAddress != nil, let close = named.last(where: { $0.offer.isReread(of: card) }) {
+            guard !recent(handledAccepts, { close.offer.isReread(of: $0) }) else { return }
+            return suggestAccept(close, at: now)
+        }
+        guard !recent(handledAccepts, { card.sameNumbers(as: $0) }),
+              !recent(askedAccepts, { card.sameNumbers(as: $0) }) else { return }
+        suggestAccept(latest, at: now)
     }
 
     /// A oferta foi lida sem o destino e o cartão de aceite dela trouxe: o registro passa a ter o endereço.
@@ -590,6 +605,13 @@ final class MonitorController {
         if slots.current == id || slots.next == id { queueChanged() }
     }
 
+    /// Os números são iguais e a guardada não tem destino. Decide o embarque. Sem ele, só vale se ela nem começou.
+    private func isSamePickup(_ kept: (id: UUID, offer: ParsedOffer), _ read: ReadOffer) -> Bool {
+        if let a = kept.offer.pickupAddress, let b = read.offer.pickupAddress { return ParsedOffer.similarStreet(a, b) }
+        let detail = DestinationQueue.load().detail(kept.id)
+        return detail?.pickupSeenAt == nil && detail?.tripStartedAt == nil
+    }
+
     private func suggestAccept(_ read: ReadOffer, at now: Date) {
         askedAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
         if let index = askedAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
@@ -613,6 +635,7 @@ final class MonitorController {
                   abs(record.date.timeIntervalSince(read.at)) <= Self.acceptWindow else { continue }
             var offer = ParsedOffer(fare: record.fare, pickupKm: record.pickupKm, tripKm: record.tripKm)
             offer.destinationAddress = record.destinationAddress
+            offer.pickupAddress = record.pickupAddress
             if offer.sameNumbers(as: read.offer) { return (id, offer) }
         }
         return nil
@@ -620,8 +643,9 @@ final class MonitorController {
 
     private func applyAccept(_ read: ReadOffer, at now: Date) {
         handledAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
-        // Guardada sem destino e relida com ele: completa a que já está na fila.
+        // Guardada sem destino e relida com ele: completa a que já está na fila, se não pode ser outra corrida.
         if read.offer.destinationAddress != nil, let kept = queued(like: read), kept.offer.destinationAddress == nil {
+            guard isSamePickup(kept, read) else { return suggestAccept(read, at: now) }
             fillAddress(of: kept.id, from: read.offer)
         }
         if let index = handledAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {

@@ -281,6 +281,26 @@ final class DestinationQueueTests: XCTestCase {
         }
     }
 
+    /// "Já é a próxima" tocado um pouco antes de A acabar: B não encerra no próprio embarque nem passa a vez para C.
+    func testEarlyAnswerDoesNotEndNextRide() {
+        var q = unsureInTrip()
+        q.confirmNext(now: at(45))
+        _ = q.observe(.toDestination, minutes: 1, at: at(46))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(47)), .none)
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(52)), .tripStarted(b))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(62)), .ended(b))
+
+        q = unsureInTrip()
+        q.confirmNext(now: at(45))
+        _ = q.observe(.toDestination, minutes: 1, at: at(46))
+        q.assign(c, asNext: true, readAt: at(46), now: at(46))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(47)), .none)
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.next, c)
+        XCTAssertTrue(q.needsCheck)
+    }
+
     /// "Tornar atual" um pouco antes de A acabar: o resto da viagem de A não conta como viagem de B.
     func testLeftoverTripOfPreviousRideIsNotTheNextOne() {
         var q = unsureInTrip()

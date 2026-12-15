@@ -392,6 +392,14 @@ struct DestinationQueue: Codable, Equatable {
         // O embarque desta nunca foi visto e não há próxima: a viagem que passou pode ter sido de outra corrida, e
         // este "Encontro com" pode ser o dela. Na dúvida o endereço continua no lugar.
         let detail = details[id.uuidString]
+        // Resposta dada pouco antes de a anterior acabar: o resto da viagem dela parece uma viagem curta desta.
+        if let detail, detail.tripConfirmed, detail.pickupSeenAt == nil, let started = detail.tripStartedAt,
+           now.timeIntervalSince(started) < Self.startGap {
+            if slots.next != nil { needsCheck = true; return .none }
+            details[id.uuidString]?.forgetTrip()
+            details[id.uuidString]?.pickupSeenAt = now
+            return .none
+        }
         guard slots.next != nil || detail?.pickupSeenAt != nil || detail?.tripConfirmed == true else {
             details[id.uuidString]?.forgetTrip()
             details[id.uuidString]?.pickupSeenAt = now
