@@ -49,7 +49,16 @@ final class FrameProcessor: @unchecked Sendable {
     /// Teste: chamado quando um `runOCR` termina tudo, inclusive a limpeza. Em produção fica nil.
     var onRunFinished: (@Sendable () -> Void)?
 
-    private let queue = DispatchQueue(label: "ubermoto.ocr", qos: .utility)
+    private let queue: DispatchQueue
+    private let timers: DispatchQueue
+
+    /// O app usa `.utility`, para não disputar processador com o Uber. Só os testes sobem a prioridade: na máquina
+    /// carregada do CI a fila de baixa prioridade já ficou mais de 30 s sem rodar (15/12/2026).
+    init(qos: DispatchQoS.QoSClass = .utility) {
+        queue = DispatchQueue(label: "ubermoto.ocr", qos: DispatchQoS(qosClass: qos, relativePriority: 0))
+        timers = DispatchQueue.global(qos: qos)
+    }
+
     private let lock = NSLock()
     // Tudo abaixo só é lido ou escrito com `lock`.
     private var busy = false
@@ -290,7 +299,7 @@ final class FrameProcessor: @unchecked Sendable {
     }
 
     private func armStuckCheck(after delay: TimeInterval, epoch: Int) {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+        timers.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             let stuckFor = self.degradedSeconds()
             // Sessão, pausa, alerta, adiamento e flag decididos num bloco só: uma pausa ou volta entre

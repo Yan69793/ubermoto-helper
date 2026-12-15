@@ -23,7 +23,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
     }
 
     private func makeProcessor() -> (FrameProcessor, Collector) {
-        let processor = FrameProcessor()
+        let processor = FrameProcessor(qos: .userInteractive)      // a mesma do teste que espera por ele
         let collector = Collector()
         processor.onOffer = { collector.add($0) }
         processor.onMetric = { collector.add($0) }
