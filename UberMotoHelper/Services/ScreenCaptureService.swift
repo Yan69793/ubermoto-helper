@@ -8,6 +8,20 @@ import UIKit
 import ScreenCaptureKit
 #endif
 
+/// O que o MonitorController usa da captura. Existe para testar queda e religamento sem ScreenCaptureKit.
+protocol CaptureControlling: AnyObject {
+    var onFrame: (@Sendable (CVPixelBuffer) -> Void)? { get set }
+    var onStateChange: (@MainActor (ScreenCaptureService.State) -> Void)? { get set }
+    var onCaptureLost: (@MainActor (_ afterResume: Bool, _ byUser: Bool) -> Void)? { get set }
+    var onCaptureError: (@MainActor (CaptureFailure.Moment, _ domain: String, _ code: Int) -> Void)? { get set }
+    var onFrameStats: (@Sendable (ScreenCaptureService.FrameStats) -> Void)? { get set }
+    @MainActor var canResume: Bool { get }
+    @MainActor var isResuming: Bool { get }
+    @MainActor func start()
+    @MainActor func stop()
+    @MainActor @discardableResult func resume() -> Bool
+}
+
 /// Captura de tela no próprio processo (iOS 27, sem Broadcast Upload Extension).
 ///
 /// Fluxo: present() mostra o SCContentSharingPicker do sistema -> o usuário escolhe a tela inteira ->
@@ -17,7 +31,7 @@ import ScreenCaptureKit
 /// `pixelFormat`, `queueDepth` (SCStreamConfiguration) nem `updateContentFilter` (SCStream).
 /// Por isso o fps é limitado aqui mesmo (minFrameGap) e o formato do frame é o padrão do sistema:
 /// FrameProcessor.lumaSignature aceita BGRA e YUV planar.
-final class ScreenCaptureService: NSObject, @unchecked Sendable {
+final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Sendable {
 
     enum State: Equatable { case idle, picking, running, failed(String) }
 
@@ -69,6 +83,8 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     @MainActor private var lastFilter: SCContentFilter?
     /// Verdadeiro enquanto um resume() está tentando subir o stream.
     @MainActor private var resuming = false
+
+    @MainActor var isResuming: Bool { resuming && stream != nil }
 
     /// Dá para tentar religar sem o seletor: o usuário não pediu stop, não há stream e já houve um filtro.
     @MainActor var canResume: Bool { wantsCapture && stream == nil && lastFilter != nil }
@@ -177,9 +193,7 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
         let failure = error as NSError
         let byUser = CaptureFailure.isUserStop(domain: failure.domain, code: failure.code)
         report(error, at: .drop)
-        onStateChange?(.failed(byUser
-            ? "A captura foi encerrada pelo sistema. Toque em Iniciar para ligar de novo."
-            : "A captura parou: \(error.localizedDescription). Tento religar ao desbloquear ou ao abrir o app."))
+        onStateChange?(.failed("A captura parou: \(error.localizedDescription). Tento religar ao desbloquear."))
         if wantsCapture { onCaptureLost?(false, byUser) }
     }
 
@@ -197,6 +211,7 @@ final class ScreenCaptureService: NSObject, @unchecked Sendable {
     @MainActor func start() { onStateChange?(.failed("Captura de tela só funciona no iPhone real com iOS 27.")) }
     @MainActor func stop() { onStateChange?(.idle) }
     @MainActor var canResume: Bool { false }
+    @MainActor var isResuming: Bool { false }
     @MainActor @discardableResult func resume() -> Bool { false }
     #endif
 }
@@ -222,6 +237,7 @@ extension ScreenCaptureService: SCContentSharingPickerObserver {
     }
 
     func contentSharingPickerStartDidFailWithError(_ error: Error) {
+        Task { @MainActor in self.report(error, at: .start) }
         report(.failed("O seletor de tela falhou: \(error.localizedDescription)"))
     }
 }

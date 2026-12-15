@@ -9,7 +9,7 @@ final class CaptureFailureTests: XCTestCase {
 
     private let domain = "com.apple.ScreenCaptureKit.SCStreamErrorDomain"
 
-    func testOnlyUserStopBlocksAutomaticResume() {
+    func testUserStopIsRecognizedByDomainAndCode() {
         XCTAssertTrue(CaptureFailure.isUserStop(domain: domain, code: -3817))
         XCTAssertFalse(CaptureFailure.isUserStop(domain: domain, code: -3821))
         XCTAssertFalse(CaptureFailure.isUserStop(domain: "NSCocoaErrorDomain", code: -3817))
@@ -32,9 +32,10 @@ final class CaptureFailureTests: XCTestCase {
 
     func testResumeOnOpenOnlyForRecentDrop() {
         let now = Date(timeIntervalSince1970: 1_000_000)
-        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: nil, now: now))
-        XCTAssertTrue(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(-60), now: now))
-        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(-1_800), now: now))
-        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(60), now: now))
+        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: nil, byUser: false, now: now))
+        XCTAssertTrue(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(-60), byUser: false, now: now))
+        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(-60), byUser: true, now: now))
+        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(-1_800), byUser: false, now: now))
+        XCTAssertFalse(ResumePolicy.allowsOnOpen(droppedAt: now.addingTimeInterval(60), byUser: false, now: now))
     }
 }

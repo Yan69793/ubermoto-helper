@@ -54,6 +54,13 @@ final class MonitorController {
         var clearCaptureStopped: @MainActor () -> Void = {
             NotificationService.shared.clearCaptureStopped()
         }
+        /// nil = agora.
+        var notifyCaptureStopped: @MainActor (TimeInterval?) -> Void = { delay in
+            NotificationService.shared.notifyCaptureStopped(after: delay)
+        }
+        var requestAuthorization: @MainActor () async -> Void = {
+            _ = await NotificationService.shared.requestAuthorization()
+        }
     }
 
     private(set) var state: ScreenCaptureService.State = .idle
@@ -89,7 +96,7 @@ final class MonitorController {
 
     var isRunning: Bool { state == .running || state == .picking }
 
-    private let capture = ScreenCaptureService()
+    private let capture: any CaptureControlling
     private let processor = FrameProcessor()
     private let dependencies: Dependencies
     private var modelContext: ModelContext?
@@ -102,6 +109,9 @@ final class MonitorController {
     @ObservationIgnored private var lastResumeAt: Date?
     /// Última queda, para só religar ao abrir o app enquanto o turno ainda é o mesmo (`ResumePolicy`).
     @ObservationIgnored private var lastDropAt: Date?
+    @ObservationIgnored private var lastDropByUser = false
+    /// O motorista tocou "Captura parou" com um religamento subindo: o seletor só abre se ele falhar.
+    @ObservationIgnored private var pickerIfResumeFails = false
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
@@ -122,8 +132,9 @@ final class MonitorController {
     /// Espera do aviso agendado na primeira queda. Cobre o desbloqueio rápido sem incomodar.
     private static let firstDropGrace: TimeInterval = 15
 
-    init(dependencies: Dependencies = Dependencies()) {
+    init(dependencies: Dependencies = Dependencies(), capture: any CaptureControlling = ScreenCaptureService()) {
         self.dependencies = dependencies
+        self.capture = capture
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
         capture.onStateChange = { [weak self] newState in self?.stateChanged(newState) }
         capture.onCaptureLost = { [weak self] afterResume, byUser in
@@ -191,7 +202,7 @@ final class MonitorController {
     }
 
     func start() async {
-        _ = await NotificationService.shared.requestAuthorization()
+        await dependencies.requestAuthorization()
         resetRecovery()
         processor.reset()
         OCRService.warmUp()
@@ -225,7 +236,8 @@ final class MonitorController {
         state = newState
         if newState == .running {
             waitingForUnlock = false
-            NotificationService.shared.clearCaptureStopped()
+            pickerIfResumeFails = false
+            dependencies.clearCaptureStopped()
             if let event = drops.back(at: .now, automatic: startIsResume,
                                       passcodeKnown: UserDefaults.standard.bool(forKey: Self.passcodeSeenKey)) {
                 metrics.record(event)
@@ -239,6 +251,8 @@ final class MonitorController {
         autoAttempts = 0
         lastResumeAt = nil
         lastDropAt = nil
+        lastDropByUser = false
+        pickerIfResumeFails = false
         dependencies.clearCaptureStopped()
     }
 
@@ -247,24 +261,23 @@ final class MonitorController {
     private func captureLost(afterResume: Bool, byUser: Bool) {
         if !afterResume {
             lastDropAt = .now
+            lastDropByUser = byUser
             metrics.record(.streamDrop)
             drops.drop(at: .now, unlocked: UIApplication.shared.isProtectedDataAvailable)
         }
-        if byUser {
-            // Encerrada pelo controle do sistema: não religa sozinho. O aviso fica, caso tenha sido sem querer.
-            waitingForUnlock = false
-            NotificationService.shared.notifyCaptureStopped(after: Self.firstDropGrace)
-            metrics.flush()
+        if afterResume, pickerIfResumeFails {
+            pickerIfResumeFails = false
+            Task { await start() }
             return
         }
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
         if afterResume || droppedRightAfterResume || autoAttempts >= Self.maxAutoAttempts {
-            NotificationService.shared.notifyCaptureStopped()
+            dependencies.notifyCaptureStopped(nil)
         } else {
             // Primeira queda: o aviso fica agendado no sistema e sai sozinho em alguns segundos,
             // mesmo que o app seja suspenso antes de tentar religar. Religar com sucesso cancela.
-            NotificationService.shared.notifyCaptureStopped(after: Self.firstDropGrace)
+            dependencies.notifyCaptureStopped(Self.firstDropGrace)
         }
         guard autoAttempts < Self.maxAutoAttempts else {
             waitingForUnlock = false
@@ -299,7 +312,7 @@ final class MonitorController {
     private func tryResume() {
         guard capture.canResume, autoAttempts < Self.maxAutoAttempts else {
             waitingForUnlock = false
-            NotificationService.shared.notifyCaptureStopped()
+            dependencies.notifyCaptureStopped(nil)
             return
         }
         waitingForUnlock = false
@@ -311,15 +324,19 @@ final class MonitorController {
     }
 
     /// O app veio para a frente com a captura caída. Sem código no iPhone este é o único gatilho certo.
-    func openedByDriver() {
-        guard waitingForUnlock, capture.canResume, ResumePolicy.allowsOnOpen(droppedAt: lastDropAt, now: .now)
-        else { return }
+    func openedByDriver(now: Date = .now) {
+        guard waitingForUnlock, capture.canResume,
+              ResumePolicy.allowsOnOpen(droppedAt: lastDropAt, byUser: lastDropByUser, now: now) else { return }
         tryResume()
     }
 
     /// Toque em "Captura parou": o app já está na frente, então o seletor do sistema funciona.
-    private func restartFromNotification() {
+    /// O mesmo toque deixa o app ativo, e aí `openedByDriver` já pode ter um religamento subindo (ou vai ter,
+    /// a ordem dos dois não é garantida). Abrir o seletor por cima mataria a tentativa sem registrar o resultado.
+    func restartFromNotification() {
         guard !isRunning else { return }
+        openedByDriver()
+        if capture.isResuming { pickerIfResumeFails = true; return }
         Task { await start() }
     }
 

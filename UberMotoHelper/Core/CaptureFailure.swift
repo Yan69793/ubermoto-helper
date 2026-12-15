@@ -15,7 +15,9 @@ enum CaptureFailure {
 
     private static func isStreamError(_ domain: String) -> Bool { domain.contains("SCStreamError") }
 
-    /// Encerrar pelo sistema é pedido de parar: o app não religa a captura contra a vontade de quem parou.
+    /// Encerrar pelo sistema é pedido de parar: abrir o app depois não religa a captura sozinho.
+    /// As tentativas antigas (3 s depois da queda e no desbloqueio) seguem iguais até a telemetria mostrar
+    /// qual código o bloqueio de tela devolve: se for este mesmo, cortá-las mataria o religamento.
     static func isUserStop(domain: String, code: Int) -> Bool {
         isStreamError(domain) && code == userStoppedCode
     }
@@ -33,8 +35,8 @@ enum ResumePolicy {
     /// Queda mais velha que isso é fim de turno: o motorista liga de novo pelo botão.
     static let maxDropAge: TimeInterval = 1_800
 
-    static func allowsOnOpen(droppedAt: Date?, now: Date) -> Bool {
-        guard let droppedAt else { return false }
+    static func allowsOnOpen(droppedAt: Date?, byUser: Bool, now: Date) -> Bool {
+        guard let droppedAt, !byUser else { return false }
         let age = now.timeIntervalSince(droppedAt)
         return age >= 0 && age < maxDropAge
     }
