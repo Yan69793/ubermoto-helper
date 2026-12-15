@@ -243,10 +243,11 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(pinned.current, o.destinationAddress)
     }
 
-    private final class RiskLog { var assessed: [String] = []; var offerAlerts = 0 }
+    private final class RiskLog { var assessed: [String] = []; var offerAlerts = 0; var offerRoutes = 0; var acceptedRoutes = 0 }
 
     /// "Rua B" fica dentro de uma área mapeada. O resto, fora. `gate` segura só a consulta de B.
-    private func riskMonitor(_ log: RiskLog, alerted: XCTestExpectation, gate: AsyncGate? = nil) -> MonitorController {
+    private func riskMonitor(_ log: RiskLog, alerted: XCTestExpectation, gate: AsyncGate? = nil,
+                             route: RouteAssessment? = nil) -> MonitorController {
         UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
         let monitor = MonitorController(dependencies: .init(
             notifyOffer: { _, _, _ in },
@@ -256,9 +257,11 @@ final class RideFollowTests: XCTestCase {
                 await gate?.wait()
                 return RiskAssessment(level: .inside(name: "Área Teste", bairro: "Bairro Teste"), approximate: false)
             },
-            assessRoute: { _, _ in nil },
+            assessRoute: { _, _ in route },
             notifyRisk: { risk, _ in if risk.level != .clear { log.offerAlerts += 1 } },
+            notifyRoute: { _, _, _ in log.offerRoutes += 1 },
             notifyAcceptedRisk: { risk, _ in if risk.level != .clear { alerted.fulfill() } },
+            notifyAcceptedRoute: { _, _, _ in log.acceptedRoutes += 1 },
             showPinned: { _, _ in },
             clearCaptureStopped: {}))
         monitor.attach(container.mainContext)
@@ -352,6 +355,19 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(log.offerAlerts, 0)
     }
 
+    /// Outra oferta, com outro valor e o mesmo destino, em menos de 60 s: é outra decisão e avisa de novo.
+    func testAnotherOfferToSameDestinationAlertsAgain() async throws {
+        let log = RiskLog(), accepted = expectation(description: "nenhuma foi aceita")
+        accepted.isInverted = true
+        let monitor = riskMonitor(log, alerted: accepted)
+        _ = try read(offer(7.02, to: "Rua B"), in: monitor)
+        try await settle { log.offerAlerts == 1 }
+        _ = try read(offer(9.5, to: "Rua B"), in: monitor)
+        try await settle { log.offerAlerts == 2 }
+        XCTAssertEqual(log.offerAlerts, 2)
+        await fulfillment(of: [accepted], timeout: 0.1)
+    }
+
     func testStopCancelsAcceptedRideCheck() async throws {
         let log = RiskLog(), gate = AsyncGate(), alerted = expectation(description: "nenhum alerta depois de Parar")
         alerted.isInverted = true
@@ -381,10 +397,34 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.routeLevel, "unverified")
     }
 
-    func testAcceptedRiskTitleIsDistinctAndIgnoredByParser() {
-        let title = NotificationService.riskTitle(accepted: true)
-        XCTAssertNotEqual(title, NotificationService.riskTitle(accepted: false))
-        XCTAssertTrue(OfferParser.isOwnLine(title))
+    private var routeThroughArea: RouteAssessment {
+        RouteAssessment(primary: .init(hits: [.init(name: "Área Dois", bairro: "Bairro Teste", inside: true, closestMeters: 0)],
+                                       sampleCount: 1, municipalCoverageVerified: true),
+                        alternative: nil, approximate: false)
+    }
+
+    func testAcceptedRouteAlertIsIdentified() async throws {
+        let log = RiskLog(), alerted = expectation(description: "alerta do destino")
+        let monitor = riskMonitor(log, alerted: alerted, route: routeThroughArea)
+        UserDefaults.standard.set(true, forKey: SettingsKeys.routeCheckEnabled)
+        let b = offer(7.02, to: "Rua B")
+        _ = try read(withoutDestination(b), in: monitor)
+        monitor.handleScreen(card(b, after: 5))
+        await fulfillment(of: [alerted], timeout: 30)
+        try await settle { log.acceptedRoutes > 0 }
+        XCTAssertEqual(log.acceptedRoutes, 1)
+        XCTAssertEqual(log.offerRoutes, 0)
+    }
+
+    func testAcceptedTitlesAreDistinctAndIgnoredByParser() throws {
+        let risk = NotificationService.riskTitle(accepted: true)
+        XCTAssertNotEqual(risk, NotificationService.riskTitle(accepted: false))
+        let route = try XCTUnwrap(NotificationService.routeBanner(routeThroughArea, excluding: nil, accepted: true)).title
+        XCTAssertNotEqual(route, try XCTUnwrap(NotificationService.routeBanner(routeThroughArea, excluding: nil)).title)
+        for title in [risk, route] {
+            XCTAssertTrue(title.hasPrefix("Corrida aceita"), title)
+            XCTAssertTrue(OfferParser.isOwnLine(title), title)
+        }
     }
 
     /// Guardada sem destino porque o cartão também veio sem. A releitura com endereço completa a mesma corrida.

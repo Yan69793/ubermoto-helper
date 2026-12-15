@@ -820,6 +820,7 @@ final class MonitorController {
         let generation = onCard ? riskGeneration : nil
         guard SettingsStore.riskAlertEnabled, let destination = offer.destinationAddress else { return }
         let pickup = offer.pickupAddress
+        let ride = offer.signature
         let wantsRoute = SettingsStore.routeCheckEnabled
         if wantsRoute, onCard { routeStatus = pickup == nil ? .noPickup : .checking }
         if wantsRoute, pickup == nil { saveToHistory(recordUID) { $0.setRoute(.noPickup) } }
@@ -847,7 +848,7 @@ final class MonitorController {
                 self.lastRisk = risk
                 self.lastRiskUnverified = risk == nil
             } else if !accepted { return }
-            if let risk, Self.zone(of: risk) == nil || self.isNewAlert("destino|" + destination) {
+            if let risk, Self.zone(of: risk) == nil || self.isNewAlert("destino|\(ride)|\(destination)") {
                 (accepted ? dependencies.notifyAcceptedRisk : dependencies.notifyRisk)(risk, SettingsStore.soundEnabled)
             }
 
@@ -859,7 +860,7 @@ final class MonitorController {
             self.saveToHistory(recordUID) { $0.setRoute(status) }
             if self.riskGeneration == generation { self.routeStatus = status } else if !accepted { return }
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
-            guard let route, !route.primary.entersAny || self.isNewAlert("rota|" + pickup + "|" + destination) else { return }
+            guard let route, !route.primary.entersAny || self.isNewAlert("rota|\(ride)|\(pickup)|\(destination)") else { return }
             (accepted ? dependencies.notifyAcceptedRoute : dependencies.notifyRoute)(route, Self.zone(of: risk),
                                                                                      SettingsStore.soundEnabled)
         }
@@ -872,8 +873,8 @@ final class MonitorController {
         return (name, bairro)
     }
 
-    /// O mesmo endereço, checado pela oferta e pelo aceite dela, avisa uma vez por minuto. Só vale texto idêntico:
-    /// repetir um aviso é melhor que calar o de outro lugar.
+    /// A mesma corrida, checada pela oferta e pelo aceite dela, avisa uma vez por minuto. Só vale com os mesmos números
+    /// e o mesmo texto de endereço: repetir um aviso é melhor que calar o de outra oferta.
     private func isNewAlert(_ key: String, now: Date = .now) -> Bool {
         recentAlerts = recentAlerts.filter { now.timeIntervalSince($0.value) < 60 }
         guard recentAlerts[key] == nil else { return false }
