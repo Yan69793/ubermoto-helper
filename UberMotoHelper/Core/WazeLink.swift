@@ -32,6 +32,14 @@ enum WazeLink {
         return URL(string: base + "?" + parts.joined(separator: "&"))
     }
 
+    /// O endereço da oferta traz número de porta? Se traz e a Apple devolveu só a rua, o ponto pode estar a
+    /// quilômetros (avenida comprida), então não serve para guiar direto. Na dúvida diz que sim: o custo é só
+    /// abrir o Waze na busca. CEP não conta.
+    static func hasHouseNumber(_ address: String) -> Bool {
+        address.range(of: #",\s*(?:n\S{0,2}\s*)?\d{1,5}(?!\d|-\d{3})|\s\d{1,5}(?=\s*(?:,|-\s|$))"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     /// Seis casas, ponto decimal em qualquer idioma do aparelho, sem "-0.000000".
     private static func coordinate(_ value: Double) -> String {
         let rounded = (value * 1_000_000).rounded() / 1_000_000

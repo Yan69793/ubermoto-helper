@@ -61,6 +61,9 @@ final class MonitorController {
         var requestAuthorization: @MainActor () async -> Void = {
             _ = await NotificationService.shared.requestAuthorization()
         }
+        var isAppActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+        /// Espera do religamento pedido pelo toque no aviso antes de abrir o seletor. Premissa, a medir.
+        var resumePatience: TimeInterval = 5
     }
 
     private(set) var state: ScreenCaptureService.State = .idle
@@ -112,6 +115,11 @@ final class MonitorController {
     @ObservationIgnored private var lastDropByUser = false
     /// O motorista tocou "Captura parou" com um religamento subindo: o seletor só abre se ele falhar.
     @ObservationIgnored private var pickerIfResumeFails = false
+    /// Sobe a cada toque no aviso: prazo de um toque antigo não mexe no religamento de outro.
+    @ObservationIgnored private var tapCount = 0
+    /// A tentativa dos 3 s só vale perto da queda. Se o iOS suspendeu o app no meio da espera, ela acordaria
+    /// horas depois, ao abrir o app, sem passar pela `ResumePolicy`.
+    private static let immediateResumeWindow: TimeInterval = 10
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
@@ -262,13 +270,17 @@ final class MonitorController {
         if !afterResume {
             lastDropAt = .now
             lastDropByUser = byUser
+            pickerIfResumeFails = false
             metrics.record(.streamDrop)
             drops.drop(at: .now, unlocked: UIApplication.shared.isProtectedDataAvailable)
         }
         if afterResume, pickerIfResumeFails {
             pickerIfResumeFails = false
-            Task { await start() }
-            return
+            // Se o motorista já voltou ao Uber, o seletor não apareceria: segue o aviso normal.
+            if dependencies.isAppActive() {
+                Task { await start() }
+                return
+            }
         }
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
@@ -291,7 +303,9 @@ final class MonitorController {
             // A espera curta dá tempo para isso. Se a tentativa falhar, o desbloqueio tenta outra vez.
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(3))
-                guard let self, self.waitingForUnlock, UIApplication.shared.isProtectedDataAvailable else { return }
+                guard let self, self.waitingForUnlock, UIApplication.shared.isProtectedDataAvailable,
+                      let droppedAt = self.lastDropAt,
+                      Date.now.timeIntervalSince(droppedAt) < Self.immediateResumeWindow else { return }
                 self.tryResume()
             }
         }
@@ -336,8 +350,17 @@ final class MonitorController {
     func restartFromNotification() {
         guard !isRunning else { return }
         openedByDriver()
-        if capture.isResuming { pickerIfResumeFails = true; return }
-        Task { await start() }
+        guard capture.isResuming else { Task { await start() }; return }
+        pickerIfResumeFails = true
+        tapCount += 1
+        let tap = tapCount
+        // `startCapture` não tem prazo próprio: sem isto, um que nunca volta deixaria o toque sem efeito.
+        Task { @MainActor [weak self, patience = dependencies.resumePatience] in
+            try? await Task.sleep(for: .seconds(patience))
+            guard let self, self.tapCount == tap, self.pickerIfResumeFails, !self.isRunning else { return }
+            self.pickerIfResumeFails = false
+            if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
+        }
     }
 
     /// `visible` = o app pode estar na tela (scenePhase diferente de .background). Nesse caso o OCR pausa,

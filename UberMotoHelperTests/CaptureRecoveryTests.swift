@@ -26,6 +26,7 @@ final class CaptureRecoveryTests: XCTestCase {
             onStateChange?(.failed("queda de teste"))
             onCaptureLost?(false, byUser)
         }
+        @MainActor func finishResume() { isResuming = false; onStateChange?(.running) }
         @MainActor func failResume() {
             isResuming = false
             canResume = true
@@ -34,11 +35,16 @@ final class CaptureRecoveryTests: XCTestCase {
         }
     }
 
-    private func make(_ capture: FakeCapture) -> MonitorController {
-        MonitorController(dependencies: .init(clearCaptureStopped: {}, notifyCaptureStopped: { _ in },
-                                              requestAuthorization: {}),
+    private func make(_ capture: FakeCapture, active: Bool = true, patience: TimeInterval = 60,
+                      onWarning: @escaping @MainActor (TimeInterval?) -> Void = { _ in }) -> MonitorController {
+        MonitorController(dependencies: .init(clearCaptureStopped: {}, notifyCaptureStopped: onWarning,
+                                              requestAuthorization: {}, isAppActive: { active },
+                                              resumePatience: patience),
                           capture: capture)
     }
+
+    /// Deixa rodar os `Task` que o controlador abriu na main antes de conferir que nada aconteceu.
+    private func settle() async { try? await Task.sleep(for: .milliseconds(100)) }
 
     func testOpeningAppAfterRecentDropResumesOnce() {
         let capture = FakeCapture()
@@ -89,8 +95,9 @@ final class CaptureRecoveryTests: XCTestCase {
             capture.drop()
             if activeFirst { monitor.openedByDriver(); monitor.restartFromNotification() }
             else { monitor.restartFromNotification(); monitor.openedByDriver() }
+            await settle()
             XCTAssertEqual(capture.resumes, 1)
-            XCTAssertEqual(capture.starts, 0)
+            XCTAssertEqual(capture.starts, 0, "o seletor não pode matar o religamento em curso")
 
             let picker = expectation(description: "seletor aberto")
             capture.onStart = { picker.fulfill() }
@@ -99,6 +106,43 @@ final class CaptureRecoveryTests: XCTestCase {
             XCTAssertEqual(capture.starts, 1)
             XCTAssertEqual(monitor.state, .picking)
         }
+    }
+
+    func testNotificationTapNeverOpensPickerWhenResumeWorks() async {
+        let capture = FakeCapture()
+        let monitor = make(capture, patience: 0.05)
+        capture.drop()
+        monitor.restartFromNotification()
+        capture.finishResume()
+        await settle()
+        await settle()
+        XCTAssertEqual(capture.starts, 0)
+        XCTAssertEqual(monitor.state, .running)
+    }
+
+    /// O motorista tocou o aviso e voltou ao Uber antes da falha: avisa de novo, sem seletor no fundo.
+    func testResumeFailureInBackgroundWarnsInsteadOfOpeningPicker() async {
+        let capture = FakeCapture()
+        var warnings: [TimeInterval?] = []
+        let monitor = make(capture, active: false, onWarning: { warnings.append($0) })
+        capture.drop()
+        monitor.restartFromNotification()
+        capture.failResume()
+        await settle()
+        XCTAssertEqual(capture.starts, 0)
+        XCTAssertEqual(warnings.count, 2)
+        XCTAssertEqual(warnings.last, .some(nil), "o aviso da falha sai na hora")
+    }
+
+    func testResumeThatNeverReturnsOpensPickerAfterPatience() async {
+        let capture = FakeCapture()
+        let monitor = make(capture, patience: 0.05)
+        let picker = expectation(description: "seletor aberto")
+        capture.onStart = { picker.fulfill() }
+        capture.drop()
+        monitor.restartFromNotification()
+        await fulfillment(of: [picker], timeout: 2)
+        XCTAssertEqual(capture.starts, 1)
     }
 
     func testNotificationTapOpensPickerWhenResumeIsNotAllowed() async {

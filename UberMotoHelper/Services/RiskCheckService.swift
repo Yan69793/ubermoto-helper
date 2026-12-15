@@ -67,6 +67,8 @@ final class RiskCheckService {
     private struct Geocoded {
         let coordinate: CLLocationCoordinate2D
         let approximate: Bool
+        /// A Apple achou a porta, não só a rua. Só o Waze usa: para a área de risco a rua já serve.
+        let hasNumber: Bool
         let locality: Locality
         var outsideRio: Bool { locality == .other }
     }
@@ -167,7 +169,7 @@ final class RiskCheckService {
     struct MapPoint: Equatable {
         let latitude: Double
         let longitude: Double
-        /// Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
+        /// Sem rua, sem cidade confirmada ou sem o número que o endereço pedia: o ponto pode não ser o endereço.
         let approximate: Bool
     }
 
@@ -177,7 +179,7 @@ final class RiskCheckService {
     func coordinate(for address: String) async -> MapPoint? {
         guard let g = await geocode(address) else { return nil }
         return MapPoint(latitude: g.coordinate.latitude, longitude: g.coordinate.longitude,
-                        approximate: g.approximate)
+                        approximate: g.approximate || (WazeLink.hasHouseNumber(address) && !g.hasNumber))
     }
 
     // MARK: Volta para casa
@@ -281,6 +283,7 @@ final class RiskCheckService {
             return .found(Geocoded(coordinate: placemark.coordinate,
                                    // Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
                                    approximate: placemark.thoroughfare == nil || placemark.locality == nil,
+                                   hasNumber: placemark.subThoroughfare != nil,
                                    locality: Self.locality(from: placemark.locality)))
         }
         geoInFlight[key] = task

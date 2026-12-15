@@ -13,6 +13,16 @@ final class WazeLinkTests: XCTestCase {
         return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
     }
 
+    func testHouseNumberDetection() {
+        for address in ["Avenida Teste, 1200 - Bairro", "Rua Teste, n 45", "Rua Teste, nº 45, Bairro",
+                        "Rua Teste 45 - Bairro", "Rua 7 de Teste, 55"] {
+            XCTAssertTrue(WazeLink.hasHouseNumber(address), address)
+        }
+        for address in ["Avenida Teste - Bairro", "Rua Teste, Bairro, 22000-000", "Rua 7 de Teste, Bairro", ""] {
+            XCTAssertFalse(WazeLink.hasHouseNumber(address), address)
+        }
+    }
+
     func testNavigateBuildsExactLink() {
         let url = WazeLink.navigate(latitude: -22.9068, longitude: -43.1729)
         XCTAssertEqual(url?.absoluteString,

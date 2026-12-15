@@ -9,6 +9,7 @@ struct MonitorView: View {
     @State private var diagnosticLines: [String] = []
     @State private var missedNoted = false
     @State private var wazeNote: String?
+    @State private var wazeBusy = false
 
     /// Destino da oferta mais recente, lido do histórico: sobrevive ao cartão do Uber sumir e ao app reabrir.
     @Query(OfferRecord.latest) private var latestRecords: [OfferRecord]
@@ -73,6 +74,7 @@ struct MonitorView: View {
                     Text("Busca em \(pickup)").font(.caption).foregroundStyle(.secondary)
                 }
                 wazeButtons(for: record)
+                    .onChange(of: record.date) { wazeNote = nil }      // nota da oferta anterior
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -93,6 +95,7 @@ struct MonitorView: View {
                         wazeButton("Destino no Waze", systemImage: "flag.checkered", address: destination)
                     }
                 }
+                if wazeBusy { Text("Procurando o endereço…").font(.caption).foregroundStyle(.secondary) }
                 if let wazeNote {
                     Text(wazeNote).font(.caption).foregroundStyle(.orange)
                 }
@@ -105,13 +108,15 @@ struct MonitorView: View {
     private func wazeButton(_ title: String, systemImage: String, address: String) -> some View {
         Button {
             wazeNote = nil
+            wazeBusy = true
             Task {
+                defer { wazeBusy = false }
                 switch await WazeLauncher.open(address: address) {
                 case .opened: break
                 case .openedBySearch:
                     wazeNote = "Waze aberto pela busca por texto. Confira o destino antes de iniciar."
                 case .failed:
-                    wazeNote = "Não consegui abrir o Waze. Confira se está instalado."
+                    wazeNote = "Não consegui abrir o Waze. Tente de novo com este app na tela e confira se o Waze está instalado."
                 }
             }
         } label: {
@@ -119,6 +124,7 @@ struct MonitorView: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
+        .disabled(wazeBusy)
     }
 
     private var startButton: some View {
