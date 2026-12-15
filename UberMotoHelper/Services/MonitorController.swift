@@ -474,7 +474,8 @@ final class MonitorController {
     private func remember(_ offer: ParsedOffer, id: UUID, at now: Date) {
         let read = ReadOffer(id: id, at: now, offer: offer)
         recentReads = Array((recentReads.filter { now.timeIntervalSince($0.at) < 900 } + [read]).suffix(30))
-        if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, card.offer.isSameRide(as: offer) {
+        if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, card.offer.isSameRide(as: offer),
+           !Self.otherPickup(card.offer, offer) {
             acceptedCard = nil
             applyAccept(completed(read, with: card.offer), at: card.at)
         }
@@ -558,7 +559,11 @@ final class MonitorController {
         if card.destinationAddress != nil, let exact = named.last(where: { $0.offer.isSameRide(as: card) }) {
             return applyAccept(exact, at: now)
         }
-        guard let read = named.last else { return applyAccept(completed(latest, with: card), at: now) }
+        guard let read = named.last else {
+            // Só há oferta sem destino, e de outro embarque: o cartão é de uma corrida que ainda não foi entregue.
+            guard !Self.otherPickup(card, latest.offer) else { acceptedCard = (card, now); return }
+            return applyAccept(completed(latest, with: card), at: now)
+        }
         let single = named.allSatisfy { a in named.allSatisfy { $0.offer.isReread(of: a.offer) } }
         guard single else {
             metrics.record(.ride("aceite lido na tela, ofertas parecidas"))
@@ -580,6 +585,12 @@ final class MonitorController {
         guard !recent(handledAccepts, { card.sameNumbers(as: $0) }),
               !recent(askedAccepts, { card.sameNumbers(as: $0) }) else { return }
         suggestAccept(latest, at: now)
+    }
+
+    /// Os dois embarques foram lidos e não são a mesma rua.
+    private static func otherPickup(_ a: ParsedOffer, _ b: ParsedOffer) -> Bool {
+        guard let x = a.pickupAddress, let y = b.pickupAddress else { return false }
+        return !ParsedOffer.similarStreet(x, y)
     }
 
     /// A oferta foi lida sem o destino e o cartão de aceite dela trouxe: o registro passa a ter o endereço.

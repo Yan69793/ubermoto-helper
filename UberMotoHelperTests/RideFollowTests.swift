@@ -288,6 +288,23 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(DestinationQueue.load().suggestion?.id, idB)
     }
 
+    /// O mesmo, com o cartão de B chegando antes da oferta B.
+    func testAcceptCardOfAnotherPickupWaitsForItsOffer() throws {
+        let monitor = makeMonitor(Pinned())
+        var blind = offer(7.02, to: "Rua A")
+        blind.destinationAddress = nil
+        let idA = try read(blind, in: monitor)
+        monitor.handleScreen(card(blind))
+        var b = offer(7.02, to: "Rua B")
+        b.pickupAddress = "Rua Margarida, Bairro, Rio de Janeiro"
+        monitor.handleScreen(card(b, after: 30))
+        XCTAssertNil(OfferRecord.record(uid: idA, in: container.mainContext)?.destinationAddress)
+        let idB = try read(b, in: monitor)
+        XCTAssertNil(OfferRecord.record(uid: idA, in: container.mainContext)?.destinationAddress)
+        XCTAssertEqual(DestinationQueue.load().current, idA)
+        XCTAssertEqual(DestinationQueue.load().suggestion?.id, idB)
+    }
+
     /// Duas ofertas iguais nos números: um quadro mal lido não troca a sugestão certa.
     func testBadFrameDoesNotReplaceGoodSuggestion() throws {
         let monitor = makeMonitor(Pinned())
