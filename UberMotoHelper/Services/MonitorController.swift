@@ -25,6 +25,32 @@ enum PendingAccepts {
 @Observable
 final class MonitorController {
 
+    /// Serviços chamados depois que uma oferta é lida. Os padrões são os serviços reais; a costura permite
+    /// testar respostas que chegam depois de Parar sem tocar na Central de Notificações nem na rede.
+    struct Dependencies {
+        var notifyOffer: @MainActor (OfferAnalysis, Bool, UUID?) -> Void = { analysis, sound, uid in
+            NotificationService.shared.notify(analysis, sound: sound, recordUID: uid)
+        }
+        var assessDestination: @MainActor (String) async -> RiskAssessment? = { destination in
+            await RiskCheckService.shared.assess(destination: destination)
+        }
+        var assessRoute: @MainActor (_ pickup: String, _ destination: String) async -> RouteAssessment? = { pickup, destination in
+            await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
+        }
+        var drive: @MainActor (_ origin: String, _ destination: String) async -> RiskCheckService.Drive? = { origin, destination in
+            await RiskCheckService.shared.drive(from: origin, to: destination)
+        }
+        var notifyRisk: @MainActor (RiskAssessment, Bool) -> Void = { risk, sound in
+            NotificationService.shared.notifyRisk(risk, sound: sound)
+        }
+        var notifyRoute: @MainActor (RouteAssessment, (name: String, bairro: String)?, Bool) -> Void = { route, zone, sound in
+            NotificationService.shared.notifyRoute(route, excluding: zone, sound: sound)
+        }
+        var notifyReturn: @MainActor (ReturnTrip, Bool) -> Void = { trip, sound in
+            NotificationService.shared.notifyReturn(trip, sound: sound)
+        }
+    }
+
     private(set) var state: ScreenCaptureService.State = .idle
     private(set) var lastAnalysis: OfferAnalysis?
     private(set) var lastAnalysisDate: Date?
@@ -60,6 +86,7 @@ final class MonitorController {
 
     private let capture = ScreenCaptureService()
     private let processor = FrameProcessor()
+    private let dependencies: Dependencies
     private var modelContext: ModelContext?
 
     // Religamento depois do bloqueio de tela.
@@ -88,7 +115,8 @@ final class MonitorController {
     /// Espera do aviso agendado na primeira queda. Cobre o desbloqueio rápido sem incomodar.
     private static let firstDropGrace: TimeInterval = 15
 
-    init() {
+    init(dependencies: Dependencies = Dependencies()) {
+        self.dependencies = dependencies
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
         capture.onStateChange = { [weak self] newState in self?.stateChanged(newState) }
         capture.onCaptureLost = { [weak self] afterResume in self?.captureLost(afterResume: afterResume) }
@@ -159,8 +187,19 @@ final class MonitorController {
     }
 
     func stop() {
+        // OCR, geocodificação e rotas podem terminar depois deste ponto: nenhum trabalho da sessão
+        // encerrada pode gravar, mudar o cartão ou avisar. A geração também invalida o vigia da rota.
+        processor.reset()
+        riskTask?.cancel()
+        riskTask = nil
+        riskGeneration += 1
+        returnTask?.cancel()
+        returnTask = nil
+        lastRisk = nil
+        lastRiskUnverified = false
+        routeStatus = .idle
+        returnStatus = .idle
         resetRecovery()
-        processor.reset()      // trabalho de OCR em voo não avisa nem alerta depois do Parar
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
         metrics.flush()
@@ -281,7 +320,7 @@ final class MonitorController {
         lastRecordUID = record?.uid
         lastAccepted = false
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-            NotificationService.shared.notify(analysis, sound: SettingsStore.soundEnabled, recordUID: record?.uid)
+            dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
         }
         checkRisk(of: analysis, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
@@ -294,14 +333,16 @@ final class MonitorController {
         guard let destination = analysis.offer.destinationAddress else { returnStatus = .idle; return }
         guard !home.isEmpty else { returnStatus = .noHome; return }
         returnStatus = .checking
+        let dependencies = self.dependencies
         returnTask = Task { @MainActor [weak self] in
-            let drive = await RiskCheckService.shared.drive(from: destination, to: home)
+            guard !Task.isCancelled else { return }
+            let drive = await dependencies.drive(destination, home)
             guard let self, !Task.isCancelled else { return }
             guard let drive else { self.returnStatus = .unverified; return }
             let trip = ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes, settings: settings)
             self.returnStatus = .done(trip)
             if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-                NotificationService.shared.notifyReturn(trip, sound: SettingsStore.soundEnabled)
+                dependencies.notifyReturn(trip, SettingsStore.soundEnabled)
             }
         }
     }
@@ -365,19 +406,21 @@ final class MonitorController {
             }
         }
 
+        let dependencies = self.dependencies
         riskTask = Task { @MainActor [weak self] in
-            let risk = await RiskCheckService.shared.assess(destination: destination)
+            guard !Task.isCancelled else { return }
+            let risk = await dependencies.assessDestination(destination)
             guard let self, !Task.isCancelled else { return }
             // O resultado pertence a ESTA oferta: grava no histórico mesmo que outra já tenha chegado.
             self.saveToHistory(recordUID) { $0.setRisk(risk) }
             guard self.riskGeneration == generation else { return }
             self.lastRisk = risk
             self.lastRiskUnverified = risk == nil
-            if let risk { NotificationService.shared.notifyRisk(risk, sound: SettingsStore.soundEnabled) }
+            if let risk { dependencies.notifyRisk(risk, SettingsStore.soundEnabled) }
 
             // Fase 2: o trajeto busca -> destino. O aviso do destino já saiu, a rota leva mais alguns segundos.
             guard wantsRoute, let pickup else { return }
-            let route = await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
+            let route = await dependencies.assessRoute(pickup, destination)
             guard !Task.isCancelled else { return }
             let status: RouteStatus = route.map { RouteStatus.done($0) } ?? .unverified
             self.saveToHistory(recordUID) { $0.setRoute(status) }
@@ -390,8 +433,7 @@ final class MonitorController {
             case .inside(let name, let bairro)?, .near(let name, let bairro, _)?: destinationZone = (name, bairro)
             default: break
             }
-            NotificationService.shared.notifyRoute(route, excluding: destinationZone,
-                                                   sound: SettingsStore.soundEnabled)
+            dependencies.notifyRoute(route, destinationZone, SettingsStore.soundEnabled)
         }
     }
 

@@ -1,0 +1,147 @@
+import XCTest
+@testable import UberMotoHelper
+
+/// Parar encerra a sessão inteira, inclusive consultas de mapa que ignoram o cancelamento e respondem tarde.
+@MainActor
+final class MonitorControllerStopTests: XCTestCase {
+
+    func testRiskFinishedAfterStopDoesNotNotify() async {
+        let saved = configure(home: "", risk: true, route: true)
+        defer { restore(saved) }
+        let gate = AsyncGate()
+        let started = expectation(description: "consulta de destino iniciada")
+        let unexpected = expectation(description: "nenhum alerta de destino depois de Parar")
+        unexpected.isInverted = true
+        let dependencies = MonitorController.Dependencies(
+            notifyOffer: { _, _, _ in },
+            assessDestination: { _ in
+                started.fulfill()
+                await gate.wait()
+                return RiskAssessment(level: .inside(name: "Área Teste", bairro: "Bairro Teste"),
+                                      approximate: false)
+            },
+            notifyRisk: { _, _ in unexpected.fulfill() }
+        )
+        let monitor = MonitorController(dependencies: dependencies)
+
+        monitor.handle(Self.output(pickup: nil, destination: "Destino Teste"), simulated: true)
+        await fulfillment(of: [started], timeout: 1)
+        XCTAssertEqual(monitor.routeStatus, .noPickup)
+
+        monitor.stop()
+        await gate.open()
+        await fulfillment(of: [unexpected], timeout: 0.2)
+
+        XCTAssertNil(monitor.lastRisk)
+        XCTAssertFalse(monitor.lastRiskUnverified)
+        XCTAssertEqual(monitor.routeStatus, .idle)
+    }
+
+    func testRouteFinishedAfterStopDoesNotNotify() async {
+        let saved = configure(home: "", risk: true, route: true)
+        defer { restore(saved) }
+        let gate = AsyncGate()
+        let started = expectation(description: "consulta de trajeto iniciada")
+        let unexpected = expectation(description: "nenhum alerta de trajeto depois de Parar")
+        unexpected.isInverted = true
+        let dependencies = MonitorController.Dependencies(
+            notifyOffer: { _, _, _ in },
+            assessDestination: { _ in nil },
+            assessRoute: { _, _ in
+                started.fulfill()
+                await gate.wait()
+                let hit = RiskZoneIndex.RouteRisk.Hit(name: "Área Teste", bairro: "Bairro Teste",
+                                                       inside: true, closestMeters: 0)
+                return RouteAssessment(primary: RiskZoneIndex.RouteRisk(hits: [hit], sampleCount: 1),
+                                       alternative: nil, approximate: false)
+            },
+            notifyRoute: { _, _, _ in unexpected.fulfill() }
+        )
+        let monitor = MonitorController(dependencies: dependencies)
+
+        monitor.handle(Self.output(pickup: "Busca Teste", destination: "Destino Teste"), simulated: true)
+        await fulfillment(of: [started], timeout: 1)
+        XCTAssertEqual(monitor.routeStatus, .checking)
+
+        monitor.stop()
+        await gate.open()
+        await fulfillment(of: [unexpected], timeout: 0.2)
+
+        XCTAssertEqual(monitor.routeStatus, .idle)
+    }
+
+    func testReturnFinishedAfterStopDoesNotNotify() async {
+        let saved = configure(home: "Casa Teste", risk: false, route: false)
+        defer { restore(saved) }
+        let gate = AsyncGate()
+        let started = expectation(description: "consulta de volta iniciada")
+        let unexpected = expectation(description: "nenhum aviso de volta depois de Parar")
+        unexpected.isInverted = true
+        let dependencies = MonitorController.Dependencies(
+            notifyOffer: { _, _, _ in },
+            drive: { _, _ in
+                started.fulfill()
+                await gate.wait()
+                return RiskCheckService.Drive(km: 4.2, minutes: 12)
+            },
+            notifyReturn: { _, _ in unexpected.fulfill() }
+        )
+        let monitor = MonitorController(dependencies: dependencies)
+
+        monitor.handle(Self.output(pickup: "Busca Teste", destination: "Destino Teste"), simulated: true)
+        await fulfillment(of: [started], timeout: 1)
+        XCTAssertEqual(monitor.returnStatus, .checking)
+
+        monitor.stop()
+        await gate.open()
+        await fulfillment(of: [unexpected], timeout: 0.2)
+
+        XCTAssertEqual(monitor.returnStatus, .idle)
+    }
+
+    private static func output(pickup: String?, destination: String?) -> FrameProcessor.Output {
+        var offer = ParsedOffer(fare: 7.02, pickupKm: 1.1, tripKm: 3.2, pickupMin: 4, tripMin: 9)
+        offer.pickupAddress = pickup
+        offer.destinationAddress = destination
+        return FrameProcessor.Output(offer: offer, rawText: "oferta de teste")
+    }
+
+    private func configure(home: String, risk: Bool, route: Bool) -> [(key: String, value: Any?)] {
+        let keys = [SettingsKeys.homeAddress, SettingsKeys.riskAlertEnabled, SettingsKeys.routeCheckEnabled]
+        let defaults = UserDefaults.standard
+        let saved = keys.map { (key: $0, value: defaults.object(forKey: $0)) }
+        SettingsStore.register()
+        defaults.set(home, forKey: SettingsKeys.homeAddress)
+        defaults.set(risk, forKey: SettingsKeys.riskAlertEnabled)
+        defaults.set(route, forKey: SettingsKeys.routeCheckEnabled)
+        return saved
+    }
+
+    private func restore(_ saved: [(key: String, value: Any?)]) {
+        let defaults = UserDefaults.standard
+        for item in saved {
+            if let value = item.value {
+                defaults.set(value, forKey: item.key)
+            } else {
+                defaults.removeObject(forKey: item.key)
+            }
+        }
+    }
+}
+
+/// Portão que também funciona se for aberto entre o início da espera e o registro da continuação.
+private actor AsyncGate {
+    private var opened = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func open() {
+        opened = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
