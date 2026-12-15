@@ -86,10 +86,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// Proximidade fica apenas no cartão.
     /// Regra do banner mais rígida que a da oferta: nenhum dígito, porque nome de área pode ter número
     /// e o banner capturado não pode virar tarifa nem perna. Título casa com OfferParser.ownLineMarkers.
-    func notifyRisk(_ risk: RiskAssessment, sound: Bool) {
+    func notifyRisk(_ risk: RiskAssessment, sound: Bool, accepted: Bool = false) {
         let name: String, bairro: String, title: String
         switch risk.level {
-        case .inside(let n, let b): (name, bairro, title) = (n, b, "Destino em área mapeada")
+        case .inside(let n, let b): (name, bairro, title) = (n, b, Self.riskTitle(accepted: accepted))
         case .near: return
         case .clear, .outsideCoverage: return
         }
@@ -107,11 +107,17 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// `accepted` = corrida já aceita, para o aviso não parecer da oferta que está na tela.
+    static func riskTitle(accepted: Bool) -> String {
+        accepted ? "Corrida aceita, destino em área mapeada" : "Destino em área mapeada"
+    }
+
     /// Alerta do trajeto. `excludingZone` = a área do destino, que já foi avisada. Mesma regra do banner:
     /// nenhum dígito (por isso "e outras" no lugar de uma contagem). Título e linhas casam com
     /// OfferParser.ownLineMarkers ("rota passa", "área de risco", "rota alternativa", "endereço aproximado").
-    func notifyRoute(_ route: RouteAssessment, excluding zone: (name: String, bairro: String)?, sound: Bool) {
-        guard !route.approximate, let banner = Self.routeBanner(route, excluding: zone) else { return }
+    func notifyRoute(_ route: RouteAssessment, excluding zone: (name: String, bairro: String)?, sound: Bool,
+                     accepted: Bool = false) {
+        guard !route.approximate, let banner = Self.routeBanner(route, excluding: zone, accepted: accepted) else { return }
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
@@ -126,7 +132,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// Texto do alerta de rota, puro para teste. nil = nada a avisar (rota limpa ou só a área do destino).
     /// A área do destino é excluída por nome E bairro: homônima em outro bairro continua avisando.
     static func routeBanner(_ route: RouteAssessment,
-                            excluding zone: (name: String, bairro: String)?) -> (title: String, body: String)? {
+                            excluding zone: (name: String, bairro: String)?,
+                            accepted: Bool = false) -> (title: String, body: String)? {
         let hits = route.primary.hits.filter { $0.inside && !(zone != nil && $0.name == zone?.name && $0.bairro == zone?.bairro) }
         guard !hits.isEmpty else { return nil }
         // Sem dígito, sem vazio e sem repetição ("Vila 1" e "Vila 2" viram a mesma "Vila").
@@ -137,7 +144,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         if all.count > shown.count { body += " e outras" }
         if !route.notes.isEmpty { body += "\n" + route.notes }
         if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
-        let title = "Rota passa por área mapeada"
+        let title = accepted ? "Corrida aceita, rota passa por área mapeada" : "Rota passa por área mapeada"
         return (title, body)
     }
 

@@ -243,19 +243,22 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(pinned.current, o.destinationAddress)
     }
 
-    private final class RiskLog { var assessed: [String] = [] }
+    private final class RiskLog { var assessed: [String] = []; var offerAlerts = 0 }
 
-    /// "Rua B" fica dentro de uma área mapeada. O resto, fora.
-    private func riskMonitor(_ log: RiskLog, alerted: XCTestExpectation) -> MonitorController {
+    /// "Rua B" fica dentro de uma área mapeada. O resto, fora. `gate` segura só a consulta de B.
+    private func riskMonitor(_ log: RiskLog, alerted: XCTestExpectation, gate: AsyncGate? = nil) -> MonitorController {
         UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
         let monitor = MonitorController(dependencies: .init(
             notifyOffer: { _, _, _ in },
             assessDestination: { destination in
                 log.assessed.append(destination)
-                return RiskAssessment(level: destination.hasPrefix("Rua B,") ? .inside(name: "Área Teste", bairro: "Bairro Teste") : .clear,
-                                      approximate: false)
+                guard destination.hasPrefix("Rua B,") else { return RiskAssessment(level: .clear, approximate: false) }
+                await gate?.wait()
+                return RiskAssessment(level: .inside(name: "Área Teste", bairro: "Bairro Teste"), approximate: false)
             },
-            notifyRisk: { risk, _ in if risk.level != .clear { alerted.fulfill() } },
+            assessRoute: { _, _ in nil },
+            notifyRisk: { risk, _ in if risk.level != .clear { log.offerAlerts += 1 } },
+            notifyAcceptedRisk: { risk, _ in if risk.level != .clear { alerted.fulfill() } },
             showPinned: { _, _ in },
             clearCaptureStopped: {}))
         monitor.attach(container.mainContext)
@@ -268,6 +271,10 @@ final class RideFollowTests: XCTestCase {
         return blind
     }
 
+    private func settle(_ condition: () -> Bool) async throws {
+        for _ in 0..<1_500 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
     /// O endereço só apareceu no cartão de aceite: a área de risco é conferida nessa hora, uma vez.
     func testLateAddressChecksRisk() async throws {
         let log = RiskLog(), alerted = expectation(description: "alerta do destino")
@@ -275,12 +282,14 @@ final class RideFollowTests: XCTestCase {
         let o = offer(7.02, to: "Rua B")
         let id = try read(withoutDestination(o), in: monitor)
         XCTAssertTrue(log.assessed.isEmpty)
+        XCTAssertEqual(monitor.returnStatus, .idle)
         monitor.handleScreen(card(o, after: 5))
         monitor.handleScreen(card(o, after: 8))
         await fulfillment(of: [alerted], timeout: 30)
         XCTAssertEqual(log.assessed.count, 1)
         XCTAssertEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
         XCTAssertEqual(monitor.lastAnalysis?.offer.destinationAddress, o.destinationAddress)
+        XCTAssertEqual(monitor.returnStatus, .noHome, "a volta também foi refeita")
         XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.riskLevel, "inside")
     }
 
@@ -296,7 +305,7 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
     }
 
-    /// C já ocupa o cartão: o alerta de B sai e o resultado de C continua sendo o de C.
+    /// C já ocupa o cartão: o alerta de B sai como corrida aceita e o resultado de C continua sendo o de C.
     func testLateRiskOfEarlierRideKeepsCardOfNewest() async throws {
         let log = RiskLog(), alerted = expectation(description: "alerta do destino de B")
         let monitor = riskMonitor(log, alerted: alerted)
@@ -305,9 +314,77 @@ final class RideFollowTests: XCTestCase {
         _ = try read(c, in: monitor)
         monitor.handleScreen(card(b, after: 5))
         await fulfillment(of: [alerted], timeout: 30)
+        try await settle { monitor.lastRisk != nil }
         XCTAssertEqual(OfferRecord.record(uid: idB, in: container.mainContext)?.riskLevel, "inside")
         XCTAssertEqual(monitor.lastAnalysis?.offer.destinationAddress, c.destinationAddress)
-        XCTAssertNotEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
+        XCTAssertEqual(monitor.lastRisk?.level, .clear)
+        XCTAssertEqual(log.offerAlerts, 0)
+    }
+
+    /// C chega com a consulta de B em curso: o alerta de B não se perde e não vai para o cartão de C.
+    func testNewOfferDoesNotCancelAcceptedRideCheck() async throws {
+        let log = RiskLog(), gate = AsyncGate(), alerted = expectation(description: "alerta do destino de B")
+        let monitor = riskMonitor(log, alerted: alerted, gate: gate)
+        let b = offer(7.02, to: "Rua B")
+        let idB = try read(withoutDestination(b), in: monitor)
+        monitor.handleScreen(card(b, after: 5))
+        try await settle { log.assessed.count == 1 }
+        _ = try read(offer(20, to: "Rua C"), in: monitor)
+        try await settle { monitor.lastRisk != nil }
+        await gate.open()
+        await fulfillment(of: [alerted], timeout: 30)
+        XCTAssertEqual(OfferRecord.record(uid: idB, in: container.mainContext)?.riskLevel, "inside")
+        XCTAssertEqual(monitor.lastRisk?.level, .clear)
+    }
+
+    /// A oferta completa de B entregue logo depois do cartão não repete o aviso.
+    func testSameDestinationAlertsOnce() async throws {
+        let log = RiskLog(), alerted = expectation(description: "um alerta só")
+        let monitor = riskMonitor(log, alerted: alerted)
+        let b = offer(7.02, to: "Rua B")
+        _ = try read(withoutDestination(b), in: monitor)
+        monitor.handleScreen(card(b, after: 5))
+        await fulfillment(of: [alerted], timeout: 30)
+        _ = try read(b, in: monitor)
+        try await settle { monitor.lastRisk != nil }
+        XCTAssertEqual(log.assessed.count, 2)
+        XCTAssertEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"), "o cartão continua mostrando")
+        XCTAssertEqual(log.offerAlerts, 0)
+    }
+
+    func testStopCancelsAcceptedRideCheck() async throws {
+        let log = RiskLog(), gate = AsyncGate(), alerted = expectation(description: "nenhum alerta depois de Parar")
+        alerted.isInverted = true
+        let monitor = riskMonitor(log, alerted: alerted, gate: gate)
+        let b = offer(7.02, to: "Rua B")
+        let id = try read(withoutDestination(b), in: monitor)
+        monitor.handleScreen(card(b, after: 5))
+        try await settle { log.assessed.count == 1 }
+        monitor.stop()
+        await gate.open()
+        await fulfillment(of: [alerted], timeout: 0.5)
+        XCTAssertNil(OfferRecord.record(uid: id, in: container.mainContext)?.riskLevel)
+        XCTAssertTrue(monitor.lastRiskUnverified)
+    }
+
+    /// O trajeto da corrida aceita também é conferido, e sem resposta fica "não verificado".
+    func testLateAddressChecksRoute() async throws {
+        let log = RiskLog(), alerted = expectation(description: "alerta do destino")
+        let monitor = riskMonitor(log, alerted: alerted)
+        UserDefaults.standard.set(true, forKey: SettingsKeys.routeCheckEnabled)
+        let b = offer(7.02, to: "Rua B")
+        let id = try read(withoutDestination(b), in: monitor)
+        monitor.handleScreen(card(b, after: 5))
+        await fulfillment(of: [alerted], timeout: 30)
+        try await settle { monitor.routeStatus == .unverified }
+        XCTAssertEqual(monitor.routeStatus, .unverified)
+        XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.routeLevel, "unverified")
+    }
+
+    func testAcceptedRiskTitleIsDistinctAndIgnoredByParser() {
+        let title = NotificationService.riskTitle(accepted: true)
+        XCTAssertNotEqual(title, NotificationService.riskTitle(accepted: false))
+        XCTAssertTrue(OfferParser.isOwnLine(title))
     }
 
     /// Guardada sem destino porque o cartão também veio sem. A releitura com endereço completa a mesma corrida.

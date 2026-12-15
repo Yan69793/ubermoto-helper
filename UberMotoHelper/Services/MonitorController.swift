@@ -46,6 +46,13 @@ final class MonitorController {
         var notifyRoute: @MainActor (RouteAssessment, (name: String, bairro: String)?, Bool) -> Void = { route, zone, sound in
             NotificationService.shared.notifyRoute(route, excluding: zone, sound: sound)
         }
+        /// Corrida aceita cujo destino só apareceu depois. O aviso diz isso, para não parecer da oferta que está na tela.
+        var notifyAcceptedRisk: @MainActor (RiskAssessment, Bool) -> Void = { risk, sound in
+            NotificationService.shared.notifyRisk(risk, sound: sound, accepted: true)
+        }
+        var notifyAcceptedRoute: @MainActor (RouteAssessment, (name: String, bairro: String)?, Bool) -> Void = { route, zone, sound in
+            NotificationService.shared.notifyRoute(route, excluding: zone, sound: sound, accepted: true)
+        }
         var notifyReturn: @MainActor (ReturnTrip, Bool) -> Void = { trip, sound in
             NotificationService.shared.notifyReturn(trip, sound: sound)
         }
@@ -259,8 +266,9 @@ final class MonitorController {
         riskTask?.cancel()
         riskTask = nil
         riskGeneration += 1
-        lateRiskTasks.forEach { $0.cancel() }
-        lateRiskTasks = []
+        acceptedRiskTasks.forEach { $0.cancel() }
+        acceptedRiskTasks = []
+        recentAlerts = [:]
         returnTask?.cancel()
         returnTask = nil
         // O cartão da última oferta continua na tela, então o alerta que já saiu continua com ele: apagar
@@ -458,7 +466,7 @@ final class MonitorController {
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
             dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
         }
-        checkRisk(of: analysis, recordUID: record?.uid)
+        checkRisk(of: output.offer, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
         // Por último: o cartão de aceite pode completar o destino desta oferta e refazer a checagem de risco.
         if let uid = record?.uid { remember(output.offer, id: uid, at: record?.date ?? .now) }
@@ -604,21 +612,20 @@ final class MonitorController {
         offer.pickupAddress = offer.pickupAddress ?? card.pickupAddress
         let full = ReadOffer(id: read.id, at: read.at, offer: offer)
         recentReads = recentReads.map { $0.id == read.id ? full : $0 }
-        if fillAddress(of: read.id, from: offer) { checkLateRisk(of: read.id, offer: offer) }
+        fillAddress(of: read.id, from: offer)
         return full
     }
 
-    /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda. Devolve true se preencheu.
-    @discardableResult
-    private func fillAddress(of id: UUID, from offer: ParsedOffer) -> Bool {
+    /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda.
+    private func fillAddress(of id: UUID, from offer: ParsedOffer) {
         guard let modelContext, let destination = offer.destinationAddress,
-              let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return false }
+              let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
         record.destinationAddress = destination
         record.pickupAddress = record.pickupAddress ?? offer.pickupAddress
         try? modelContext.save()
         let slots = DestinationQueue.load().slots
         if slots.current == id || slots.next == id { queueChanged() }
-        return true
+        checkLateDestination(of: id, offer: offer)
     }
 
     /// Os números são iguais e a guardada não tem destino. Decide o embarque. Sem ele, só vale se ela nem começou.
@@ -662,7 +669,7 @@ final class MonitorController {
         // Guardada sem destino e relida com ele: completa a que já está na fila, se não pode ser outra corrida.
         if read.offer.destinationAddress != nil, let kept = queued(like: read), kept.offer.destinationAddress == nil {
             guard isSamePickup(kept, read) else { return suggestAccept(read, at: now) }
-            fillAddress(of: kept.id, from: read.offer)      // o risco deste endereço já foi visto na releitura
+            fillAddress(of: kept.id, from: read.offer)
         }
         if let index = handledAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
             handledAccepts[index].at = now
@@ -799,25 +806,27 @@ final class MonitorController {
     /// Avisa de novo só se o destino estiver dentro ou perto, mesmo para oferta vermelha: segurança
     /// não depende de a corrida compensar.
     /// `recordUID` = registro do histórico desta oferta, onde o resultado fica guardado (nil em oferta simulada).
-    private func checkRisk(of analysis: OfferAnalysis, recordUID: UUID?) {
-        riskPending = false
-        lastRisk = nil
-        lastRiskUnverified = false
-        routeStatus = .idle
-        // Cada oferta abre uma geração nova e cancela a checagem anterior. Resultado de geração velha é
-        // descartado, o que também impede aviso em dobro se a mesma oferta for relida pelo OCR.
-        riskTask?.cancel()
-        riskGeneration += 1
-        let generation = riskGeneration
-        guard SettingsStore.riskAlertEnabled, let destination = analysis.offer.destinationAddress else { return }
-        let pickup = analysis.offer.pickupAddress
+    private func checkRisk(of offer: ParsedOffer, recordUID: UUID?, accepted: Bool = false, onCard: Bool = true) {
+        // Cada oferta abre uma geração nova e cancela a checagem anterior. Resultado de geração velha não muda o
+        // cartão, o que também impede aviso em dobro se a mesma oferta for relida pelo OCR.
+        if onCard {
+            riskPending = false
+            lastRisk = nil
+            lastRiskUnverified = false
+            routeStatus = .idle
+            riskTask?.cancel()
+            riskGeneration += 1
+        }
+        let generation = onCard ? riskGeneration : nil
+        guard SettingsStore.riskAlertEnabled, let destination = offer.destinationAddress else { return }
+        let pickup = offer.pickupAddress
         let wantsRoute = SettingsStore.routeCheckEnabled
-        if wantsRoute { routeStatus = pickup == nil ? .noPickup : .checking }
+        if wantsRoute, onCard { routeStatus = pickup == nil ? .noPickup : .checking }
         if wantsRoute, pickup == nil { saveToHistory(recordUID) { $0.setRoute(.noPickup) } }
 
         // Vigia: nem a geocodificação nem o MKDirections têm timeout próprio. Passou do prazo, o cartão
         // deixa de dizer "conferindo". Se a resposta chegar depois, ela ainda atualiza o cartão.
-        if wantsRoute, pickup != nil {
+        if wantsRoute, pickup != nil, onCard {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(Self.routeCheckDeadline))
                 guard let self, self.riskGeneration == generation, self.routeStatus == .checking else { return }
@@ -826,18 +835,21 @@ final class MonitorController {
         }
 
         let dependencies = self.dependencies
-        riskPending = true
-        riskTask = Task { @MainActor [weak self] in
+        if onCard { riskPending = true }
+        let task = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
             let risk = await dependencies.assessDestination(destination)
             guard let self, !Task.isCancelled else { return }
             // O resultado pertence a ESTA oferta: grava no histórico mesmo que outra já tenha chegado.
             self.saveToHistory(recordUID) { $0.setRisk(risk) }
-            guard self.riskGeneration == generation else { return }
-            self.riskPending = false
-            self.lastRisk = risk
-            self.lastRiskUnverified = risk == nil
-            if let risk { dependencies.notifyRisk(risk, SettingsStore.soundEnabled) }
+            if self.riskGeneration == generation {
+                self.riskPending = false
+                self.lastRisk = risk
+                self.lastRiskUnverified = risk == nil
+            } else if !accepted { return }
+            if let risk, Self.zone(of: risk) == nil || self.isNewAlert("destino|" + destination) {
+                (accepted ? dependencies.notifyAcceptedRisk : dependencies.notifyRisk)(risk, SettingsStore.soundEnabled)
+            }
 
             // Fase 2: o trajeto busca -> destino. O aviso do destino já saiu, a rota leva mais alguns segundos.
             guard wantsRoute, let pickup else { return }
@@ -845,12 +857,14 @@ final class MonitorController {
             guard !Task.isCancelled else { return }
             let status: RouteStatus = route.map { RouteStatus.done($0) } ?? .unverified
             self.saveToHistory(recordUID) { $0.setRoute(status) }
-            guard self.riskGeneration == generation else { return }
-            guard let route else { self.routeStatus = .unverified; return }
-            self.routeStatus = .done(route)
+            if self.riskGeneration == generation { self.routeStatus = status } else if !accepted { return }
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
-            dependencies.notifyRoute(route, Self.zone(of: risk), SettingsStore.soundEnabled)
+            guard let route, !route.primary.entersAny || self.isNewAlert("rota|" + pickup + "|" + destination) else { return }
+            (accepted ? dependencies.notifyAcceptedRoute : dependencies.notifyRoute)(route, Self.zone(of: risk),
+                                                                                     SettingsStore.soundEnabled)
         }
+        // A corrida aceita não perde a checagem porque chegou outra oferta. Só Parar cancela.
+        if accepted { acceptedRiskTasks.append(task) } else { riskTask = task }
     }
 
     private static func zone(of risk: RiskAssessment?) -> (name: String, bairro: String)? {
@@ -858,34 +872,26 @@ final class MonitorController {
         return (name, bairro)
     }
 
-    /// O destino só apareceu no cartão de aceite: a oferta tinha passado sem checagem de risco.
-    private func checkLateRisk(of id: UUID, offer: ParsedOffer) {
-        if id == lastRecordUID {
-            var analysis = OfferCalculator.analyze(offer, settings: SettingsStore.current())
+    /// O mesmo endereço, checado pela oferta e pelo aceite dela, avisa uma vez por minuto. Só vale texto idêntico:
+    /// repetir um aviso é melhor que calar o de outro lugar.
+    private func isNewAlert(_ key: String, now: Date = .now) -> Bool {
+        recentAlerts = recentAlerts.filter { now.timeIntervalSince($0.value) < 60 }
+        guard recentAlerts[key] == nil else { return false }
+        recentAlerts[key] = now
+        return true
+    }
+
+    /// O destino só apareceu depois da oferta: ela tinha passado sem checagem de risco e sem a volta para casa.
+    private func checkLateDestination(of id: UUID, offer: ParsedOffer) {
+        let onCard = id == lastRecordUID
+        if onCard {
+            let settings = SettingsStore.current()
+            var analysis = OfferCalculator.analyze(offer, settings: settings)
             analysis.chained = lastAnalysis?.chained
             lastAnalysis = analysis
-            checkRisk(of: analysis, recordUID: id)
-            return
+            checkReturn(of: analysis, settings: settings)
         }
-        // Outra oferta já ocupa o cartão: avisa e grava no histórico sem mexer na checagem dela.
-        guard SettingsStore.riskAlertEnabled, let destination = offer.destinationAddress else { return }
-        let wantsRoute = SettingsStore.routeCheckEnabled
-        let pickup = offer.pickupAddress
-        let dependencies = self.dependencies
-        lateRiskTasks.append(Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
-            let risk = await dependencies.assessDestination(destination)
-            guard let self, !Task.isCancelled else { return }
-            self.saveToHistory(id) { $0.setRisk(risk) }
-            if let risk { dependencies.notifyRisk(risk, SettingsStore.soundEnabled) }
-            guard wantsRoute else { return }
-            guard let pickup else { self.saveToHistory(id) { $0.setRoute(.noPickup) }; return }
-            let route = await dependencies.assessRoute(pickup, destination)
-            guard !Task.isCancelled else { return }
-            let status: RouteStatus = route.map { RouteStatus.done($0) } ?? .unverified
-            self.saveToHistory(id) { $0.setRoute(status) }
-            if let route { dependencies.notifyRoute(route, Self.zone(of: risk), SettingsStore.soundEnabled) }
-        })
+        checkRisk(of: offer, recordUID: id, accepted: true, onCard: onCard)
     }
 
     /// Aplica `change` ao registro da oferta e salva. Sem registro (oferta simulada) ou sem banco, não faz nada.
@@ -897,8 +903,9 @@ final class MonitorController {
 
     @ObservationIgnored private var riskTask: Task<Void, Never>?
     @ObservationIgnored private var riskGeneration = 0
-    /// Checagens de destino que chegou depois da oferta. Parar cancela todas.
-    @ObservationIgnored private var lateRiskTasks: [Task<Void, Never>] = []
+    /// Checagens de corrida aceita. Outra oferta não as cancela, só Parar.
+    @ObservationIgnored private var acceptedRiskTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var recentAlerts: [String: Date] = [:]
     /// A consulta do destino da última oferta ainda não voltou.
     @ObservationIgnored private var riskPending = false
     /// Segundos até o cartão desistir de "conferindo o trajeto". Premissa minha, a confirmar no aparelho.

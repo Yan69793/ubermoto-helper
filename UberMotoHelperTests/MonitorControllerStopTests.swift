@@ -175,7 +175,7 @@ final class MonitorControllerStopTests: XCTestCase {
 }
 
 /// Portão que também funciona se for aberto entre o início da espera e o registro da continuação.
-private actor AsyncGate {
+actor AsyncGate {
     private var opened = false
     private var continuation: CheckedContinuation<Void, Never>?
 

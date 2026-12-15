@@ -235,7 +235,8 @@ final class FrameProcessorPipelineTests: XCTestCase {
         processor.degradedSeconds = { Date().timeIntervalSince(start) }
         processor.stuckAlertAfter = 0.6
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(Self.patience) { collector.stuck == 1 })
+        // Menos que os 20 s padrão: com mais, o teste passaria mesmo se o prazo curto fosse ignorado.
+        XCTAssertTrue(waitFor(15) { collector.stuck == 1 })
         XCTAssertEqual(reader.calls, 1, "o alerta não depende de nova leitura")
     }
 
