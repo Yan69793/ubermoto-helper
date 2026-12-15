@@ -8,7 +8,7 @@ final class RideFollowTests: XCTestCase {
     private var container: ModelContainer!
     private var savedDefaults: [(String, Any?)] = []
     private let keys = [DestinationQueue.key, RideTiming.key, SettingsKeys.followRide, SettingsKeys.pinnedNotice,
-                        SettingsKeys.riskAlertEnabled, SettingsKeys.homeAddress, SettingsKeys.addressRetentionHours]
+                        SettingsKeys.riskAlertEnabled, SettingsKeys.routeCheckEnabled, SettingsKeys.homeAddress, SettingsKeys.addressRetentionHours]
 
     override func setUp() async throws {
         SettingsStore.register()
@@ -16,6 +16,7 @@ final class RideFollowTests: XCTestCase {
         savedDefaults = keys.map { ($0, defaults.object(forKey: $0)) }
         keys.forEach { defaults.removeObject(forKey: $0) }
         defaults.set(false, forKey: SettingsKeys.riskAlertEnabled)
+        defaults.set(false, forKey: SettingsKeys.routeCheckEnabled)
         container = try ModelContainer(for: OfferRecord.self, TripRecord.self,
                                        configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     }
@@ -240,6 +241,73 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(DestinationQueue.load().current, id)
         XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.destinationAddress, o.destinationAddress)
         XCTAssertEqual(pinned.current, o.destinationAddress)
+    }
+
+    private final class RiskLog { var assessed: [String] = [] }
+
+    /// "Rua B" fica dentro de uma área mapeada. O resto, fora.
+    private func riskMonitor(_ log: RiskLog, alerted: XCTestExpectation) -> MonitorController {
+        UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
+        let monitor = MonitorController(dependencies: .init(
+            notifyOffer: { _, _, _ in },
+            assessDestination: { destination in
+                log.assessed.append(destination)
+                return RiskAssessment(level: destination.hasPrefix("Rua B,") ? .inside(name: "Área Teste", bairro: "Bairro Teste") : .clear,
+                                      approximate: false)
+            },
+            notifyRisk: { risk, _ in if risk.level != .clear { alerted.fulfill() } },
+            showPinned: { _, _ in },
+            clearCaptureStopped: {}))
+        monitor.attach(container.mainContext)
+        return monitor
+    }
+
+    private func withoutDestination(_ o: ParsedOffer) -> ParsedOffer {
+        var blind = o
+        blind.destinationAddress = nil
+        return blind
+    }
+
+    /// O endereço só apareceu no cartão de aceite: a área de risco é conferida nessa hora, uma vez.
+    func testLateAddressChecksRisk() async throws {
+        let log = RiskLog(), alerted = expectation(description: "alerta do destino")
+        let monitor = riskMonitor(log, alerted: alerted)
+        let o = offer(7.02, to: "Rua B")
+        let id = try read(withoutDestination(o), in: monitor)
+        XCTAssertTrue(log.assessed.isEmpty)
+        monitor.handleScreen(card(o, after: 5))
+        monitor.handleScreen(card(o, after: 8))
+        await fulfillment(of: [alerted], timeout: 30)
+        XCTAssertEqual(log.assessed.count, 1)
+        XCTAssertEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
+        XCTAssertEqual(monitor.lastAnalysis?.offer.destinationAddress, o.destinationAddress)
+        XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.riskLevel, "inside")
+    }
+
+    /// O cartão de aceite chega à main antes da oferta do mesmo quadro: a checagem não pode ser apagada pela oferta.
+    func testLateAddressChecksRiskWhenCardComesFirst() async throws {
+        let log = RiskLog(), alerted = expectation(description: "alerta do destino")
+        let monitor = riskMonitor(log, alerted: alerted)
+        let o = offer(7.02, to: "Rua B")
+        monitor.handleScreen(card(o))
+        let id = try read(withoutDestination(o), in: monitor)
+        await fulfillment(of: [alerted], timeout: 30)
+        XCTAssertEqual(DestinationQueue.load().current, id)
+        XCTAssertEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
+    }
+
+    /// C já ocupa o cartão: o alerta de B sai e o resultado de C continua sendo o de C.
+    func testLateRiskOfEarlierRideKeepsCardOfNewest() async throws {
+        let log = RiskLog(), alerted = expectation(description: "alerta do destino de B")
+        let monitor = riskMonitor(log, alerted: alerted)
+        let b = offer(7.02, to: "Rua B"), c = offer(20, to: "Rua C")
+        let idB = try read(withoutDestination(b), in: monitor)
+        _ = try read(c, in: monitor)
+        monitor.handleScreen(card(b, after: 5))
+        await fulfillment(of: [alerted], timeout: 30)
+        XCTAssertEqual(OfferRecord.record(uid: idB, in: container.mainContext)?.riskLevel, "inside")
+        XCTAssertEqual(monitor.lastAnalysis?.offer.destinationAddress, c.destinationAddress)
+        XCTAssertNotEqual(monitor.lastRisk?.level, .inside(name: "Área Teste", bairro: "Bairro Teste"))
     }
 
     /// Guardada sem destino porque o cartão também veio sem. A releitura com endereço completa a mesma corrida.

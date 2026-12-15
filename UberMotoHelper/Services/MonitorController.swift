@@ -259,6 +259,8 @@ final class MonitorController {
         riskTask?.cancel()
         riskTask = nil
         riskGeneration += 1
+        lateRiskTasks.forEach { $0.cancel() }
+        lateRiskTasks = []
         returnTask?.cancel()
         returnTask = nil
         // O cartão da última oferta continua na tela, então o alerta que já saiu continua com ele: apagar
@@ -453,12 +455,13 @@ final class MonitorController {
         }
         lastRecordUID = record?.uid
         lastAccepted = false
-        if let uid = record?.uid { remember(output.offer, id: uid, at: record?.date ?? .now) }
         if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
             dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
         }
         checkRisk(of: analysis, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
+        // Por último: o cartão de aceite pode completar o destino desta oferta e refazer a checagem de risco.
+        if let uid = record?.uid { remember(output.offer, id: uid, at: record?.date ?? .now) }
     }
 
     /// Única limpeza por prazo. Corrida que vence leva junto o endereço que estava na Central.
@@ -601,19 +604,21 @@ final class MonitorController {
         offer.pickupAddress = offer.pickupAddress ?? card.pickupAddress
         let full = ReadOffer(id: read.id, at: read.at, offer: offer)
         recentReads = recentReads.map { $0.id == read.id ? full : $0 }
-        fillAddress(of: read.id, from: offer)
+        if fillAddress(of: read.id, from: offer) { checkLateRisk(of: read.id, offer: offer) }
         return full
     }
 
-    /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda.
-    private func fillAddress(of id: UUID, from offer: ParsedOffer) {
+    /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda. Devolve true se preencheu.
+    @discardableResult
+    private func fillAddress(of id: UUID, from offer: ParsedOffer) -> Bool {
         guard let modelContext, let destination = offer.destinationAddress,
-              let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
+              let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return false }
         record.destinationAddress = destination
         record.pickupAddress = record.pickupAddress ?? offer.pickupAddress
         try? modelContext.save()
         let slots = DestinationQueue.load().slots
         if slots.current == id || slots.next == id { queueChanged() }
+        return true
     }
 
     /// Os números são iguais e a guardada não tem destino. Decide o embarque. Sem ele, só vale se ela nem começou.
@@ -657,7 +662,7 @@ final class MonitorController {
         // Guardada sem destino e relida com ele: completa a que já está na fila, se não pode ser outra corrida.
         if read.offer.destinationAddress != nil, let kept = queued(like: read), kept.offer.destinationAddress == nil {
             guard isSamePickup(kept, read) else { return suggestAccept(read, at: now) }
-            fillAddress(of: kept.id, from: read.offer)
+            fillAddress(of: kept.id, from: read.offer)      // o risco deste endereço já foi visto na releitura
         }
         if let index = handledAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
             handledAccepts[index].at = now
@@ -844,13 +849,43 @@ final class MonitorController {
             guard let route else { self.routeStatus = .unverified; return }
             self.routeStatus = .done(route)
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
-            var destinationZone: (name: String, bairro: String)?
-            switch risk?.level {
-            case .inside(let name, let bairro)?: destinationZone = (name, bairro)
-            default: break
-            }
-            dependencies.notifyRoute(route, destinationZone, SettingsStore.soundEnabled)
+            dependencies.notifyRoute(route, Self.zone(of: risk), SettingsStore.soundEnabled)
         }
+    }
+
+    private static func zone(of risk: RiskAssessment?) -> (name: String, bairro: String)? {
+        guard case .inside(let name, let bairro)? = risk?.level else { return nil }
+        return (name, bairro)
+    }
+
+    /// O destino só apareceu no cartão de aceite: a oferta tinha passado sem checagem de risco.
+    private func checkLateRisk(of id: UUID, offer: ParsedOffer) {
+        if id == lastRecordUID {
+            var analysis = OfferCalculator.analyze(offer, settings: SettingsStore.current())
+            analysis.chained = lastAnalysis?.chained
+            lastAnalysis = analysis
+            checkRisk(of: analysis, recordUID: id)
+            return
+        }
+        // Outra oferta já ocupa o cartão: avisa e grava no histórico sem mexer na checagem dela.
+        guard SettingsStore.riskAlertEnabled, let destination = offer.destinationAddress else { return }
+        let wantsRoute = SettingsStore.routeCheckEnabled
+        let pickup = offer.pickupAddress
+        let dependencies = self.dependencies
+        lateRiskTasks.append(Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let risk = await dependencies.assessDestination(destination)
+            guard let self, !Task.isCancelled else { return }
+            self.saveToHistory(id) { $0.setRisk(risk) }
+            if let risk { dependencies.notifyRisk(risk, SettingsStore.soundEnabled) }
+            guard wantsRoute else { return }
+            guard let pickup else { self.saveToHistory(id) { $0.setRoute(.noPickup) }; return }
+            let route = await dependencies.assessRoute(pickup, destination)
+            guard !Task.isCancelled else { return }
+            let status: RouteStatus = route.map { RouteStatus.done($0) } ?? .unverified
+            self.saveToHistory(id) { $0.setRoute(status) }
+            if let route { dependencies.notifyRoute(route, Self.zone(of: risk), SettingsStore.soundEnabled) }
+        })
     }
 
     /// Aplica `change` ao registro da oferta e salva. Sem registro (oferta simulada) ou sem banco, não faz nada.
@@ -862,6 +897,8 @@ final class MonitorController {
 
     @ObservationIgnored private var riskTask: Task<Void, Never>?
     @ObservationIgnored private var riskGeneration = 0
+    /// Checagens de destino que chegou depois da oferta. Parar cancela todas.
+    @ObservationIgnored private var lateRiskTasks: [Task<Void, Never>] = []
     /// A consulta do destino da última oferta ainda não voltou.
     @ObservationIgnored private var riskPending = false
     /// Segundos até o cartão desistir de "conferindo o trajeto". Premissa minha, a confirmar no aparelho.

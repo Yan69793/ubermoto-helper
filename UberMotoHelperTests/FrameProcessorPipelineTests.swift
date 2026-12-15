@@ -135,6 +135,9 @@ final class FrameProcessorPipelineTests: XCTestCase {
         return pb!
     }
 
+    /// Teto das esperas que têm de dar certo. Só custa tempo quando falha: 5 s não bastavam na máquina lenta do CI.
+    private static let patience: TimeInterval = 30
+
     private func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
         let limit = Date().addingTimeInterval(seconds)
         while !condition() {
@@ -166,12 +169,12 @@ final class FrameProcessorPipelineTests: XCTestCase {
         reader.push { self.card(.accurate) }
         let (processor, collector) = pipeline(reader)
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(reader.calls, 1, "não pode reler enquanto o preciso está indisponível")
         XCTAssertTrue(collector.offers.isEmpty)
         reader.unavailable = false
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
         XCTAssertEqual(reader.calls, 2)
     }
 
@@ -182,9 +185,9 @@ final class FrameProcessorPipelineTests: XCTestCase {
         reader.push { self.card(.accurate) }
         let (processor, collector) = pipeline(reader)
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         reader.unavailable = false
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
     }
 
     /// Quadro em espera que passa da idade útil é descartado, sem reler e sem avisar oferta velha.
@@ -198,10 +201,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
         // com 0,5 s fixo).
         processor.lateResultMaxAge = 60
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.3)
         processor.lateResultMaxAge = 0.01
-        XCTAssertTrue(waitFor(5) { collector.events.contains(.ocrFallback("quadro em espera descartado por idade")) })
+        XCTAssertTrue(waitFor(Self.patience) { collector.events.contains(.ocrFallback("quadro em espera descartado por idade")) })
         reader.unavailable = false
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(reader.calls, 1)
@@ -216,7 +219,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let (processor, collector) = pipeline(reader)
         reader.unavailable = false
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(reader.calls, 1)
         XCTAssertTrue(collector.offers.isEmpty)
@@ -232,7 +235,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         processor.degradedSeconds = { Date().timeIntervalSince(start) }
         processor.stuckAlertAfter = 0.6
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { collector.stuck == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { collector.stuck == 1 })
         XCTAssertEqual(reader.calls, 1, "o alerta não depende de nova leitura")
     }
 
@@ -248,13 +251,13 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let (processor, collector) = pipeline(reader)
         processor.retryInterval = 0.3
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.2)        // A na espera; preciso ainda indisponível
         processor.ingest(frame())                 // B chega e é lido na hora
-        XCTAssertTrue(waitFor(5) { reader.calls == 2 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 2 })
         // A oferta de B sai depois da leitura, na fila do OCR (qos utility). Com o runner carregado isso
         // passou de 1 s em 12/12/2026 e o teste falhou sem bug: espera a entrega em vez de dormir fixo.
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 }, "a oferta de B tem de sair")
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 }, "a oferta de B tem de sair")
         reader.unavailable = false                // agora a espera de A poderia reler
         Thread.sleep(forTimeInterval: 1.0)        // mais de três ciclos da espera
         XCTAssertEqual(reader.calls, 2, "o quadro antigo em espera não pode ser relido")
@@ -276,10 +279,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -310,7 +313,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(reader.calls, 1)
         XCTAssertTrue(collector.offers.isEmpty, "oferta de sessão encerrada não pode avisar")
         XCTAssertFalse(collector.events.contains { if case .consensus = $0 { return true } else { return false } },
@@ -327,7 +330,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(reader.calls, 1)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -356,10 +359,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)   // a leitura já está em voo
         processor.setPaused(true)
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -379,10 +382,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             throw ReadFailure()
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(collector.stuck, 0)
         XCTAssertFalse(collector.events.contains(.ocrFailure))
     }
@@ -429,7 +432,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)
         return (processor, collector, degraded)
     }
 
@@ -442,7 +445,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.2)                      // o timer (0,8 s) venceu pausado
         XCTAssertEqual(collector.stuck, 0, "pausado não alerta")
         processor.setPaused(false)                              // sem quadro novo
-        XCTAssertTrue(waitFor(5) { collector.stuck == 1 }, "episódio em curso tem de avisar depois da volta")
+        XCTAssertTrue(waitFor(Self.patience) { collector.stuck == 1 }, "episódio em curso tem de avisar depois da volta")
     }
 
     /// O Parar desarma a verificação adiada: sem alerta com o monitor parado.
@@ -474,10 +477,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             throw OCRService.OCRError.warmingUp
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)
         processor.reset()
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)
         Thread.sleep(forTimeInterval: 1.5)                      // bem acima do prazo do timer (0,8 s)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -521,7 +524,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.3)
         processor.reset()
         lateGate.signal()
-        XCTAssertEqual(delivered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(delivered.wait(timeout: .now() + Self.patience), .success)
         XCTAssertTrue(collector.offers.isEmpty)
     }
 
