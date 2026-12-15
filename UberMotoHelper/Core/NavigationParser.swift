@@ -58,6 +58,16 @@ enum NavigationParser {
                                  minutes: minutes, km: km)
     }
 
+    /// Oferta recebida durante a navegação: tira o painel que sobra embaixo do botão. A distância dele virava uma
+    /// terceira perna e a oferta inteira era descartada. Sem botão seguido de painel, nada muda.
+    static func withoutPanelBelowOffer(_ raw: [String]) -> [String] {
+        guard let panel = raw.lastIndex(where: { groups(header, $0.trimmingCharacters(in: .whitespaces)) != nil }),
+              let button = raw[..<panel].lastIndex(where: { line in
+                  ["aceitar", "tenho interesse", "iniciar navega"].contains { line.lowercased().contains($0) }
+              }) else { return raw }
+        return Array(raw[...button])
+    }
+
     /// Cartão que a Uber mostra depois de escolher o motorista no Radar. Os dois textos precisam aparecer.
     /// Apoio: 2 leituras reais, 1 conferida no portal (a outra é de um dia ainda sem portal).
     static func isAcceptedCard(_ raw: [String]) -> Bool {

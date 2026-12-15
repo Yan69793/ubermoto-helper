@@ -32,26 +32,55 @@ struct ParsedOffer: Equatable {
         sameNumbers(as: other) && Self.sameStreet(destinationAddress, other.destinationAddress)
     }
 
+    /// O mesmo cartão relido, com no máximo uma letra trocada a cada cinco em cada palavra da rua.
+    func isReread(of other: ParsedOffer) -> Bool {
+        sameNumbers(as: other) && Self.similarStreet(destinationAddress, other.destinationAddress)
+    }
+
     private static let streetKinds: Set<String> = ["r", "rua", "av", "avenida", "estr", "estrada", "tv", "trav", "travessa",
                                                    "pc", "pca", "praca", "al", "alameda", "rod", "rodovia"]
 
     /// Destino não lido não prova diferença. Rua ou número diferente prova.
     static func sameStreet(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b else { return true }
-        func words(_ text: Substring) -> [String] {
-            text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_BR"))
-                .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-        }
-        func split(_ text: String) -> (street: [String], number: String?) {
-            let parts = text.split(separator: ",", maxSplits: 1)
-            let street = words(parts.first ?? "").filter { !streetKinds.contains($0) }
-            let rest = parts.count > 1 ? words(parts[1]) : []
-            return (street, rest.first { $0.allSatisfy(\.isNumber) })
-        }
-        let x = split(a), y = split(b)
+        let x = streetAndNumber(a), y = streetAndNumber(b)
         guard x.street == y.street else { return false }
         guard let m = x.number, let n = y.number else { return true }
         return m == n
+    }
+
+    /// Como `sameStreet`, tolerando letra mal lida. Palavra curta e número precisam ser iguais.
+    static func similarStreet(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b, !sameStreet(a, b) else { return true }
+        let x = streetAndNumber(a), y = streetAndNumber(b)
+        guard x.number == y.number, x.street.count == y.street.count else { return false }
+        return zip(x.street, y.street).allSatisfy { distance(Array($0), Array($1)) <= min($0.count, $1.count) / 5 }
+    }
+
+    private static func streetAndNumber(_ text: String) -> (street: [String], number: String?) {
+        func words(_ part: Substring) -> [String] {
+            part.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_BR"))
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { String($0) }
+        }
+        let parts = text.split(separator: ",", maxSplits: 1)
+        let street = parts.isEmpty ? [] : words(parts[0]).filter { !streetKinds.contains($0) }
+        let rest = parts.count > 1 ? words(parts[1]) : []
+        return (street, rest.first(where: { word in word.allSatisfy { $0.isNumber } }))
+    }
+
+    /// Distância de edição.
+    private static func distance(_ a: [Character], _ b: [Character]) -> Int {
+        var row = Array(0...b.count)
+        for i in 0..<a.count {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for j in 0..<b.count {
+                let above = row[j + 1]
+                row[j + 1] = min(above + 1, row[j] + 1, diagonal + (a[i] == b[j] ? 0 : 1))
+                diagonal = above
+            }
+        }
+        return row[b.count]
     }
 }
 
@@ -137,7 +166,7 @@ enum OfferParser {
         // Painel de navegação do Uber: tem duas distâncias, e um valor solto em outra parte da tela (aviso de outro
         // app) virava tarifa. 17 registros falsos no iPhone entre 07/12 e 14/12/2026, nenhum virou viagem.
         guard NavigationParser.read(rawLines) == nil else { rejection = "tela de navegação"; return nil }
-        let lines = joinBrokenPerKm(rawLines.map(normalize).filter { !$0.isEmpty && !isOwnLine($0) })
+        let lines = joinBrokenPerKm(NavigationParser.withoutPanelBelowOffer(rawLines).map(normalize).filter { !$0.isEmpty && !isOwnLine($0) })
         guard let (fare, fareIndex) = extractFareWithIndex(lines) else { rejection = "sem tarifa"; return nil }
 
         // Cada linha com distância vira um segmento. O tempo pode estar na mesma linha ou na linha vizinha.

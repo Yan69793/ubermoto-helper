@@ -162,6 +162,72 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(pinned.current, "Rua B, 10, Bairro, Rio de Janeiro")
     }
 
+    /// Pelo processador de verdade: dentro da deduplicação o cartão de aceite não volta como oferta, então a rua com
+    /// uma letra trocada precisa achar a oferta que já foi lida.
+    func testMisreadAcceptCardInsideDedupeWindow() throws {
+        func run(_ street: String) throws -> (id: UUID, queue: DestinationQueue) {
+            UserDefaults.standard.removeObject(forKey: DestinationQueue.key)
+            let monitor = makeMonitor(Pinned())
+            let processor = FrameProcessor()
+            final class Box: @unchecked Sendable { var screens: [FrameProcessor.Screen] = []; var offers: [FrameProcessor.Output] = [] }
+            let box = Box()
+            processor.onScreen = { box.screens.append($0) }
+            processor.onOffer = { box.offers.append($0) }
+            let now = Date()
+            let accepted = NavigationParserTests.accepted.map { $0.replacingOccurrences(of: "Exemplo B", with: street) }
+            processor.process(.init(lines: OfferParserTests.realUberMotoCard, minNumberConfidence: 0.9, level: .accurate), frameAt: now)
+            processor.process(.init(lines: accepted, minNumberConfidence: 0.9, level: .accurate), frameAt: now.addingTimeInterval(30))
+            XCTAssertEqual(box.offers.count, 1, "a deduplicação segura o cartão de aceite")
+            monitor.handle(try XCTUnwrap(box.offers.first))
+            let id = try XCTUnwrap(monitor.lastRecordUID)
+            monitor.handleScreen(try XCTUnwrap(box.screens.last { $0.acceptedOffer != nil }))
+            return (id, DestinationQueue.load())
+        }
+        let oneLetter = try run("Exempla B")
+        XCTAssertEqual(oneLetter.queue.current, oneLetter.id)
+        let worse = try run("Ezempla B")
+        XCTAssertNil(worse.queue.current)
+        XCTAssertEqual(worse.queue.suggestion, .init(id: worse.id, at: try XCTUnwrap(worse.queue.suggestion).at, seenOnScreen: true))
+    }
+
+    /// A aceita e B aceita logo depois, com os mesmos números e outra rua. B não some em silêncio.
+    func testTwinRideIsSuggested() throws {
+        let monitor = makeMonitor(Pinned())
+        let a = offer(7.02, to: "Rua A"), b = offer(7.02, to: "Rua B")
+        let idA = try read(a, in: monitor)
+        monitor.handleScreen(card(a))
+        let idB = try read(b, in: monitor)
+        monitor.handleScreen(card(b, after: 30))
+        XCTAssertEqual(DestinationQueue.load().current, idA)
+        XCTAssertEqual(DestinationQueue.load().suggestion?.id, idB)
+    }
+
+    /// Cancelada, reoferecida e aceita de novo.
+    func testReofferedRideIsSuggested() throws {
+        let monitor = makeMonitor(Pinned())
+        let a = offer(7.02, to: "Rua A")
+        _ = try read(a, in: monitor)
+        monitor.handleScreen(card(a))
+        DestinationQueue.update { $0.close(.cancelled) }
+        let again = try read(a, in: monitor)
+        monitor.handleScreen(card(a, after: 200))
+        XCTAssertEqual(DestinationQueue.load().suggestion?.id, again)
+    }
+
+    /// Relida sem o destino depois: vale o registro que tem o endereço.
+    func testAcceptPrefersRecordWithAddress() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let o = offer(7.02, to: "Rua B")
+        var blind = o
+        blind.destinationAddress = nil
+        let full = try read(o, in: monitor)
+        _ = try read(blind, in: monitor)
+        monitor.handleScreen(card(blind, after: 70))
+        XCTAssertEqual(DestinationQueue.load().current, full)
+        XCTAssertNotNil(pinned.current)
+    }
+
     /// Sem a rua no cartão e com duas ofertas iguais nos números, ninguém é guardado.
     func testAmbiguousAcceptCardKeepsNothing() throws {
         let monitor = makeMonitor(Pinned())

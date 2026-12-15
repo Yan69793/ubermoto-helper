@@ -48,7 +48,10 @@ final class NavigationParserTests: XCTestCase {
     func testOfferOverPanelIsStillRead() throws {
         let lines = OfferParserTests.realUberMotoCard + ["8 min", "3,2 km", "Encontro com Fulana"]
         XCTAssertNil(NavigationParser.read(lines))
+        XCTAssertEqual(OfferParser.parse(lines: lines), OfferParser.parse(lines: OfferParserTests.realUberMotoCard))
         XCTAssertEqual(try XCTUnwrap(OfferParser.parse(lines: lines)).fare, 7.02, accuracy: 0.001)
+        // Sem painel embaixo, uma terceira distância continua sendo tela em transição.
+        XCTAssertNil(OfferParser.parse(lines: OfferParserTests.realUberMotoCard + ["8 min", "3,2 km"]))
     }
 
     func testTextWithoutPanelIsNotNavigation() {

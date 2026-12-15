@@ -30,12 +30,40 @@ struct DestinationQueue: Codable, Equatable {
         var tripStartedAt: Date?
         /// O painel do embarque tinha sido visto logo antes: o começo da viagem é real, e não a volta da captura.
         var tripStartSeen = false
+        /// O motorista disse que a viagem na tela é desta corrida. Vale como o embarque que o app não viu.
+        var tripConfirmed = false
+        /// Um "Destino de" passou enquanto ela esperava o embarque: ou era de outra corrida, ou o embarque foi perdido.
+        var tripWhileWaiting = false
         var correctedDestination: String?
 
         mutating func forgetTrip() {
             pickupSeenAt = nil
             tripStartedAt = nil
             tripStartSeen = false
+            tripConfirmed = false
+            tripWhileWaiting = false
+        }
+
+        init() {}
+
+        private enum CodingKeys: String, CodingKey {
+            case source, readAt, acceptedAt, waitsForPickup, pickupSeenAt, tripStartedAt, tripStartSeen
+            case tripConfirmed, tripWhileWaiting, correctedDestination
+        }
+
+        /// Campo novo ausente não pode apagar o destino que o motorista corrigiu.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            source = try c.decodeIfPresent(Source.self, forKey: .source) ?? .driver
+            readAt = try c.decodeIfPresent(Date.self, forKey: .readAt)
+            acceptedAt = try c.decodeIfPresent(Date.self, forKey: .acceptedAt)
+            waitsForPickup = try c.decodeIfPresent(Bool.self, forKey: .waitsForPickup) ?? false
+            pickupSeenAt = try c.decodeIfPresent(Date.self, forKey: .pickupSeenAt)
+            tripStartedAt = try c.decodeIfPresent(Date.self, forKey: .tripStartedAt)
+            tripStartSeen = try c.decodeIfPresent(Bool.self, forKey: .tripStartSeen) ?? false
+            tripConfirmed = try c.decodeIfPresent(Bool.self, forKey: .tripConfirmed) ?? false
+            tripWhileWaiting = try c.decodeIfPresent(Bool.self, forKey: .tripWhileWaiting) ?? false
+            correctedDestination = try c.decodeIfPresent(String.self, forKey: .correctedDestination)
         }
     }
 
@@ -54,7 +82,7 @@ struct DestinationQueue: Codable, Equatable {
     struct Suggestion: Codable, Equatable {
         let id: UUID
         let at: Date
-        /// true = a tela mostrou o aceite, mas os dois espaços estavam ocupados.
+        /// true = a tela mostrou o aceite, mas os dois espaços estavam ocupados ou a leitura deixou dúvida.
         let seenOnScreen: Bool
     }
 
@@ -198,6 +226,7 @@ struct DestinationQueue: Codable, Equatable {
         if let id = slots.current {
             var detail = details[id.uuidString] ?? Detail()
             detail.waitsForPickup = !automatic && !unsure && (inTrip(now) || detail.source == .screen)
+            if unsure, inTrip(now) { detail.tripStartedAt = now; detail.tripConfirmed = true }
             details[id.uuidString] = detail
         }
         dropUnusedDetails()
@@ -214,7 +243,14 @@ struct DestinationQueue: Codable, Equatable {
         guard let id = slots.current else { return }
         var detail = details[id.uuidString] ?? Detail()
         detail.waitsForPickup = false
-        if stage == .toPickup { detail.forgetTrip(); detail.pickupSeenAt = now }
+        detail.tripWhileWaiting = false
+        if stage == .toPickup {
+            detail.forgetTrip()
+            detail.pickupSeenAt = now
+        } else {
+            if detail.tripStartedAt == nil { detail.tripStartedAt = now }
+            detail.tripConfirmed = true
+        }
         details[id.uuidString] = detail
     }
 
@@ -300,7 +336,7 @@ struct DestinationQueue: Codable, Equatable {
         let wasInTrip = inTrip(now)
         let pickupJustSeen = stage == .toPickup
             && (stageAt.map { (0...Self.startGap).contains(now.timeIntervalSince($0)) } ?? false)
-        if lostTrack(now) { needsCheck = true }
+        if lostTrack(now) || (new == .toDestination && tripLooksDifferent(minutes, at: now)) { needsCheck = true }
         defer {
             let same = stage == new && fresh(now)
             if !same { stageSince = now }
@@ -312,8 +348,9 @@ struct DestinationQueue: Codable, Equatable {
         guard !needsCheck else { return .none }
         switch new {
         case .toDestination:
-            guard let id = slots.current, var detail = details[id.uuidString],
-                  !detail.waitsForPickup, detail.tripStartedAt == nil else { return .none }
+            guard let id = slots.current, var detail = details[id.uuidString] else { return .none }
+            if detail.waitsForPickup, detail.source == .screen { details[id.uuidString]?.tripWhileWaiting = true }
+            guard !detail.waitsForPickup, detail.tripStartedAt == nil else { return .none }
             detail.tripStartedAt = now
             detail.tripStartSeen = pickupJustSeen
             details[id.uuidString] = detail
@@ -324,7 +361,13 @@ struct DestinationQueue: Codable, Equatable {
                 return finish(id, at: now)
             }
             if let id = slots.current {
+                // Pode ser o embarque dela ou já o da próxima: a viagem que passou não tem dono conhecido.
+                if slots.next != nil, details[id.uuidString]?.tripWhileWaiting == true {
+                    needsCheck = true
+                    return .none
+                }
                 details[id.uuidString, default: Detail()].waitsForPickup = false
+                details[id.uuidString]?.tripWhileWaiting = false
                 if details[id.uuidString]?.pickupSeenAt == nil { details[id.uuidString]?.pickupSeenAt = now }
                 return .none
             }
@@ -341,7 +384,8 @@ struct DestinationQueue: Codable, Equatable {
     private mutating func finish(_ id: UUID, at now: Date) -> Change {
         // O embarque desta nunca foi visto e não há próxima: a viagem que passou pode ter sido de outra corrida, e
         // este "Encontro com" pode ser o dela. Na dúvida o endereço continua no lugar.
-        guard slots.next != nil || details[id.uuidString]?.pickupSeenAt != nil else {
+        let detail = details[id.uuidString]
+        guard slots.next != nil || detail?.pickupSeenAt != nil || detail?.tripConfirmed == true else {
             details[id.uuidString]?.forgetTrip()
             details[id.uuidString]?.pickupSeenAt = now
             return .none
@@ -376,9 +420,10 @@ struct DestinationQueue: Codable, Equatable {
         return true
     }
 
-    mutating func suggest(_ id: UUID, at now: Date) {
-        guard !slots.all.contains(id) else { return }
-        suggestion = Suggestion(id: id, at: now, seenOnScreen: false)
+    mutating func suggest(_ id: UUID, seenOnScreen: Bool = false, at now: Date) {
+        // Uma corrida que já saiu só volta como sugestão se a própria tela mostrou o aceite de novo.
+        guard !(seenOnScreen ? [slots.current, slots.next].compactMap { $0 } : slots.all).contains(id) else { return }
+        suggestion = Suggestion(id: id, at: now, seenOnScreen: seenOnScreen)
     }
 
     struct Candidate: Equatable { let id: UUID; let readAt: Date; let pickupKm: Double }
@@ -408,6 +453,16 @@ struct DestinationQueue: Codable, Equatable {
         guard slots.current != nil, slots.next != nil else { return false }
         let seen = [stageAt, changedAt, detail(slots.current)?.readAt, detail(slots.next)?.readAt].compactMap { $0 }.max()
         return seen.map { now.timeIntervalSince($0) >= Self.stageFreshness } ?? false
+    }
+
+    /// Depois de um vão sem ver o painel, "Destino de" com mais tempo do que faltava, ou muito depois da hora de a
+    /// viagem acabar, pode já ser a viagem da próxima.
+    private func tripLooksDifferent(_ minutes: Double?, at now: Date) -> Bool {
+        guard slots.current != nil, slots.next != nil, stage == .toDestination, let stageAt, let left = stageMinutes,
+              closedAt.map({ $0 <= stageAt }) ?? true else { return false }
+        let gap = now.timeIntervalSince(stageAt)
+        guard gap >= Self.startGap else { return false }
+        return minutes.map { $0 > left + 2 } ?? false || gap / 60 > left + 10
     }
 
     private mutating func remember(automatic: Bool = false, at now: Date) {

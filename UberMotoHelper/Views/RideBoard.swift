@@ -59,7 +59,7 @@ struct RideBoard: View {
             phaseLine
             if queue.needsCheck, current != nil, next != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Fiquei mais de 30 min sem ver o Uber e não sei qual das duas é a atual.").font(.subheadline)
+                    Text("Perdi parte da corrida na tela do Uber e não sei qual das duas é a atual.").font(.subheadline)
                     HStack {
                         Button("A atual está certa") { edit { $0.confirmCurrent() } }
                         Button("Já é a próxima") { edit { $0.advance() } }
@@ -140,7 +140,7 @@ struct RideBoard: View {
 
     private func suggestion(_ record: OfferRecord, seen: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(seen ? "A tela mostrou o aceite desta oferta, mas os espaços estão ocupados."
+            Text(seen ? "A tela mostrou um aceite que parece ser desta oferta. Não guardei sozinho, confirme."
                       : "Talvez você tenha aceitado esta oferta. A distância do painel combina com a busca dela.")
                 .font(.subheadline)
             Text(record.destinationAddress ?? "Destino não lido").font(.title3.bold())

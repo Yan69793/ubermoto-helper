@@ -195,6 +195,72 @@ final class DestinationQueueTests: XCTestCase {
         XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(65)), .advanced(from: a, to: b))
     }
 
+    /// Queda menor que 30 min, mas a viagem na tela não pode ser mais a de A.
+    func testShorterGapWithDifferentTripAsks() {
+        func queue() -> DestinationQueue {
+            var q = DestinationQueue()
+            q.assign(a, asNext: false, readAt: at(0), now: at(0))
+            _ = q.observe(.toDestination, minutes: 4, at: at(5))
+            q.assign(b, asNext: true, readAt: at(6), now: at(6))
+            return q
+        }
+        var more = queue()
+        _ = more.observe(.toDestination, minutes: 12, at: at(20))
+        XCTAssertTrue(more.needsCheck, "faltavam 4 min e agora faltam 12")
+        var late = queue()
+        _ = late.observe(.toDestination, minutes: 3, at: at(25))
+        XCTAssertTrue(late.needsCheck, "A devia ter acabado há muito tempo")
+        var same = queue()
+        _ = same.observe(.toDestination, minutes: 1, at: at(10))
+        XCTAssertFalse(same.needsCheck)
+        XCTAssertEqual(same.observe(.toPickup, minutes: 4, at: at(12)), .advanced(from: a, to: b))
+    }
+
+    /// Aceite de A lido, embarque de A perdido, B na fila. O "Encontro com" pode já ser o de B.
+    func testLostPickupOfScreenAcceptAsks() {
+        var q = DestinationQueue()
+        q.acceptedOnScreen(a, readAt: at(1), at: at(1))
+        XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(6)), .none)
+        q.acceptedOnScreen(b, readAt: at(8), at: at(8))
+        XCTAssertEqual(q.next, b)
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(15)), .none)
+        XCTAssertTrue(q.needsCheck)
+        q.advance(now: at(16))
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(17)), .none)
+        XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(20)), .tripStarted(b))
+    }
+
+    /// Com o embarque visto, a próxima que entra depois não gera pergunta.
+    func testSeenPickupClearsDoubt() {
+        var q = DestinationQueue()
+        q.acceptedOnScreen(a, readAt: at(1), at: at(1))
+        _ = q.observe(.toDestination, minutes: 2, at: at(2))        // viagem de X
+        _ = q.observe(.toPickup, minutes: 4, at: at(5))
+        q.assign(b, asNext: true, readAt: at(6), now: at(6))
+        _ = q.observe(.toPickup, minutes: 3, at: at(7))
+        XCTAssertFalse(q.needsCheck)
+        XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(9)), .tripStarted(a))
+    }
+
+    /// "Já é a próxima" com a viagem de B na tela: quando ela acaba, B encerra.
+    func testConfirmedTripEndsNormally() {
+        var q = DestinationQueue()
+        q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        _ = q.observe(.toDestination, minutes: 9, at: at(5))
+        q.assign(b, asNext: true, readAt: at(6), now: at(6))
+        _ = q.observe(.toDestination, minutes: 9, at: at(40))
+        q.advance(now: at(41))
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(50)), .ended(b))
+    }
+
+    func testDetailWithoutNewFieldsKeepsCorrection() throws {
+        let saved = Data("{\"current\":\"\(a.uuidString)\",\"details\":{\"\(a.uuidString)\":{\"source\":\"driver\",\"waitsForPickup\":false,\"correctedDestination\":\"R. Nova, 2\"}}}".utf8)
+        let q = try JSONDecoder().decode(DestinationQueue.self, from: saved)
+        XCTAssertEqual(q.detail(a)?.correctedDestination, "R. Nova, 2")
+    }
+
     func testShortGapStillPromotes() {
         var q = DestinationQueue()
         q.assign(a, asNext: false, readAt: at(0), now: at(0))
@@ -263,7 +329,12 @@ final class DestinationQueueTests: XCTestCase {
         XCTAssertFalse(ride.isSameRide(as: offer(2.0, 3.3, "R. Exemplo B, 10, Bairro, Rio de Janeiro")), "outra busca")
         XCTAssertFalse(ride.isSameRide(as: offer(1.1, 3.2, "R. Exemplo C, 10, Bairro, Rio de Janeiro")), "outra rua")
         XCTAssertFalse(ride.isSameRide(as: offer(1.1, 3.2, "R. Exemplo B, 20, Bairro, Rio de Janeiro")), "outro número")
-        XCTAssertTrue(ride.sameNumbers(as: offer(1.1, 3.2, "R. Exempl0 B, 10, Bairro, Rio de Janeiro")))
+        let misread = offer(1.1, 3.2, "R. Exempl0 B, 10, Bairro, Rio de Janeiro")
+        XCTAssertFalse(ride.isSameRide(as: misread))
+        XCTAssertTrue(ride.isReread(of: misread), "uma letra trocada")
+        XCTAssertFalse(ride.isReread(of: offer(1.1, 3.2, "R. Ezempl0 B, 10, Bairro, Rio de Janeiro")), "duas letras")
+        XCTAssertFalse(ride.isReread(of: offer(1.1, 3.2, "R. Exemplo C, 10, Bairro, Rio de Janeiro")), "palavra curta")
+        XCTAssertFalse(ride.isReread(of: offer(1.1, 3.2, "R. Exempl0 B, 11, Bairro, Rio de Janeiro")), "outro número")
     }
 
     // MARK: Aceite lido na tela

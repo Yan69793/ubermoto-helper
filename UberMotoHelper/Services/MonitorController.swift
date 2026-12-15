@@ -516,6 +516,8 @@ final class MonitorController {
     /// registro: o mesmo cartão relido depois da deduplicação ganha registro novo.
     @ObservationIgnored private var handledAccepts: [(offer: ParsedOffer, at: Date)] = []
     private static let acceptWindow: TimeInterval = 600
+    /// Sem ver o cartão por este tempo, um aceite igual é outro aceite.
+    private static let sameCardWindow: TimeInterval = 120
     /// Idade máxima do painel para a conta da corrida encadeada.
     private static let chainedFreshness: TimeInterval = 120
 
@@ -541,20 +543,32 @@ final class MonitorController {
             observe(reading, at: screen.at)
         }
         if let offer = screen.acceptedOffer {
-            let matches = recentReads.filter {
-                $0.offer.isSameRide(as: offer) && screen.at.timeIntervalSince($0.at) <= Self.acceptWindow
-            }
-            if let read = matches.last {
-                // Destino não lido no cartão e duas ofertas parecidas: não dá para saber qual foi aceita.
-                guard matches.allSatisfy({ $0.offer.isSameRide(as: read.offer) }) else {
-                    metrics.record(.ride("aceite lido na tela, ofertas parecidas"))
-                    return
-                }
-                applyAccept(read, at: screen.at)
-            } else {
-                acceptedCard = (offer, screen.at)
-            }
+            matchAccept(offer, at: screen.at)
         }
+    }
+
+    /// Qual oferta lida é a do cartão de aceite. Só guarda sozinho quando sobra uma. Na dúvida, pede confirmação.
+    private func matchAccept(_ card: ParsedOffer, at now: Date) {
+        let similar = recentReads.filter { $0.offer.sameNumbers(as: card) && now.timeIntervalSince($0.at) <= Self.acceptWindow }
+        guard let latest = similar.last else { acceptedCard = (card, now); return }
+        // Registro com endereço vem antes do que foi lido sem ele.
+        let named = similar.filter { $0.offer.destinationAddress != nil }
+        if card.destinationAddress != nil, let exact = named.last(where: { $0.offer.isSameRide(as: card) }) {
+            return applyAccept(exact, at: now)
+        }
+        guard let read = named.last else { return applyAccept(latest, at: now) }
+        let single = named.allSatisfy { a in named.allSatisfy { $0.offer.isReread(of: a.offer) } }
+        guard single else { metrics.record(.ride("aceite lido na tela, ofertas parecidas")); return }
+        if read.offer.isReread(of: card) { applyAccept(read, at: now) } else { suggestAccept(read, at: now) }
+    }
+
+    private func suggestAccept(_ read: ReadOffer, at now: Date) {
+        let new = DestinationQueue.update { queue in
+            let before = queue.suggestion?.id
+            queue.suggest(read.id, seenOnScreen: true, at: now)
+            return queue.suggestion?.id != before
+        }
+        if new { metrics.record(.ride("aceite lido na tela, pede confirmação")) }
     }
 
     /// Corrida da fila com os mesmos números, lida perto desta. Cobre o reinício do app com o cartão ainda na tela.
@@ -571,22 +585,30 @@ final class MonitorController {
     }
 
     private func applyAccept(_ read: ReadOffer, at now: Date) {
-        handledAccepts.removeAll { now.timeIntervalSince($0.at) > Self.acceptWindow }
-        if let index = handledAccepts.firstIndex(where: { $0.offer.sameNumbers(as: read.offer) }) {
+        handledAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
+        if let index = handledAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
             handledAccepts[index].at = now
             return
         }
+        // Mesmos números e outra rua: ou é o mesmo cartão muito mal lido, ou é outra corrida. O motorista decide.
+        let twin = handledAccepts.contains { read.offer.sameNumbers(as: $0.offer) }
         handledAccepts.append((read.offer, now))
+        if twin { return suggestAccept(read, at: now) }
         if let kept = queued(like: read) {
-            // Já guardada por outro registro da mesma oferta: só anota a hora do aceite, sem ocupar outro espaço.
-            if kept.offer.isSameRide(as: read.offer) {
-                let slots = DestinationQueue.load().slots
-                if slots.current == kept.id || slots.next == kept.id {
-                    DestinationQueue.update { $0.acceptedOnScreen(kept.id, readAt: read.at, at: now) }
-                }
+            let slots = DestinationQueue.load().slots
+            if slots.current == kept.id || slots.next == kept.id, kept.offer.isReread(of: read.offer) {
+                // Já guardada por outro registro da mesma oferta: só anota a hora, sem ocupar outro espaço.
+                DestinationQueue.update { $0.acceptedOnScreen(kept.id, readAt: read.at, at: now) }
+                metrics.record(.ride("aceite lido na tela, sem mudar a fila"))
+            } else {
+                suggestAccept(read, at: now)       // reoferecida depois de encerrada, ou parecida com uma guardada
             }
-            metrics.record(.ride("aceite lido na tela, sem mudar a fila"))
             return
+        }
+        // A dúvida que havia sobre esta mesma corrida acabou.
+        if let doubt = DestinationQueue.load().suggestion, doubt.id != read.id,
+           recentReads.contains(where: { $0.id == doubt.id && $0.offer.sameNumbers(as: read.offer) }) {
+            DestinationQueue.update { $0.dismissSuggestion() }
         }
         let kept = DestinationQueue.update { $0.acceptedOnScreen(read.id, readAt: read.at, at: now) }
         metrics.record(.ride(kept ? "aceite lido na tela, guardada" : "aceite lido na tela, sem mudar a fila"))
