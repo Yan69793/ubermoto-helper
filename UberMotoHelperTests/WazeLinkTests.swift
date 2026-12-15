@@ -1,0 +1,69 @@
+import XCTest
+#if canImport(UberMotoCore)
+@testable import UberMotoCore
+#else
+@testable import UberMotoHelper
+#endif
+
+/// Link universal do Waze (Fase 1, pedido de 12/12). Um destino por link, sempre a partir da posição atual.
+final class WazeLinkTests: XCTestCase {
+
+    private func query(_ url: URL?) -> [String: String] {
+        guard let url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return [:] }
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+    }
+
+    func testNavigateBuildsExactLink() {
+        let url = WazeLink.navigate(latitude: -22.9068, longitude: -43.1729)
+        XCTAssertEqual(url?.absoluteString,
+                       "https://waze.com/ul?ll=-22.906800,-43.172900&navigate=yes&vehicle_type=motorcycle")
+    }
+
+    func testNavigateWithoutMotorcycleOmitsVehicleType() {
+        let url = WazeLink.navigate(latitude: -22.9, longitude: -43.2, motorcycle: false)
+        XCTAssertEqual(url?.absoluteString, "https://waze.com/ul?ll=-22.900000,-43.200000&navigate=yes")
+    }
+
+    func testCoordinatesRoundToSixDecimalsWithDot() {
+        let url = WazeLink.navigate(latitude: -22.12345678, longitude: 43.98765432, motorcycle: false)
+        XCTAssertEqual(query(url)["ll"], "-22.123457,43.987654")
+    }
+
+    func testTinyNegativeCoordinateDoesNotPrintNegativeZero() {
+        let url = WazeLink.navigate(latitude: -0.0000001, longitude: 0, motorcycle: false)
+        XCTAssertEqual(query(url)["ll"], "0.000000,0.000000")
+    }
+
+    func testNavigateRejectsInvalidCoordinates() {
+        XCTAssertNil(WazeLink.navigate(latitude: .nan, longitude: -43))
+        XCTAssertNil(WazeLink.navigate(latitude: -22, longitude: .infinity))
+        XCTAssertNil(WazeLink.navigate(latitude: 91, longitude: 0))
+        XCTAssertNil(WazeLink.navigate(latitude: -91, longitude: 0))
+        XCTAssertNil(WazeLink.navigate(latitude: 0, longitude: 181))
+        XCTAssertNil(WazeLink.navigate(latitude: 0, longitude: -181))
+    }
+
+    func testSearchNeverAutoNavigates() {
+        let url = WazeLink.search(address: "Rua Voluntários da Pátria, 100, Botafogo")
+        let q = query(url)
+        XCTAssertNil(q["navigate"], "busca por texto pode cair no resultado errado, o motorista confirma no Waze")
+        XCTAssertEqual(q["q"], "Rua Voluntários da Pátria, 100, Botafogo")
+        XCTAssertEqual(q["vehicle_type"], "motorcycle")
+    }
+
+    func testSearchEncodesReservedCharactersAndRoundTrips() {
+        let address = "Av. Atlântica 1&2 #3 + apto?=x/y"
+        let url = WazeLink.search(address: address)
+        let raw = url?.absoluteString ?? ""
+        XCTAssertFalse(raw.contains(" "))
+        XCTAssertFalse(raw.dropFirst("https://waze.com/ul?".count).contains("#"))
+        XCTAssertEqual(query(url)["q"], address)
+        XCTAssertEqual(query(url).count, 2, "só q e vehicle_type: & e ? do endereço não podem virar parâmetro")
+    }
+
+    func testSearchTrimsAndRejectsBlank() {
+        XCTAssertNil(WazeLink.search(address: ""))
+        XCTAssertNil(WazeLink.search(address: "   \n "))
+        XCTAssertEqual(query(WazeLink.search(address: "  Rua A, 1  "))["q"], "Rua A, 1")
+    }
+}

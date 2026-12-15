@@ -162,6 +162,24 @@ final class RiskCheckService {
         return RiskAssessment(level: level, approximate: g.approximate)
     }
 
+    // MARK: Coordenada para abrir a navegação
+
+    struct MapPoint: Equatable {
+        let latitude: Double
+        let longitude: Double
+        /// Sem rua ou sem cidade confirmada: o ponto pode não ser o endereço.
+        let approximate: Bool
+    }
+
+    /// Endereço -> coordenada, com o mesmo cache e a mesma vigia da checagem de risco. Usado quando o
+    /// motorista toca em "Abrir no Waze": o endereço vai à Apple nesse toque, mesmo com o alerta de área
+    /// de risco desligado. nil = Apple não achou ou sem rede.
+    func coordinate(for address: String) async -> MapPoint? {
+        guard let g = await geocode(address) else { return nil }
+        return MapPoint(latitude: g.coordinate.latitude, longitude: g.coordinate.longitude,
+                        approximate: g.approximate)
+    }
+
     // MARK: Volta para casa
 
     struct Drive: Equatable { let km: Double; let minutes: Double }

@@ -1,0 +1,49 @@
+import Foundation
+
+/// Link universal do Waze para abrir a navegação a partir do app (Fase 1, pedido de 12/12/2026).
+///
+/// Limites medidos na documentação do Waze (`developers.google.com/waze/deeplinks`, lida em 12/12/2026):
+/// um destino por link, a origem é sempre a posição atual, sem parada e sem texto livre na tela.
+/// Embarque e destino viram dois links, um de cada vez. O app só monta o link: quem abre é o toque do
+/// motorista, o iOS não deixa app em segundo plano abrir outro app.
+///
+/// HIPÓTESES não testadas no aparelho: `vehicle_type=motorcycle` ser respeitado no Brasil e quantos toques
+/// o Waze ainda pede depois de abrir o link.
+enum WazeLink {
+
+    private static let base = "https://waze.com/ul"
+
+    /// Navegação até uma coordenada. `navigate=yes` pede para iniciar a guiagem sem passar pela busca.
+    static func navigate(latitude: Double, longitude: Double, motorcycle: Bool = true) -> URL? {
+        guard latitude.isFinite, longitude.isFinite,
+              (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
+        var parts = ["ll=\(coordinate(latitude)),\(coordinate(longitude))", "navigate=yes"]
+        if motorcycle { parts.append("vehicle_type=motorcycle") }
+        return URL(string: base + "?" + parts.joined(separator: "&"))
+    }
+
+    /// Busca por texto. Nunca leva `navigate=yes`: o Waze escolhe o primeiro resultado do texto, que pode
+    /// ser outro lugar, então o motorista confere o destino antes de iniciar.
+    static func search(address: String, motorcycle: Bool = true) -> URL? {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        var parts = ["q=\(encode(text))"]
+        if motorcycle { parts.append("vehicle_type=motorcycle") }
+        return URL(string: base + "?" + parts.joined(separator: "&"))
+    }
+
+    /// Seis casas, ponto decimal em qualquer idioma do aparelho, sem "-0.000000".
+    private static func coordinate(_ value: Double) -> String {
+        let rounded = (value * 1_000_000).rounded() / 1_000_000
+        return String(format: "%.6f", rounded == 0 ? 0 : rounded)
+    }
+
+    /// Só letras, números e `-._~` passam. O resto vira %XX em UTF-8: `&`, `#`, `+` e `?` do endereço não
+    /// podem virar parâmetro nem espaço.
+    private static let unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    private static func encode(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+    }
+}

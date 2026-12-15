@@ -28,6 +28,7 @@ let package = Package(
                 "OfferConsensusTests.swift",
                 "DropTrackerTests.swift",
                 "TripParserTests.swift",
+                "WazeLinkTests.swift",
             ]
         ),
     ]
