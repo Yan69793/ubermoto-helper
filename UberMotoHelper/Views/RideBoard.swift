@@ -57,6 +57,19 @@ struct RideBoard: View {
         let suggested = find(queue.suggestion?.id, in: recent)
         VStack(spacing: 12) {
             phaseLine
+            if queue.needsCheck, current != nil, next != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Fiquei mais de 30 min sem ver o Uber e não sei qual das duas é a atual.").font(.subheadline)
+                    HStack {
+                        Button("A atual está certa") { edit { $0.confirmCurrent() } }
+                        Button("Já é a próxima") { edit { $0.advance() } }
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
+            }
             if queue.undoWasAutomatic, queue.canUndo {
                 HStack {
                     Text("O app mudou a fila pela tela do Uber. Confira.").font(.subheadline)
@@ -81,8 +94,17 @@ struct RideBoard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if let replaced = find(queue.slots.replaced, in: recent) {
+                DisclosureGroup("Corrida trocada por você") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(address(replaced) ?? "Destino não lido").bold().textSelection(.enabled)
+                        HStack { pinButtons(replaced) }.buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if let last = recent.first, last.date.timeIntervalSince1970 > dismissed,
-               last.uid == nil || ![queue.current, queue.next, queue.previous, queue.suggestion?.id].contains(last.uid) {
+               last.uid == nil || ![queue.current, queue.next, queue.previous, queue.slots.replaced, queue.suggestion?.id].contains(last.uid) {
                 lastOffer(last)
             }
             if !recent.isEmpty { offerList(recent) }
@@ -92,7 +114,6 @@ struct RideBoard: View {
     private func previousTitle(_ ending: DestinationQueue.Ending?) -> String {
         switch ending {
         case .cancelled: return "Corrida cancelada"
-        case .replaced: return "Corrida trocada"
         default: return "Corrida anterior"
         }
     }

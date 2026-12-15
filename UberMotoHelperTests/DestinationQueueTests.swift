@@ -123,10 +123,147 @@ final class DestinationQueueTests: XCTestCase {
     func testEndWithoutNextKeepsRideAsPrevious() {
         var q = DestinationQueue()
         q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        _ = q.observe(.toPickup, minutes: 2, at: at(2))
         _ = q.observe(.toDestination, minutes: 9, at: at(5))
         XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(20)), .ended(a))
         XCTAssertNil(q.current)
         XCTAssertEqual(q.previous, a)
+    }
+
+    // MARK: Viagem que o app não viu começar
+
+    /// B aceita com a viagem X em andamento, sem o app saber de X. O embarque de B não pode encerrar B.
+    func testScreenAcceptDuringUnseenTripKeepsRide() {
+        var q = DestinationQueue()
+        XCTAssertTrue(q.acceptedOnScreen(b, readAt: at(1), at: at(1)))
+        XCTAssertEqual(q.observe(.toDestination, minutes: 5, at: at(2)), .none, "viagem de X")
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(8)), .none)
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(12)), .tripStarted(b))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(22)), .ended(b))
+    }
+
+    /// O mesmo com o toque em "Fixar atual".
+    func testManualPinDuringUnseenTripKeepsRide() {
+        var q = DestinationQueue()
+        q.assign(b, asNext: false, readAt: at(1), now: at(1))
+        _ = q.observe(.toDestination, minutes: 5, at: at(2))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(8)), .none)
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(12)), .tripStarted(b))
+    }
+
+    /// Fixada à mão, depois o cartão de aceite: a viagem de X que já tinha sido atribuída a ela é descartada.
+    func testAcceptAfterManualPinDropsForeignTrip() {
+        var q = DestinationQueue()
+        q.assign(b, asNext: false, readAt: at(1), now: at(1))
+        _ = q.observe(.toDestination, minutes: 5, at: at(2))
+        q.acceptedOnScreen(b, readAt: at(1), at: at(3))
+        XCTAssertEqual(q.observe(.toDestination, minutes: 4, at: at(4)), .none)
+        XCTAssertNil(q.detail(b)?.tripStartedAt)
+    }
+
+    /// Captura fora do ar durante todo o embarque de B. Ninguém pode adivinhar qual é a atual.
+    func testLongGapAsksInsteadOfPromoting() throws {
+        func gap() -> DestinationQueue {
+            var q = DestinationQueue()
+            q.assign(a, asNext: false, readAt: at(0), now: at(0))
+            _ = q.observe(.toPickup, minutes: 1, at: at(4))
+            _ = q.observe(.toDestination, minutes: 9, at: at(5))
+            q.assign(b, asNext: true, readAt: at(6), now: at(6))
+            XCTAssertEqual(q.observe(.toDestination, minutes: 9, at: at(40)), .none)
+            XCTAssertTrue(q.needsCheck)
+            XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(50)), .none)
+            return q
+        }
+        var q = try relaunch(gap())
+        XCTAssertTrue(q.needsCheck, "sobrevive a reinício")
+        XCTAssertEqual(q.current, a)
+        XCTAssertEqual(q.next, b)
+        q.advance(now: at(51))
+        XCTAssertFalse(q.needsCheck)
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(52)), .none)
+
+        q = gap()
+        q.confirmCurrent(now: at(51))
+        XCTAssertFalse(q.needsCheck)
+        XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(52)), .none)
+        XCTAssertEqual(q.current, a)
+        XCTAssertEqual(q.next, b)
+        _ = q.observe(.toDestination, minutes: 9, at: at(55))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(65)), .advanced(from: a, to: b))
+    }
+
+    func testShortGapStillPromotes() {
+        var q = DestinationQueue()
+        q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        _ = q.observe(.toDestination, minutes: 25, at: at(5))
+        q.assign(b, asNext: true, readAt: at(6), now: at(6))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(30)), .advanced(from: a, to: b))
+        XCTAssertFalse(q.needsCheck)
+    }
+
+    /// Refixar A em vez de tocar em Desfazer: a viagem antiga dela não pode derrubá-la.
+    func testRepinningFinishedRideStartsClean() {
+        var q = DestinationQueue()
+        q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        _ = q.observe(.toDestination, minutes: 9, at: at(5))
+        q.assign(b, asNext: true, readAt: at(6), now: at(6))
+        _ = q.observe(.toPickup, minutes: 4, at: at(10))
+        XCTAssertEqual(q.current, b)
+        q.assign(a, asNext: false, readAt: at(0), now: at(11))
+        XCTAssertEqual(q.slots.replaced, b, "B continua consultável")
+        XCTAssertEqual(q.observe(.toPickup, minutes: 3, at: at(12)), .none)
+        XCTAssertEqual(q.current, a)
+    }
+
+    /// Tocou em "Fixar próxima" na oferta errada e a atual terminou depois. B ainda está à mão.
+    func testReplacedNextSurvivesAutomaticAdvance() throws {
+        var q = DestinationQueue()
+        q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        _ = q.observe(.toDestination, minutes: 9, at: at(5))
+        q.assign(b, asNext: true, readAt: at(6), now: at(6))
+        q.assign(c, asNext: true, readAt: at(7), now: at(7))
+        XCTAssertEqual(q.observe(.toPickup, minutes: 4, at: at(10)), .advanced(from: a, to: c))
+        q = try relaunch(q)
+        XCTAssertEqual(q.slots.replaced, b)
+        XCTAssertEqual(q.previous, a)
+        q.assign(b, asNext: false, readAt: at(6), now: at(11))
+        XCTAssertEqual(q.current, b)
+        XCTAssertEqual(q.slots.replaced, c)
+        q.prune(lifetime: 3_600, now: at(67.5))
+        XCTAssertNil(q.slots.replaced, "a trocada também vence")
+    }
+
+    /// Minutos do embarque não valem como tempo restante da viagem.
+    func testMinutesDoNotLeakBetweenStages() {
+        var q = DestinationQueue()
+        q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        _ = q.observe(.toPickup, minutes: 1, at: at(4))
+        _ = q.observe(.toDestination, minutes: nil, at: at(5))
+        XCTAssertNil(q.stageMinutes)
+        XCTAssertEqual(q.detail(a)?.tripStartSeen, true)
+        _ = q.observe(.toDestination, minutes: 7, at: at(6))
+        _ = q.observe(.toDestination, minutes: nil, at: at(7))
+        XCTAssertEqual(q.stageMinutes, 7)
+    }
+
+    // MARK: Mesma corrida
+
+    func testSameRideNeedsPickupAndStreet() {
+        func offer(_ pickup: Double, _ trip: Double, _ to: String?) -> ParsedOffer {
+            var o = ParsedOffer(fare: 7.02, pickupKm: pickup, tripKm: trip, pickupMin: 4, tripMin: 9)
+            o.destinationAddress = to
+            return o
+        }
+        let ride = offer(1.1, 3.2, "R. Exemplo B, 10, Bairro, Rio de Janeiro")
+        XCTAssertTrue(ride.isSameRide(as: offer(1.1, 3.2, "Rua Exêmplo B, 10, Bairro, Rio de Janeiro")))
+        XCTAssertTrue(ride.isSameRide(as: offer(1.1, 3.2, nil)), "destino não lido não prova diferença")
+        XCTAssertFalse(ride.isSameRide(as: offer(2.0, 3.3, "R. Exemplo B, 10, Bairro, Rio de Janeiro")), "outra busca")
+        XCTAssertFalse(ride.isSameRide(as: offer(1.1, 3.2, "R. Exemplo C, 10, Bairro, Rio de Janeiro")), "outra rua")
+        XCTAssertFalse(ride.isSameRide(as: offer(1.1, 3.2, "R. Exemplo B, 20, Bairro, Rio de Janeiro")), "outro número")
+        XCTAssertTrue(ride.sameNumbers(as: offer(1.1, 3.2, "R. Exempl0 B, 10, Bairro, Rio de Janeiro")))
     }
 
     // MARK: Aceite lido na tela
@@ -273,5 +410,17 @@ final class DestinationQueueTests: XCTestCase {
         XCTAssertEqual(phase(nil), .accepted)
         q.close(.finished, now: at(0))
         XCTAssertEqual(phase(nil), .ended)
+        XCTAssertEqual(phase(trip), .ended, "o painel lido antes de encerrar era da corrida que saiu")
+        XCTAssertEqual(RidePhase.resolve(queue: q, reading: trip, readingAt: at(1), lastOfferAt: nil, now: at(1)), .inTrip)
+    }
+
+    /// A sugestão nasce da leitura do embarque, então a própria leitura não pode escondê-la.
+    func testPossibleAcceptShowsOverPickupPanel() {
+        var q = DestinationQueue()
+        q.suggest(c, at: at(0))
+        let reading = NavigationReading(stage: .toPickup, minutes: 5, km: 2)
+        XCTAssertEqual(RidePhase.resolve(queue: q, reading: reading, readingAt: at(0), lastOfferAt: nil, now: at(0.5)), .possiblyAccepted)
+        q.assign(a, asNext: false, readAt: at(0), now: at(0))
+        XCTAssertEqual(RidePhase.resolve(queue: q, reading: reading, readingAt: at(0), lastOfferAt: nil, now: at(0.5)), .toPickup)
     }
 }

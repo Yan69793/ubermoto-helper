@@ -6,6 +6,9 @@ import Observation
 @Observable
 final class DriverLocation: NSObject, CLLocationManagerDelegate {
     private(set) var coordinate: CLLocationCoordinate2D?
+    /// Quando a posição foi lida. Depois de `lifetime`, ou com o app fora da tela, ela é descartada.
+    private(set) var readAt: Date?
+    static let lifetime: TimeInterval = 180
     private(set) var message: String?
     @ObservationIgnored private let manager = CLLocationManager()
     @ObservationIgnored private var wanted = false
@@ -14,6 +17,11 @@ final class DriverLocation: NSObject, CLLocationManagerDelegate {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    func clear() {
+        coordinate = nil
+        readAt = nil
     }
 
     func request() {
@@ -41,8 +49,17 @@ final class DriverLocation: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        let last = locations.last?.coordinate
-        MainActor.assumeIsolated { if let last { coordinate = last } }
+        let last = locations.last
+        let coordinate = last?.coordinate, time = last?.timestamp
+        MainActor.assumeIsolated {
+            // O sistema pode entregar uma posição guardada de antes do toque.
+            guard let coordinate, let time, Date.now.timeIntervalSince(time) < Self.lifetime else {
+                message = "Não consegui a sua posição agora."
+                return
+            }
+            self.coordinate = coordinate
+            self.readAt = time
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

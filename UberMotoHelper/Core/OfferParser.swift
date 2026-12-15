@@ -21,6 +21,38 @@ struct ParsedOffer: Equatable {
     var signature: String {
         String(format: "%.2f|%.1f", fare, pickupKm + tripKm)
     }
+
+    /// Mesma tarifa, busca e viagem. Serve para reconhecer o mesmo cartão relido, inclusive com a rua mal lida.
+    func sameNumbers(as other: ParsedOffer) -> Bool {
+        abs(fare - other.fare) < 0.005 && abs(pickupKm - other.pickupKm) <= 0.15 && abs(tripKm - other.tripKm) <= 0.15
+    }
+
+    /// Mesma corrida: os números e também a rua e o número do destino. É o que autoriza guardar um endereço.
+    func isSameRide(as other: ParsedOffer) -> Bool {
+        sameNumbers(as: other) && Self.sameStreet(destinationAddress, other.destinationAddress)
+    }
+
+    private static let streetKinds: Set<String> = ["r", "rua", "av", "avenida", "estr", "estrada", "tv", "trav", "travessa",
+                                                   "pc", "pca", "praca", "al", "alameda", "rod", "rodovia"]
+
+    /// Destino não lido não prova diferença. Rua ou número diferente prova.
+    static func sameStreet(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return true }
+        func words(_ text: Substring) -> [String] {
+            text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "pt_BR"))
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        }
+        func split(_ text: String) -> (street: [String], number: String?) {
+            let parts = text.split(separator: ",", maxSplits: 1)
+            let street = words(parts.first ?? "").filter { !streetKinds.contains($0) }
+            let rest = parts.count > 1 ? words(parts[1]) : []
+            return (street, rest.first { $0.allSatisfy(\.isNumber) })
+        }
+        let x = split(a), y = split(b)
+        guard x.street == y.street else { return false }
+        guard let m = x.number, let n = y.number else { return true }
+        return m == n
+    }
 }
 
 /// Parser PT-BR do cartão de oferta do Uber Driver e da 99.

@@ -201,6 +201,7 @@ final class MonitorController {
 
     /// Intervalos entre lotes reais, sem contar interrupções, pausas ou tempo na tela do app.
     private func sampleCapture(at date: Date) {
+        pruneQueue()        // a captura segue viva com o Uber na frente: é aqui que o prazo vence na hora
         guard state == .running, readingEnabled, Date.now.timeIntervalSince(date) < 2 else {
             previousSample = nil
             return
@@ -230,10 +231,8 @@ final class MonitorController {
 
     /// Retenção do endereço do passageiro (Ajustes). Roda ao abrir o app e sempre que ele volta para a tela.
     func purgeOldAddresses() {
-        let before = DestinationQueue.load().slots
-        DestinationQueue.update { $0.prune(lifetime: Self.queueLifetime) }
+        pruneQueue()
         guard let modelContext else { return }
-        if DestinationQueue.load().slots != before { queueChanged() }
         let purged = OfferRecord.purgeAddresses(olderThan: SettingsStore.addressRetentionHours, in: modelContext)
         NotificationService.shared.removeDeliveredOffers(for: purged)
     }
@@ -462,10 +461,20 @@ final class MonitorController {
         checkReturn(of: analysis, settings: settings)
     }
 
+    /// Única limpeza por prazo. Corrida que vence leva junto o endereço que estava na Central.
+    private func pruneQueue(now: Date = .now) {
+        let changed = DestinationQueue.update { queue in
+            let before = queue.slots
+            queue.prune(lifetime: Self.queueLifetime, now: now)
+            return queue.slots != before
+        }
+        if changed { queueChanged() }
+    }
+
     private func remember(_ offer: ParsedOffer, id: UUID, at now: Date) {
         let read = ReadOffer(id: id, at: now, offer: offer)
         recentReads = Array((recentReads.filter { now.timeIntervalSince($0.at) < 900 } + [read]).suffix(30))
-        if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, Self.same(card.offer, offer) {
+        if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, card.offer.isSameRide(as: offer) {
             acceptedCard = nil
             applyAccept(read, at: card.at)
         }
@@ -503,8 +512,10 @@ final class MonitorController {
     @ObservationIgnored private var recentReads: [ReadOffer] = []
     /// O cartão de aceite chega à main antes da oferta que veio no mesmo quadro.
     @ObservationIgnored private var acceptedCard: (offer: ParsedOffer, at: Date)?
-    /// Cada aceite lido age uma vez. O cartão fica segundos na tela e o motorista pode ter desfeito.
-    @ObservationIgnored private var handledAccepts = Set<UUID>()
+    /// Cada aceite lido age uma vez. O cartão fica na tela e o motorista pode ter desfeito. Vale a corrida, e não o
+    /// registro: o mesmo cartão relido depois da deduplicação ganha registro novo.
+    @ObservationIgnored private var handledAccepts: [(offer: ParsedOffer, at: Date)] = []
+    private static let acceptWindow: TimeInterval = 600
     /// Idade máxima do painel para a conta da corrida encadeada.
     private static let chainedFreshness: TimeInterval = 120
 
@@ -525,12 +536,20 @@ final class MonitorController {
         }
         guard SettingsStore.followRide else { return }
         // Corrida esquecida de horas atrás não pode ocupar espaço nem receber evidência de outra.
-        DestinationQueue.update { $0.prune(lifetime: Self.queueLifetime, now: screen.at) }
+        pruneQueue(now: screen.at)
         if let reading = screen.navigation, stageFilter.confirm(reading.stage, at: screen.at) {
             observe(reading, at: screen.at)
         }
         if let offer = screen.acceptedOffer {
-            if let read = recentReads.last(where: { Self.same($0.offer, offer) && screen.at.timeIntervalSince($0.at) <= 600 }) {
+            let matches = recentReads.filter {
+                $0.offer.isSameRide(as: offer) && screen.at.timeIntervalSince($0.at) <= Self.acceptWindow
+            }
+            if let read = matches.last {
+                // Destino não lido no cartão e duas ofertas parecidas: não dá para saber qual foi aceita.
+                guard matches.allSatisfy({ $0.offer.isSameRide(as: read.offer) }) else {
+                    metrics.record(.ride("aceite lido na tela, ofertas parecidas"))
+                    return
+                }
                 applyAccept(read, at: screen.at)
             } else {
                 acceptedCard = (offer, screen.at)
@@ -538,12 +557,37 @@ final class MonitorController {
         }
     }
 
-    private static func same(_ a: ParsedOffer, _ b: ParsedOffer) -> Bool {
-        abs(a.fare - b.fare) < 0.005 && abs(a.tripKm - b.tripKm) <= 0.2
+    /// Corrida da fila com os mesmos números, lida perto desta. Cobre o reinício do app com o cartão ainda na tela.
+    private func queued(like read: ReadOffer) -> (id: UUID, offer: ParsedOffer)? {
+        guard let modelContext else { return nil }
+        for id in DestinationQueue.load().slots.all {
+            guard let record = OfferRecord.record(uid: id, in: modelContext),
+                  abs(record.date.timeIntervalSince(read.at)) <= Self.acceptWindow else { continue }
+            var offer = ParsedOffer(fare: record.fare, pickupKm: record.pickupKm, tripKm: record.tripKm)
+            offer.destinationAddress = record.destinationAddress
+            if offer.sameNumbers(as: read.offer) { return (id, offer) }
+        }
+        return nil
     }
 
     private func applyAccept(_ read: ReadOffer, at now: Date) {
-        guard handledAccepts.insert(read.id).inserted else { return }
+        handledAccepts.removeAll { now.timeIntervalSince($0.at) > Self.acceptWindow }
+        if let index = handledAccepts.firstIndex(where: { $0.offer.sameNumbers(as: read.offer) }) {
+            handledAccepts[index].at = now
+            return
+        }
+        handledAccepts.append((read.offer, now))
+        if let kept = queued(like: read) {
+            // Já guardada por outro registro da mesma oferta: só anota a hora do aceite, sem ocupar outro espaço.
+            if kept.offer.isSameRide(as: read.offer) {
+                let slots = DestinationQueue.load().slots
+                if slots.current == kept.id || slots.next == kept.id {
+                    DestinationQueue.update { $0.acceptedOnScreen(kept.id, readAt: read.at, at: now) }
+                }
+            }
+            metrics.record(.ride("aceite lido na tela, sem mudar a fila"))
+            return
+        }
         let kept = DestinationQueue.update { $0.acceptedOnScreen(read.id, readAt: read.at, at: now) }
         metrics.record(.ride(kept ? "aceite lido na tela, guardada" : "aceite lido na tela, sem mudar a fila"))
         queueChanged()
@@ -557,7 +601,11 @@ final class MonitorController {
         switch change {
         case .none:
             guard entered, reading.stage == .toPickup, before.current == nil else { return }
-            let candidates = recentReads.filter { !$0.offer.pickupUnknown }.map {
+            // A mesma oferta relida conta uma vez só, senão ela mesma viraria "duas parecidas".
+            var distinct: [ReadOffer] = []
+            for read in recentReads.reversed() where !read.offer.pickupUnknown
+                && !distinct.contains(where: { $0.offer.isSameRide(as: read.offer) }) { distinct.append(read) }
+            let candidates = distinct.map {
                 DestinationQueue.Candidate(id: $0.id, readAt: $0.at, pickupKm: $0.offer.pickupKm)
             }
             guard let id = DestinationQueue.likelyAccepted(candidates, remainingKm: reading.km, now: now) else { return }
@@ -604,14 +652,17 @@ final class MonitorController {
     private func chainedRide(with analysis: OfferAnalysis, now: Date = .now) -> ChainedRide? {
         guard let navigation, navigation.stage == .toDestination, let navigationAt,
               (0..<Self.chainedFreshness).contains(now.timeIntervalSince(navigationAt)) else { return nil }
+        let queue = DestinationQueue.load()
+        let anotherWaiting = queue.next != nil || queue.detail(queue.current)?.waitsForPickup == true || queue.needsCheck
         var current: ChainedRide.Current?
-        if let id = DestinationQueue.load().current, let modelContext,
+        if let id = queue.current, let modelContext,
            let record = OfferRecord.record(uid: id, in: modelContext) {
             var minutes: Double?
             if let pickup = record.pickupMin, let trip = record.tripMin { minutes = pickup + trip }
             current = .init(profit: record.profit, minutes: minutes)
         }
-        return ChainedRide.evaluate(next: analysis, current: current, remainingMinutes: navigation.minutes)
+        return ChainedRide.evaluate(next: analysis, current: current, remainingMinutes: navigation.minutes,
+                                    anotherWaiting: anotherWaiting)
     }
 
     // MARK: Corrida aceita

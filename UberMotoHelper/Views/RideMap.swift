@@ -28,7 +28,8 @@ struct RideStop: Hashable, Identifiable {
 /// Alfinete = rua, número e município conferidos. Círculo = só a rua. Sem a rua conferida, nada no mapa.
 struct RideMap: View {
     let stops: [RideStop]
-    /// Com o alerta de área ligado, estes endereços já foram à Apple quando a oferta chegou.
+    /// Com o alerta de área ligado o mapa abre sozinho e manda à Apple o destino da atual e, da próxima, o embarque e
+    /// o destino, mesmo sem "Conferir também o trajeto". Está dito em Ajustes.
     @AppStorage(SettingsKeys.riskAlertEnabled) private var automatic = true
     @State private var asked = false
     @State private var loading = false
@@ -36,6 +37,7 @@ struct RideMap: View {
     @State private var legs: [LegRow] = []
     @State private var location = DriverLocation()
     @State private var camera: MapCameraPosition = .automatic
+    @Environment(\.scenePhase) private var scenePhase
 
     private struct LegRow: Identifiable {
         let id: String
@@ -85,6 +87,10 @@ struct RideMap: View {
                 }
                 Button("Incluir minha posição", systemImage: "location") { location.request() }
                     .buttonStyle(.bordered).controlSize(.large)
+                if let readAt = location.readAt {
+                    Text("Sua posição das " + readAt.formatted(date: .omitted, time: .shortened) + ". Some em poucos minutos.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if let message = location.message { Text(message).font(.caption).foregroundStyle(.orange) }
                 Text("Trajeto de carro da Apple, não é a rota do Uber. Círculo marca só a rua, sem o número.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -92,6 +98,15 @@ struct RideMap: View {
             .task(id: Request(stops: stops, latitude: location.coordinate?.latitude,
                               longitude: location.coordinate?.longitude)) {
                 await load()
+            }
+            .task(id: location.readAt) {
+                guard let readAt = location.readAt else { return }
+                try? await Task.sleep(for: .seconds(max(1, DriverLocation.lifetime - Date.now.timeIntervalSince(readAt))))
+                guard !Task.isCancelled else { return }
+                location.clear()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { location.clear() }
             }
         } else {
             Button("Ver corridas no mapa da Apple", systemImage: "map") { asked = true }

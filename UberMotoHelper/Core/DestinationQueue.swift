@@ -28,7 +28,15 @@ struct DestinationQueue: Codable, Equatable {
         var waitsForPickup = false
         var pickupSeenAt: Date?
         var tripStartedAt: Date?
+        /// O painel do embarque tinha sido visto logo antes: o começo da viagem é real, e não a volta da captura.
+        var tripStartSeen = false
         var correctedDestination: String?
+
+        mutating func forgetTrip() {
+            pickupSeenAt = nil
+            tripStartedAt = nil
+            tripStartSeen = false
+        }
     }
 
     struct Slots: Codable, Equatable {
@@ -36,6 +44,10 @@ struct DestinationQueue: Codable, Equatable {
         var next: UUID?
         var previous: UUID?
         var ending: Ending?
+        /// Saiu porque o motorista fixou outra no lugar. Separada da anterior: o fim da atual não pode apagá-la.
+        var replaced: UUID?
+
+        var all: [UUID] { [current, next, previous, replaced].compactMap { $0 } }
     }
 
     /// Possível aceite, sem confirmação. Nunca ocupa espaço sozinho.
@@ -58,6 +70,11 @@ struct DestinationQueue: Codable, Equatable {
     private(set) var stageAt: Date?
     /// Último tempo restante lido nessa etapa, para saber se a viagem chegou mesmo ao fim.
     private(set) var stageMinutes: Double?
+    /// Muito tempo sem ver o Uber com duas corridas guardadas: o app não sabe mais qual é a atual.
+    private(set) var needsCheck = false
+    /// Última mudança da fila, e última vez que o motorista encerrou ou trocou a atual à mão.
+    private(set) var changedAt: Date?
+    private(set) var closedAt: Date?
 
     var current: UUID? { slots.current }
     var next: UUID? { slots.next }
@@ -68,6 +85,7 @@ struct DestinationQueue: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case current, next, previous, ending, undoSlots, undoWasAutomatic, details, suggestion, stage, stageSince, stageAt, stageMinutes
+        case replaced, needsCheck, changedAt, closedAt
     }
 
     /// O formato antigo só tinha `current` e `next`. Campo novo ausente ou ilegível não pode derrubar o que estava fixado.
@@ -77,6 +95,10 @@ struct DestinationQueue: Codable, Equatable {
         slots.next = try c.decodeIfPresent(UUID.self, forKey: .next)
         slots.previous = (try? c.decodeIfPresent(UUID.self, forKey: .previous)) ?? nil
         slots.ending = (try? c.decodeIfPresent(Ending.self, forKey: .ending)) ?? nil
+        slots.replaced = (try? c.decodeIfPresent(UUID.self, forKey: .replaced)) ?? nil
+        needsCheck = ((try? c.decodeIfPresent(Bool.self, forKey: .needsCheck)) ?? nil) ?? false
+        changedAt = (try? c.decodeIfPresent(Date.self, forKey: .changedAt)) ?? nil
+        closedAt = (try? c.decodeIfPresent(Date.self, forKey: .closedAt)) ?? nil
         undoSlots = (try? c.decodeIfPresent(Slots.self, forKey: .undoSlots)) ?? nil
         undoWasAutomatic = ((try? c.decodeIfPresent(Bool.self, forKey: .undoWasAutomatic)) ?? nil) ?? false
         details = ((try? c.decodeIfPresent([String: Detail].self, forKey: .details)) ?? nil) ?? [:]
@@ -93,6 +115,10 @@ struct DestinationQueue: Codable, Equatable {
         try c.encodeIfPresent(slots.next, forKey: .next)
         try c.encodeIfPresent(slots.previous, forKey: .previous)
         try c.encodeIfPresent(slots.ending, forKey: .ending)
+        try c.encodeIfPresent(slots.replaced, forKey: .replaced)
+        try c.encode(needsCheck, forKey: .needsCheck)
+        try c.encodeIfPresent(changedAt, forKey: .changedAt)
+        try c.encodeIfPresent(closedAt, forKey: .closedAt)
         try c.encodeIfPresent(undoSlots, forKey: .undoSlots)
         try c.encode(undoWasAutomatic, forKey: .undoWasAutomatic)
         try c.encode(details, forKey: .details)
@@ -132,10 +158,13 @@ struct DestinationQueue: Codable, Equatable {
     // MARK: Ações do motorista
 
     mutating func assign(_ id: UUID, asNext: Bool, readAt: Date? = nil, source: Source = .driver, now: Date = .now) {
-        remember(automatic: source == .screen)
+        let staysCurrent = slots.current == id && !asNext
+        remember(automatic: source == .screen, at: now)
         if slots.previous == id { slots.previous = nil; slots.ending = nil }
+        if slots.replaced == id { slots.replaced = nil }
         if asNext {
             if slots.current == id { slots.current = nil }
+            if let old = slots.next, old != id { retire(old, .replaced) }
             slots.next = id
         } else {
             if slots.next == id { slots.next = nil }
@@ -145,8 +174,12 @@ struct DestinationQueue: Codable, Equatable {
         var detail = details[id.uuidString] ?? Detail()
         detail.source = source
         detail.readAt = readAt ?? detail.readAt
-        // A viagem que está na tela começou antes de esta oferta existir: é de outra corrida.
-        detail.waitsForPickup = !asNext && inTrip(now) && (detail.readAt.map { read in stageSince.map { $0 < read } ?? false } ?? false)
+        // Voltou para a fila ou mudou de espaço: a viagem já vista não é mais evidência do que vem agora.
+        if !staysCurrent { detail.forgetTrip() }
+        // Aceita agora pela tela: o embarque dela ainda vem. Fixada à mão: só quando a viagem que está na tela
+        // começou antes de esta oferta existir, porque aí é de outra corrida.
+        detail.waitsForPickup = source == .screen
+            || (!asNext && inTrip(now) && (detail.readAt.map { read in stageSince.map { $0 < read } ?? false } ?? false))
         details[id.uuidString] = detail
         if suggestion?.id == id { suggestion = nil }
         dropUnusedDetails()
@@ -154,13 +187,18 @@ struct DestinationQueue: Codable, Equatable {
 
     /// "Tornar atual": a próxima assume e a atual fica consultável como anterior.
     mutating func advance(ending: Ending = .finished, automatic: Bool = false, now: Date = .now) {
-        remember(automatic: automatic)
+        let unsure = needsCheck
+        remember(automatic: automatic, at: now)
+        if !automatic { closedAt = now }
         if let old = slots.current { retire(old, ending) }
         slots.current = slots.next
         slots.next = nil
         // Trocou à mão com a viagem anterior ainda na tela: aquele "Destino de" não é desta corrida.
+        // Depois de muito tempo sem ver o Uber é o contrário: o motorista está dizendo qual corrida é a da tela.
         if let id = slots.current {
-            details[id.uuidString, default: Detail()].waitsForPickup = !automatic && inTrip(now)
+            var detail = details[id.uuidString] ?? Detail()
+            detail.waitsForPickup = !automatic && !unsure && (inTrip(now) || detail.source == .screen)
+            details[id.uuidString] = detail
         }
         dropUnusedDetails()
     }
@@ -168,29 +206,44 @@ struct DestinationQueue: Codable, Equatable {
     /// Encerrada ou cancelada pelo motorista. A próxima assume, se houver.
     mutating func close(_ ending: Ending, now: Date = .now) { advance(ending: ending, now: now) }
 
-    mutating func removeNext() {
-        remember()
+    /// "A atual está certa", depois de muito tempo sem ver o Uber.
+    mutating func confirmCurrent(now: Date = .now) {
+        guard needsCheck else { return }
+        needsCheck = false
+        changedAt = now
+        guard let id = slots.current else { return }
+        var detail = details[id.uuidString] ?? Detail()
+        detail.waitsForPickup = false
+        if stage == .toPickup { detail.forgetTrip(); detail.pickupSeenAt = now }
+        details[id.uuidString] = detail
+    }
+
+    mutating func removeNext(now: Date = .now) {
+        remember(at: now)
         slots.next = nil
         dropUnusedDetails()
     }
 
-    mutating func removeCurrent() {
-        remember()
+    mutating func removeCurrent(now: Date = .now) {
+        remember(at: now)
         slots.current = nil
         dropUnusedDetails()
     }
 
-    mutating func undo() {
+    mutating func undo(now: Date = .now) {
         guard let undoSlots else { return }
         let rideMoved = slots.current != undoSlots.current
         slots = undoSlots
         self.undoSlots = nil
-        for id in [slots.current, slots.next, slots.previous].compactMap({ $0 }) where details[id.uuidString] == nil {
+        needsCheck = false
+        changedAt = now
+        closedAt = nil
+        for id in slots.all where details[id.uuidString] == nil {
             details[id.uuidString] = Detail()
         }
         // A evidência que fez a fila andar já foi usada. Sem isto a próxima leitura desfaria o desfazer.
         if undoWasAutomatic, rideMoved, let current = slots.current {
-            details[current.uuidString]?.tripStartedAt = nil
+            details[current.uuidString]?.forgetTrip()
             details[current.uuidString]?.waitsForPickup = true
         }
         dropUnusedDetails()
@@ -208,7 +261,7 @@ struct DestinationQueue: Codable, Equatable {
     /// Tira o que passou do prazo, contado da leitura da oferta.
     mutating func prune(lifetime: TimeInterval, now: Date = .now) {
         // Fixada pelo formato antigo, sem data: o prazo conta a partir de agora, senão nunca venceria.
-        for id in [slots.current, slots.next, slots.previous].compactMap({ $0 }) where detail(id)?.readAt == nil {
+        for id in slots.all where detail(id)?.readAt == nil {
             details[id.uuidString, default: Detail()].readAt = now
         }
         func old(_ id: UUID?) -> Bool {
@@ -218,7 +271,9 @@ struct DestinationQueue: Codable, Equatable {
         if old(slots.current) { slots.current = nil }
         if old(slots.next) { slots.next = nil }
         if old(slots.previous) { slots.previous = nil; slots.ending = nil }
-        if let undoSlots, old(undoSlots.current) || old(undoSlots.next) || old(undoSlots.previous) { self.undoSlots = nil }
+        if old(slots.replaced) { slots.replaced = nil }
+        if let undoSlots, undoSlots.all.contains(where: { old($0) }) { self.undoSlots = nil }
+        if slots.current == nil || slots.next == nil { needsCheck = false }
         if let suggestion, now.timeIntervalSince(suggestion.at) >= lifetime { self.suggestion = nil }
         dropUnusedDetails()
     }
@@ -243,17 +298,24 @@ struct DestinationQueue: Codable, Equatable {
     /// `stage` já confirmada por `StageFilter`. A etapa gravada sobrevive a queda da captura e a reinício do app.
     mutating func observe(_ new: Stage, minutes: Double?, at now: Date) -> Change {
         let wasInTrip = inTrip(now)
+        let pickupJustSeen = stage == .toPickup
+            && (stageAt.map { (0...Self.startGap).contains(now.timeIntervalSince($0)) } ?? false)
+        if lostTrack(now) { needsCheck = true }
         defer {
-            if stage != new || !fresh(now) { stageSince = now }
+            let same = stage == new && fresh(now)
+            if !same { stageSince = now }
+            stageMinutes = minutes ?? (same ? stageMinutes : nil)
             stage = new
             stageAt = now
-            stageMinutes = minutes ?? (stage == new ? stageMinutes : nil)
         }
+        // Uma corrida inteira pode ter passado sem ser vista. Só o motorista diz qual é a atual.
+        guard !needsCheck else { return .none }
         switch new {
         case .toDestination:
             guard let id = slots.current, var detail = details[id.uuidString],
                   !detail.waitsForPickup, detail.tripStartedAt == nil else { return .none }
             detail.tripStartedAt = now
+            detail.tripStartSeen = pickupJustSeen
             details[id.uuidString] = detail
             return .tripStarted(id)
         case .toPickup:
@@ -277,6 +339,13 @@ struct DestinationQueue: Codable, Equatable {
     }
 
     private mutating func finish(_ id: UUID, at now: Date) -> Change {
+        // O embarque desta nunca foi visto e não há próxima: a viagem que passou pode ter sido de outra corrida, e
+        // este "Encontro com" pode ser o dela. Na dúvida o endereço continua no lugar.
+        guard slots.next != nil || details[id.uuidString]?.pickupSeenAt != nil else {
+            details[id.uuidString]?.forgetTrip()
+            details[id.uuidString]?.pickupSeenAt = now
+            return .none
+        }
         advance(automatic: true, now: now)
         guard let newCurrent = slots.current else { return .ended(id) }
         details[newCurrent.uuidString, default: Detail()].pickupSeenAt = now
@@ -287,7 +356,12 @@ struct DestinationQueue: Codable, Equatable {
     @discardableResult
     mutating func acceptedOnScreen(_ id: UUID, readAt: Date, at now: Date) -> Bool {
         if slots.current == id || slots.next == id {
-            if details[id.uuidString]?.acceptedAt == nil { details[id.uuidString, default: Detail()].acceptedAt = now }
+            var detail = details[id.uuidString] ?? Detail()
+            guard detail.acceptedAt == nil else { return false }
+            detail.acceptedAt = now
+            // Fixada antes do aceite e sem embarque visto: a viagem que está na tela é de outra corrida.
+            if slots.current == id, detail.pickupSeenAt == nil { detail.forgetTrip(); detail.waitsForPickup = true }
+            details[id.uuidString] = detail
             return false
         }
         let asNext: Bool
@@ -303,7 +377,7 @@ struct DestinationQueue: Codable, Equatable {
     }
 
     mutating func suggest(_ id: UUID, at now: Date) {
-        guard ![slots.current, slots.next, slots.previous].contains(id) else { return }
+        guard !slots.all.contains(id) else { return }
         suggestion = Suggestion(id: id, at: now, seenOnScreen: false)
     }
 
@@ -326,19 +400,31 @@ struct DestinationQueue: Codable, Equatable {
         stageAt.map { (0..<Self.stageFreshness).contains(now.timeIntervalSince($0)) } ?? false
     }
 
-    private mutating func remember(automatic: Bool = false) {
+    /// Mais que isto sem o painel do embarque e o começo da viagem não foi visto.
+    private static let startGap: TimeInterval = 180
+
+    /// Duas corridas guardadas e nada visto, lido ou tocado há mais de 30 min.
+    private func lostTrack(_ now: Date) -> Bool {
+        guard slots.current != nil, slots.next != nil else { return false }
+        let seen = [stageAt, changedAt, detail(slots.current)?.readAt, detail(slots.next)?.readAt].compactMap { $0 }.max()
+        return seen.map { now.timeIntervalSince($0) >= Self.stageFreshness } ?? false
+    }
+
+    private mutating func remember(automatic: Bool = false, at now: Date) {
         undoSlots = slots
         undoWasAutomatic = automatic
+        needsCheck = false
+        changedAt = now
     }
 
     private mutating func retire(_ id: UUID, _ ending: Ending) {
+        guard ending != .replaced else { slots.replaced = id; return }
         slots.previous = id
         slots.ending = ending
     }
 
     private mutating func dropUnusedDetails() {
-        let used = [slots.current, slots.next, slots.previous, undoSlots?.current, undoSlots?.next, undoSlots?.previous]
-            .compactMap { $0?.uuidString }
+        let used = Set((slots.all + (undoSlots?.all ?? [])).map(\.uuidString))
         details = details.filter { used.contains($0.key) }
     }
 }
@@ -376,19 +462,23 @@ enum RidePhase: Equatable {
     static func resolve(queue: DestinationQueue, reading: NavigationReading?, readingAt: Date?,
                         lastOfferAt: Date?, now: Date = .now) -> RidePhase {
         let fresh = readingAt.map { (0..<DestinationQueue.stageFreshness).contains(now.timeIntervalSince($0)) } ?? false
+        // Encerrada ou trocada à mão depois da última leitura: aquele painel era da corrida que saiu.
+        let outdated = readingAt.flatMap { at in queue.closedAt.map { at <= $0 } } ?? false
         let offerOnScreen = lastOfferAt.map { (0..<60).contains(now.timeIntervalSince($0)) } ?? false
-        if fresh, let reading {
+        if fresh, !outdated, let reading {
             if reading.stage == .toDestination {
                 if queue.next != nil { return .nextConfirmed }
                 return offerOnScreen ? .nextOffered : .inTrip
             }
+            // A leitura que gerou a sugestão é esta mesma: o pedido de confirmação vem na frente.
+            if queue.suggestion != nil, queue.current == nil { return .possiblyAccepted }
             if let km = reading.km, km <= 0.1 { return .nearPickup }
             return .toPickup
         }
         if queue.suggestion != nil { return .possiblyAccepted }
         if queue.current != nil { return .accepted }
         if offerOnScreen { return .offerReceived }
-        if queue.previous != nil, queue.slots.ending != .replaced { return .ended }
+        if queue.previous != nil { return .ended }
         return .available
     }
 

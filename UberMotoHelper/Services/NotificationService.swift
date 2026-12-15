@@ -178,6 +178,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     func showPinned(current: String?, next: String?) {
         let center = UNUserNotificationCenter.current()
         guard let notice = Self.pinnedNotice(current: current, next: next) else {
+            center.removePendingNotificationRequests(withIdentifiers: [Self.pinnedID])
             center.removeDeliveredNotifications(withIdentifiers: [Self.pinnedID])
             return
         }

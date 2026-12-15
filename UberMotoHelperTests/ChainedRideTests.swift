@@ -27,6 +27,17 @@ final class ChainedRideTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(c.minutesToFinish).upperBound, 24, accuracy: 0.001)
     }
 
+    /// Já há outra corrida guardada no meio: somar a atual com esta, ou dizer quando tudo termina, seria inventar.
+    func testAnotherWaitingRideRemovesTotals() throws {
+        let c = ChainedRide.evaluate(next: next(), current: .init(profit: 8, minutes: 30), remainingMinutes: 4, anotherWaiting: true)
+        XCTAssertNil(c.combinedProfit)
+        XCTAssertNil(c.combinedPerHour)
+        XCTAssertNil(c.minutesToFinish)
+        XCTAssertEqual(c.addedProfit, 10, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(c.addedMinutes).lowerBound, 14, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(c.addedMinutes).upperBound, 20, accuracy: 0.001)
+    }
+
     func testMissingDataStaysMissing() {
         let noTime = ChainedRide.evaluate(next: next(pickupMin: nil), current: .init(profit: 8, minutes: 30), remainingMinutes: 4)
         XCTAssertNil(noTime.addedPerHour)
@@ -55,6 +66,7 @@ final class ChainedRideTests: XCTestCase {
         d.readAt = t0
         d.pickupSeenAt = pickup ? t0.addingTimeInterval(60) : nil
         d.tripStartedAt = t0.addingTimeInterval(600)
+        d.tripStartSeen = true
         return d
     }
 
@@ -71,6 +83,9 @@ final class ChainedRideTests: XCTestCase {
         XCTAssertNil(measure(detail(), left: nil))
         XCTAssertNil(measure(detail(pickup: false), left: 1), "não viu o embarque")
         XCTAssertNil(measure(detail(), left: 1, offered: nil))
+        var late = detail()
+        late.tripStartSeen = false
+        XCTAssertNil(measure(late, left: 1), "a captura voltou com a viagem já andando")
     }
 
     func testFactorNeedsFiveNearbySamples() throws {

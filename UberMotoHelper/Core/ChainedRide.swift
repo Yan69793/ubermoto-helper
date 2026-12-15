@@ -25,16 +25,20 @@ struct ChainedRide: Equatable {
     let minutesToFinish: ClosedRange<Double>?
 
     /// `remainingMinutes` = painel do Uber na corrida atual, lido há pouco.
-    static func evaluate(next: OfferAnalysis, current: Current?, remainingMinutes: Double?) -> ChainedRide {
+    /// `anotherWaiting` = já há uma corrida guardada entre o painel e esta oferta. O tempo dela não aparece em lugar
+    /// nenhum, então a soma das duas e o horário de terminar ficam de fora.
+    static func evaluate(next: OfferAnalysis, current: Current?, remainingMinutes: Double?,
+                         anotherWaiting: Bool = false) -> ChainedRide {
         let added = next.profit
         var extra: ClosedRange<Double>?
         var finish: ClosedRange<Double>?
         if let pickup = next.offer.pickupMin, let trip = next.offer.tripMin, trip > 0, pickup >= 0,
            let left = remainingMinutes, left >= 0 {
-            let range = (max(0, pickup - left) + trip)...(pickup + trip)
+            let range = ((anotherWaiting ? 0 : max(0, pickup - left)) + trip)...(pickup + trip)
             extra = range
-            finish = (left + range.lowerBound)...(left + range.upperBound)
+            if !anotherWaiting { finish = (left + range.lowerBound)...(left + range.upperBound) }
         }
+        let current = anotherWaiting ? nil : current
         var combinedPerHour: ClosedRange<Double>?
         if let current, let minutes = current.minutes, minutes > 0, let extra {
             combinedPerHour = perHour(current.profit + added, (minutes + extra.lowerBound)...(minutes + extra.upperBound))

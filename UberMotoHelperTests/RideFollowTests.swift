@@ -66,6 +66,7 @@ final class RideFollowTests: XCTestCase {
         let a = try read(offer(10, to: "Rua A"), in: monitor)
         DestinationQueue.pin(a, next: false, readAt: start)
         panel(.toPickup, minutes: 4, at: start.addingTimeInterval(30), in: monitor)
+        panel(.toPickup, minutes: 1, at: start.addingTimeInterval(240), in: monitor)
         panel(.toDestination, minutes: 9, at: start.addingTimeInterval(300), in: monitor)
         let b = try read(offer(20, to: "Rua B"), in: monitor)
         DestinationQueue.pin(b, next: true, readAt: start.addingTimeInterval(400))
@@ -107,6 +108,99 @@ final class RideFollowTests: XCTestCase {
         DestinationQueue.update { $0.undo() }
         monitor.handleScreen(screen)
         XCTAssertNil(DestinationQueue.load().current)
+    }
+
+    private func card(_ o: ParsedOffer, after seconds: Double = 0) -> FrameProcessor.Screen {
+        .init(navigation: nil, acceptedOffer: o, phrases: [], at: Date.now.addingTimeInterval(seconds))
+    }
+
+    /// Passada a deduplicação, o mesmo cartão vira outro registro. A não pode ocupar também o espaço de B.
+    func testSameAcceptCardReadAgainNeverTakesSecondSlot() throws {
+        let monitor = makeMonitor(Pinned())
+        let o = offer(7.02, to: "Rua A")
+        let first = try read(o, in: monitor)
+        monitor.handleScreen(card(o, after: 70))
+        let second = try read(o, in: monitor)
+        XCTAssertNotEqual(first, second)
+        monitor.handleScreen(card(o, after: 73))
+        // A rua mal lida no meio também é o mesmo cartão.
+        let garbled = offer(7.02, to: "Rua 4")
+        _ = try read(garbled, in: monitor)
+        monitor.handleScreen(card(garbled, after: 76))
+        XCTAssertEqual(DestinationQueue.load().current, first)
+        XCTAssertNil(DestinationQueue.load().next)
+
+        let b = offer(20, to: "Rua B")
+        let idB = try read(b, in: monitor)
+        monitor.handleScreen(card(b, after: 200))
+        XCTAssertEqual(DestinationQueue.load().next, idB, "B tem lugar")
+    }
+
+    /// App reiniciado com o cartão ainda na tela: a memória do aceite se foi, a fila não.
+    func testAcceptCardAfterRelaunchDoesNotDuplicate() throws {
+        let o = offer(7.02, to: "Rua A")
+        var monitor = makeMonitor(Pinned())
+        let first = try read(o, in: monitor)
+        monitor.handleScreen(card(o))
+        monitor = makeMonitor(Pinned())
+        _ = try read(o, in: monitor)
+        monitor.handleScreen(card(o, after: 5))
+        XCTAssertEqual(DestinationQueue.load().current, first)
+        XCTAssertNil(DestinationQueue.load().next)
+    }
+
+    /// B e C com a mesma tarifa. O cartão de B não pode guardar o endereço de C.
+    func testAcceptCardPicksItsOwnOffer() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let b = offer(7.02, pickupKm: 1.1, to: "Rua B")
+        let idB = try read(b, in: monitor)
+        _ = try read(offer(7.02, pickupKm: 2.0, to: "Rua C"), in: monitor)
+        _ = try read(offer(7.02, pickupKm: 1.1, to: "Rua D"), in: monitor)
+        monitor.handleScreen(card(b, after: 20))
+        XCTAssertEqual(DestinationQueue.load().current, idB)
+        XCTAssertEqual(pinned.current, "Rua B, 10, Bairro, Rio de Janeiro")
+    }
+
+    /// Sem a rua no cartão e com duas ofertas iguais nos números, ninguém é guardado.
+    func testAmbiguousAcceptCardKeepsNothing() throws {
+        let monitor = makeMonitor(Pinned())
+        _ = try read(offer(7.02, to: "Rua B"), in: monitor)
+        _ = try read(offer(7.02, to: "Rua D"), in: monitor)
+        var blind = offer(7.02, to: "Rua B")
+        blind.destinationAddress = nil
+        monitor.handleScreen(card(blind, after: 20))
+        XCTAssertNil(DestinationQueue.load().current)
+        XCTAssertNil(DestinationQueue.load().next)
+    }
+
+    /// O prazo vence com o Uber na frente: o endereço sai da Central na hora, sem abrir o app.
+    func testExpiredRideLeavesNotificationCenter() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let a = try read(offer(10, to: "Rua A"), in: monitor)
+        DestinationQueue.pin(a, next: false, readAt: Date.now.addingTimeInterval(-2.9 * 3_600))
+        monitor.queueChanged()
+        XCTAssertNotNil(pinned.current)
+        monitor.handleScreen(.init(navigation: nil, acceptedOffer: nil, phrases: ["próxima viagem"],
+                                   at: Date.now.addingTimeInterval(0.2 * 3_600)))
+        XCTAssertNil(DestinationQueue.load().current)
+        XCTAssertNil(pinned.current)
+    }
+
+    /// Com B já guardada, a oferta C não soma o lucro de A nem promete hora de terminar.
+    func testChainedNumbersHideTotalsWithAnotherRideWaiting() throws {
+        let monitor = makeMonitor(Pinned())
+        let a = try read(offer(10, to: "Rua A"), in: monitor)
+        DestinationQueue.pin(a, next: false, readAt: .now)
+        panel(.toDestination, minutes: 4, at: Date.now.addingTimeInterval(-10), in: monitor)
+        let b = try read(offer(20, to: "Rua B"), in: monitor)
+        XCTAssertNotNil(monitor.lastAnalysis?.chained?.combinedProfit)
+        DestinationQueue.pin(b, next: true, readAt: .now)
+        _ = try read(offer(30, to: "Rua C"), in: monitor)
+        XCTAssertNotNil(monitor.lastAnalysis?.chained)
+        XCTAssertNil(monitor.lastAnalysis?.chained?.combinedProfit)
+        XCTAssertNil(monitor.lastAnalysis?.chained?.minutesToFinish)
     }
 
     func testOfferThatOnlyDisappearsIsNotAccepted() throws {

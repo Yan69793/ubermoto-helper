@@ -18,7 +18,7 @@ struct RideTiming: Codable, Equatable {
     /// nil = falta evidência. A viagem precisa ter sido vista do começo até perto do fim.
     static func measure(detail: DestinationQueue.Detail, endedAt: Date?, remainingAtEnd: Double?,
                         offeredPickup: Double?, offeredTrip: Double?, origin: String?, destination: String?) -> RideTiming? {
-        guard let start = detail.tripStartedAt, detail.pickupSeenAt != nil, let endedAt, let offeredTrip, offeredTrip > 0,
+        guard let start = detail.tripStartedAt, detail.tripStartSeen, detail.pickupSeenAt != nil, let endedAt, let offeredTrip, offeredTrip > 0,
               let remainingAtEnd, remainingAtEnd <= 2 else { return nil }
         let trip = endedAt.timeIntervalSince(start) / 60
         guard trip > 0, trip <= 180 else { return nil }
