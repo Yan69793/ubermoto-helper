@@ -13,6 +13,7 @@ struct ParsedOffer: Equatable {
     /// A plataforma só mostrou a distância total (cartão da 99 Entrega, print de 07/12). Aí pickupKm = 0 e
     /// tripKm = total: o custo de TODO o trajeto entra no cálculo, mas a busca não aparece separada.
     var pickupUnknown: Bool = false
+    var isFoodDelivery = false
 
     /// Assinatura para não notificar a mesma oferta várias vezes enquanto o cartão fica na tela.
     /// Tarifa + km TOTAL, sem separar as pernas: um quadro mal lido que troca busca e viagem
@@ -119,6 +120,9 @@ enum OfferParser {
         if segments.count == 1, let only = segments.first, only.kind == .total {
             var result = ParsedOffer(fare: fare, pickupKm: 0, tripKm: only.km, pickupMin: nil, tripMin: only.min,
                                      pickupUnknown: true)
+            result.isFoodDelivery = lines.contains {
+                $0.range(of: #"\b(?:99\s*food|entrega\s+food)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+            }
             let stops = totalOnlyStops(after: only.line, in: lines)
             result.pickupAddress = stops.first
             result.destinationAddress = stops.count > 1 ? stops.dropFirst().prefix(2).joined(separator: " ") : nil

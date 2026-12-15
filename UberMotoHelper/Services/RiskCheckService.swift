@@ -110,7 +110,7 @@ final class RiskCheckService {
     private var geoOrder: [String] = []
     private var routeCache: [String: (at: ContinuousClock.Instant, value: RouteAssessment)] = [:]
     private var routeOrder: [String] = []
-    private var driveCache: [String: Drive] = [:]
+    private var driveCache: [String: (at: ContinuousClock.Instant, value: Drive)] = [:]
     private var driveOrder: [String] = []
     /// Geocodificação em andamento por endereço: destino, rota e volta pedem o mesmo endereço quase juntos,
     /// e sem isto a Apple recebia até três pedidos iguais antes de o primeiro voltar para o cache.
@@ -204,15 +204,19 @@ final class RiskCheckService {
     func drive(from origin: String, to destination: String) async -> Drive? {
         let key = Self.normalized(origin) + ">" + Self.normalized(destination)
         guard !Self.normalized(origin).isEmpty, !Self.normalized(destination).isEmpty else { return nil }
-        if let hit = driveCache[key] { return hit }
-        guard let from = await geocode(origin), let to = await geocode(destination) else { return nil }
+        if let hit = driveCache[key], hit.at.duration(to: .now) < .seconds(300) { return hit.value }
+        guard let from = await geocode(origin), let to = await geocode(destination),
+              from.confirms(origin), to.confirms(destination) else { return nil }
         let request = MKDirections.Request()
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: from.coordinate))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to.coordinate))
         request.transportType = .automobile
-        guard let route = await Self.directions(request)?.routes.first else { return nil }
+        guard let route = await Self.directions(request)?.routes.first,
+              route.distance.isFinite, route.distance >= 0, route.expectedTravelTime.isFinite,
+              route.expectedTravelTime > 0 else { return nil }
         let result = Drive(km: route.distance / 1000, minutes: route.expectedTravelTime / 60)
-        driveCache[key] = result
+        driveCache[key] = (.now, result)
+        driveOrder.removeAll { $0 == key }
         driveOrder.append(key)
         if driveOrder.count > Self.cacheLimit { driveCache[driveOrder.removeFirst()] = nil }
         return result

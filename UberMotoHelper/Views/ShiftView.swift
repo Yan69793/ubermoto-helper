@@ -59,6 +59,7 @@ struct ShiftView: View {
                 } footer: {
                     Text("Só entram viagens concluídas importadas no Histórico. Importar depois atualiza os turnos pelo horário de início de cada viagem.")
                 }
+                MonthSummary(samples: samples)
                 Section("Meta bruta diária") {
                     HStack {
                         Text("Meta em reais")
@@ -176,6 +177,10 @@ private struct ShiftSummary: View {
                 LabeledContent("Por hora de turno", value: (net * 3600 / seconds).brl)
             } else { Text("Confira o odômetro e as viagens importadas para calcular o líquido.") }
         }
+        if stats.count > 0 && stats.timedCount == stats.count && seconds >= stats.paidSeconds {
+            LabeledContent("Fora de viagem", value: "\(((seconds - stats.paidSeconds) / 3600).br(2)) h")
+            Text("Inclui deslocamentos, pausas e espera. Depende da importação completa.").font(.caption)
+        }
         Text("Pausas entram no turno. Não há registro separado de espera.").font(.caption).foregroundStyle(.secondary)
     }
 }
@@ -269,6 +274,38 @@ private struct NeighborhoodMap: View {
             Text("Margem por hora paga")
         } footer: {
             Text("\(mapped.reduce(0) { $0 + $1.stats.count }) de \(total) viagens no mapa. Pontos médios de bairros da Prefeitura do Rio. Município presumido pelo nome do bairro. A fração mostra viagens completas sobre o total. Poucas observações limitam a comparação.")
+        }
+    }
+}
+
+private struct MonthSummary: View {
+    let samples: [ShiftStats.Sample]
+    @AppStorage("remainingWorkDays") private var planned = 0
+    @AppStorage("workMonthKey") private var monthKey = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            let now = tick.date
+            let cal = Calendar.current
+            let key = cal.component(.year, from: now) * 100 + cal.component(.month, from: now)
+            let month = samples.filter { $0.trip.date <= now && cal.isDate($0.trip.date, equalTo: now, toGranularity: .month) }
+            let past = month.filter { !cal.isDate($0.trip.date, inSameDayAs: now) }
+            let worked = Set(past.map { cal.startOfDay(for: $0.trip.date) }).count
+            let gross = month.reduce(0.0) { $0 + $1.trip.fare }
+            let available = max(0, (cal.range(of: .day, in: .month, for: now)?.count ?? 0) - cal.component(.day, from: now))
+            let days = monthKey == key ? min(planned, available) : 0
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("Bruto importado no mês", value: gross.brl)
+                Stepper("Dias a trabalhar após hoje, \(days)", value: Binding(
+                    get: { days }, set: { planned = $0; monthKey = key }
+                ), in: 0...available)
+                if worked > 0 && days > 0 {
+                    let mean = past.reduce(0.0) { $0 + $1.trip.fare } / Double(worked)
+                    LabeledContent("Projeção bruta", value: (gross + mean * Double(days)).brl)
+                    Text("Média de \(worked) dias anteriores com viagens importadas neste mês. Não projeta o restante de hoje. Reveja os dias planejados a cada turno.")
+                        .font(.caption)
+                }
+            }
         }
     }
 }

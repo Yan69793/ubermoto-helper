@@ -88,7 +88,7 @@ struct AnalysisCard: View {
             } else {
                 Text("Sem duração total. A meta por hora ficou fora da cor.").font(.caption)
                 if let reference = FoodHistory.estimate(analysis.offer) { Text(reference).bold() }
-                if analysis.offer.pickupUnknown {
+                if analysis.offer.isFoodDelivery {
                     Text("99 Food pode mostrar só o nome da loja. Sem os dois endereços confirmados e a consulta de trajeto ativa, não há tempo da Apple.").font(.caption2)
                 }
                 if case .done(let result) = route, let minutes = result.drivingMinutes {

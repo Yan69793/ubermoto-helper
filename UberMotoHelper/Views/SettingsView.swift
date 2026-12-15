@@ -48,13 +48,13 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    TextField("Rua, número, bairro", text: $homeAddress, axis: .vertical)
+                    TextField("Rua, número, bairro, município", text: $homeAddress, axis: .vertical)
                         .textContentType(.fullStreetAddress)
                         .autocorrectionDisabled()
                 } header: {
                     Text("Volta para casa")
                 } footer: {
-                    Text("Com o endereço preenchido, o cartão mostra a oferta contando a volta vazia do destino até aqui. O endereço fica só neste iPhone e vai para o serviço de mapas da Apple para calcular a rota. Vazio desliga.")
+                    Text("Inclua rua, número e município para a confirmação. Com o endereço preenchido, o cartão mostra a oferta contando a volta vazia do destino até aqui. O endereço fica só neste iPhone e vai para o serviço de mapas da Apple para calcular a rota. Vazio desliga.")
                 }
 
                 Section("Aviso") {
@@ -115,7 +115,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Privacidade")
                 } footer: {
-                    Text("As ofertas lidas ficam neste iPhone e não aparecem mais no Histórico. As viagens importadas guardam só o bairro, nunca o endereço. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Ao tocar em “Busca no Waze” ou “Destino no Waze”, o app envia à Apple o endereço daquele toque, mesmo com o alerta desligado, e o Waze recebe a coordenada ou o texto. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
+                    Text("As ofertas lidas ficam neste iPhone e não aparecem mais no Histórico. As viagens importadas guardam só o bairro, nunca o endereço. Com o alerta de área de risco ligado, o app envia à Apple o endereço de destino. Só com “Conferir também o trajeto” ligado o app envia também o endereço de busca e consulta a rota. Ver o destino no mapa envia o endereço à Apple mesmo com o alerta desligado. Ao tocar em “Busca no Waze” ou “Destino no Waze”, o app envia à Apple o endereço daquele toque, mesmo com o alerta desligado, e o Waze recebe a coordenada ou o texto. Após o prazo, o app tenta remover os endereços quando abre ou volta à tela.")
                 }
 
             }

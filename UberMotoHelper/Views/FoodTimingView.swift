@@ -8,7 +8,7 @@ enum FoodHistory {
     }
 
     static func estimate(_ offer: ParsedOffer) -> String? {
-        guard offer.pickupUnknown, offer.tripMin == nil,
+        guard offer.isFoodDelivery, offer.pickupUnknown, offer.tripMin == nil,
               let samples = read(UserDefaults.standard.data(forKey: key) ?? Data()),
               let result = FoodTiming.median(km: offer.tripKm, samples: samples) else { return nil }
         return "Mediana Food \(result.minutes.br(0)) minutos em \(result.count) entregas"

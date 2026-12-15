@@ -246,8 +246,16 @@ final class OfferParserTests: XCTestCase {
         "Distância total 5,8 km", "Loja Exemplo - Bairro", "R . Exemplo C, 100, Bairro", "Aceitar pedido",
     ]
 
+    func testTotalDistanceDoesNotIdentifyFood() throws {
+        let lines = Self.realNinetyNineFoodCard.filter { $0 != "Entrega Food" }
+        let unknown = try XCTUnwrap(OfferParser.parse(lines: lines))
+        XCTAssertTrue(unknown.pickupUnknown)
+        XCTAssertFalse(unknown.isFoodDelivery)
+    }
+
     func testRealNinetyNineFoodCard() throws {
         let offer = try XCTUnwrap(OfferParser.parse(lines: Self.realNinetyNineFoodCard))
+        XCTAssertTrue(offer.isFoodDelivery)
         XCTAssertEqual(offer.fare, 9.09, accuracy: 0.001)
         XCTAssertTrue(offer.pickupUnknown)
         XCTAssertEqual(offer.pickupKm, 0)
