@@ -31,6 +31,7 @@ final class TripRecordTests: XCTestCase {
         let first = TripRecord.save([resolved(fare: 9.55, minute: 36), resolved(fare: 24.85, minute: 2)], in: context)
         XCTAssertEqual(first.added, 2)
         XCTAssertEqual(first.updated, 0)
+        XCTAssertTrue(first.saved)
 
         let second = TripRecord.save([resolved(fare: 9.55, minute: 36, km: 4.01, origin: "Humaitá", assumed: false)],
                                      in: context)
@@ -43,6 +44,24 @@ final class TripRecordTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(trip.km), 4.01, accuracy: 0.001)
         XCTAssertEqual(trip.originBairro, "Humaitá")
         XCTAssertFalse(trip.assumedDay, "dia lido no print vale mais que o escolhido")
+    }
+
+    /// Banco que recusa gravação: a importação diz que falhou e nada fica pela metade.
+    func testRefusedSaveIsReportedAndLeavesNothingBehind() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("teste.store")
+        do {
+            let writable = try ModelContainer(for: OfferRecord.self, TripRecord.self, configurations: ModelConfiguration(url: url))
+            XCTAssertTrue(TripRecord.save([resolved(fare: 9.55, minute: 36)], in: writable.mainContext).saved)
+        }
+        let locked = try ModelContainer(for: OfferRecord.self, TripRecord.self,
+                                        configurations: ModelConfiguration(url: url, allowsSave: false))
+        let result = TripRecord.save([resolved(fare: 24.85, minute: 2)], in: locked.mainContext)
+        XCTAssertFalse(result.saved)
+        XCTAssertEqual(result.added, 0)
+        XCTAssertEqual(try locked.mainContext.fetch(FetchDescriptor<TripRecord>()).map(\.fare), [9.55])
     }
 
     func testSameTripTwiceInOneBatchIsOneRecord() throws {

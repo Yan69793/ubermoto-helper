@@ -519,7 +519,7 @@ final class MonitorController {
         if !simulated, let modelContext {
             let r = OfferRecord(analysis: analysis, costPerKm: settings.costPerKm, rawText: output.rawText)
             modelContext.insert(r)
-            try? modelContext.save()
+            modelContext.saveReporting("oferta")
             record = r
         }
         lastRecordUID = record?.uid
@@ -683,7 +683,7 @@ final class MonitorController {
               let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
         record.destinationAddress = destination
         record.pickupAddress = record.pickupAddress ?? offer.pickupAddress
-        try? modelContext.save()
+        modelContext.saveReporting("endereço tardio")
         let slots = DestinationQueue.load().slots
         if slots.current == id || slots.next == id { queueChanged() }
         checkLateDestination(of: id, offer: offer)
@@ -960,7 +960,7 @@ final class MonitorController {
     private func saveToHistory(_ uid: UUID?, _ change: (OfferRecord) -> Void) {
         guard let uid, let modelContext, let record = OfferRecord.record(uid: uid, in: modelContext) else { return }
         change(record)
-        try? modelContext.save()
+        modelContext.saveReporting("risco da oferta")
     }
 
     @ObservationIgnored private var riskTask: Task<Void, Never>?

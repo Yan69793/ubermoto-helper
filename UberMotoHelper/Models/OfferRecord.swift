@@ -171,14 +171,14 @@ final class OfferRecord {
     static func saveRisk(_ risk: RiskAssessment?, uid: UUID, in context: ModelContext) {
         guard let r = record(uid: uid, in: context) else { return }
         r.setRisk(risk)
-        try? context.save()
+        context.saveReporting("risco da oferta")
     }
 
     @MainActor
     static func saveRoute(_ status: MonitorController.RouteStatus, uid: UUID, in context: ModelContext) {
         guard let r = record(uid: uid, in: context) else { return }
         r.setRoute(status)
-        try? context.save()
+        context.saveReporting("trajeto da oferta")
     }
 
     /// Resumo do histórico. Função pura para teste: a view só escolhe quais registros entram.
@@ -212,7 +212,7 @@ final class OfferRecord {
         d.fetchLimit = 1
         guard let record = try? context.fetch(d).first else { return false }
         record.accepted = value ? true : nil
-        try? context.save()
+        context.saveReporting("aceite")
         return true
     }
 
@@ -242,7 +242,7 @@ final class OfferRecord {
             changed = true
             if let uid = r.uid { purged.append(uid) }
         }
-        if changed { try? context.save() }
+        if changed { context.saveReporting("limpeza de endereços") }
         return purged
     }
 }

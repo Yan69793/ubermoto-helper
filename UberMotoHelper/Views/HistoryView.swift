@@ -13,6 +13,9 @@ struct HistoryView: View {
     @State private var progress = ""
     @State private var review: ImportReview?
     @State private var message: String?
+    /// O texto vai pronto: o alerta ainda desenha enquanto some, e ler um registro já apagado derruba o app.
+    private struct PendingDelete { let trip: TripRecord; let text: String }
+    @State private var deleting: PendingDelete?
 
     var body: some View {
         NavigationStack {
@@ -22,11 +25,16 @@ struct HistoryView: View {
                 }
                 if !trips.isEmpty {
                     summary
-                    ForEach(trips) { trip in row(trip) }
-                        .onDelete { offsets in
-                            offsets.map { trips[$0] }.forEach(context.delete)
-                            try? context.save()
+                    // Arrastar só abre a pergunta. Antes, um deslize apagava a viagem de vez.
+                    ForEach(trips) { trip in
+                        row(trip).swipeActions(allowsFullSwipe: false) {
+                            Button("Apagar") {
+                                deleting = PendingDelete(trip: trip, text: trip.fare.brl + " em "
+                                    + trip.date.formatted(date: .abbreviated, time: .shortened) + ". Não dá para desfazer.")
+                            }
+                            .tint(.red)
                         }
+                    }
                 }
             }
             .overlay {
@@ -42,10 +50,25 @@ struct HistoryView: View {
             }
             .navigationTitle("Histórico")
             .toolbar {
-                PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
-                    Label("Importar", systemImage: "square.and.arrow.down")
+                ToolbarItem(placement: .topBarLeading) {
+                    ShareLink(item: FullExportFile(container: context.container), preview: SharePreview("Histórico do UberMoto")) {
+                        Label("Exportar", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(trips.isEmpty)
                 }
-                .disabled(working)
+                ToolbarItem(placement: .topBarTrailing) {
+                    PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
+                        Label("Importar", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(working)
+                }
+            }
+            .alert("Apagar esta viagem?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { pending in
+                Button("Apagar", role: .destructive) { delete(pending.trip) }
+                Button("Cancelar", role: .cancel) {}
+            } message: { pending in
+                Text(pending.text)
             }
             .onChange(of: pickerItems) { _, items in
                 guard !items.isEmpty else { return }
@@ -54,10 +77,20 @@ struct HistoryView: View {
             .sheet(item: $review) { r in
                 ImportReviewView(review: r) { resolved in
                     let saved = TripRecord.save(resolved, in: context)
-                    message = "\(saved.added) viagens novas, \(saved.updated) já existiam e foram completadas."
+                    message = saved.saved
+                        ? "\(saved.added) viagens novas, \(saved.updated) já existiam e foram completadas."
+                        : "O iPhone não conseguiu gravar. Nenhuma viagem desta importação foi salva. Confira o espaço livre e tente de novo."
                     review = nil
                 } onCancel: { review = nil }
             }
+        }
+    }
+
+    private func delete(_ trip: TripRecord) {
+        context.delete(trip)
+        if !context.saveReporting("apagar viagem") {
+            context.rollback()
+            message = "O iPhone não conseguiu apagar. A viagem continua no histórico."
         }
     }
 

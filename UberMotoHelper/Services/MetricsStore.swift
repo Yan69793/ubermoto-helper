@@ -38,7 +38,7 @@ final class MetricsStore: @unchecked Sendable {
             dirty = true
             // Uma queda pode suspender o processo antes do próximo lote de quadros.
             switch event {
-            case .streamDrop, .captureError, .captureBack, .captureBackUnverified, .resumeAttempt:
+            case .streamDrop, .captureError, .captureBack, .captureBackUnverified, .resumeAttempt, .saveFailure:
                 saveLocked(now)
             default:
                 if now.timeIntervalSince(lastSave) >= saveInterval { saveLocked(now) }

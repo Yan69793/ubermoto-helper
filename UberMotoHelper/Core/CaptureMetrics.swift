@@ -38,6 +38,8 @@ enum CaptureEvent: Equatable, Sendable {
     case ride(String)
     /// Frase de interface já filtrada por `ScreenVocabulary`. Nunca leva nome, rua nem valor.
     case screenPhrase(String)
+    /// O banco recusou uma gravação. Texto fixo do app mais domínio e código do erro.
+    case saveFailure(String)
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
     /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` vem de `MapLookupOutcome`: "ok",
@@ -83,11 +85,13 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case captureError = "captura"
         case ride = "corrida"
         case screenPhrase = "frase"
+        case saveFailure = "gravacao"
 
         var title: String {
             switch self {
             case .ride: return "Corrida lida na tela"
             case .screenPhrase: return "Frases de tela ainda sem uso"
+            case .saveFailure: return "Falhas ao gravar no histórico"
             case .maps: return "Consultas de mapa"
             case .captureError: return "Erros da captura"
             case .ocrFallback: return "Reserva do OCR (modo rápido não avisa oferta)"
@@ -199,6 +203,8 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case .screenPhrase(let phrase):
             let known = counters[Group.screenPhrase.rawValue + "." + phrase] != nil
             if known || entries(.screenPhrase).count < Self.maxPhrases { add(.screenPhrase, key: phrase) }
+        case .saveFailure(let what):
+            add(.saveFailure, key: what)
         case .missedByUser:
             add(.missedByUser)
         case let .mapLookup(kind, outcome, background):

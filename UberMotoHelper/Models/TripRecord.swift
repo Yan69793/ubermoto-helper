@@ -50,10 +50,10 @@ final class TripRecord {
     }
 
     /// Grava as viagens da revisão. Mesma chave atualiza a existente. Devolve quantas entraram e quantas
-    /// só completaram uma que já existia.
+    /// só completaram uma que já existia. `saved` falso = o banco recusou e nada desta importação ficou.
     @MainActor
     @discardableResult
-    static func save(_ trips: [ResolvedTrip], in context: ModelContext, now: Date = .now) -> (added: Int, updated: Int) {
+    static func save(_ trips: [ResolvedTrip], in context: ModelContext, now: Date = .now) -> (added: Int, updated: Int, saved: Bool) {
         var added = 0, updated = 0
         var batch: [String: TripRecord] = [:]
         for trip in trips {
@@ -79,8 +79,11 @@ final class TripRecord {
                 added += 1
             }
         }
-        try? context.save()
-        return (added, updated)
+        guard context.saveReporting("viagens importadas") else {
+            context.rollback()
+            return (0, 0, false)
+        }
+        return (added, updated, true)
     }
 
     /// Registro com a mesma tarifa e o mesmo minuto do dia, até 7 dias de distância, quando um dos dois lados
