@@ -91,7 +91,7 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(today.body, "Líquido/h 24,46, lucro 5,30")
         let new = NotificationService.offerBanner(analysis, compact: true, decisionFirst: true)
         XCTAssertEqual(new.title, "🟢 Vale a pena · 1,63 por km")
-        XCTAssertEqual(new.body, "Líquido/h 24,46, lucro 5,30, busca custa 0,44")
+        XCTAssertEqual(new.body, "Líquido/h 24,46, lucro 5,30, busca custa 0,44\nBairro do destino: Bairro")
     }
 
     func testNotificationProblem() {
