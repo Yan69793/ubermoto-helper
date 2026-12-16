@@ -21,14 +21,24 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     static let pinNext = "fixar-proxima"
     static let riskCategory = "risco"
 
+    /// Toda escrita no serviço de notificações do iOS passa por aqui. Remover e agendar são chamadas que esperam
+    /// resposta de outro processo, sem prazo: na thread principal, um serviço lento congela o app (CI de 16/12,
+    /// 324 s parado em `showPinned` ao abrir). Fila única, para remover e agendar continuarem em ordem.
+    var perform: (@escaping @Sendable (UNUserNotificationCenter) -> Void) -> Void =
+        NotificationService.outbox(on: DispatchQueue(label: "ubermoto.notificacoes", qos: .userInitiated))
+
+    static func outbox(on queue: DispatchQueue) -> (@escaping @Sendable (UNUserNotificationCenter) -> Void) -> Void {
+        { work in queue.async { work(.current()) } }
+    }
+
     /// Precisa rodar no lançamento do app: o toque numa notificação só chega se o delegate já estiver posto.
+    /// Por isso o delegate fica na hora, e só as categorias vão para a fila, antes de qualquer aviso.
     func installDelegate() {
-        let center = UNUserNotificationCenter.current()
-        center.delegate = self
+        UNUserNotificationCenter.current().delegate = self
         Task.detached(priority: .utility) { MotoTone.prepare() }
         // O corpo tem o endereço do passageiro. Com "Mostrar pré-visualizações: Quando desbloqueado"
         // (Ajustes > Notificações), a tela bloqueada mostra só este texto.
-        center.setNotificationCategories([
+        let categories: Set<UNNotificationCategory> = [
             UNNotificationCategory(identifier: Self.destinationCategory, actions: [
                 UNNotificationAction(identifier: Self.pinNext, title: "Fixar próxima", options: [.authenticationRequired]),
                 UNNotificationAction(identifier: Self.pinCurrent, title: "Fixar atual", options: [.authenticationRequired])
@@ -42,7 +52,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: Self.riskCategory, actions: [], intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Área mapeada", options: [])
-        ])
+        ]
+        perform { $0.setNotificationCategories(categories) }
     }
 
     func requestAuthorization() async -> Bool {
@@ -79,7 +90,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.categoryIdentifier = Self.captureCategory
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max($0, 1), repeats: false) }
         let request = UNNotificationRequest(identifier: Self.captureStoppedID, content: content, trigger: trigger)
-        UNUserNotificationCenter.current().add(request)
+        perform { $0.add(request) }
     }
 
     static let ocrStuckID = "leitor-travado"
@@ -93,7 +104,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.sound = .default
         content.interruptionLevel = .active
         let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        perform { $0.add(request) }
     }
 
     /// Proximidade fica apenas no cartão.
@@ -117,7 +128,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        perform { $0.add(request) }
     }
 
     /// `accepted` = corrida já aceita, para o aviso não parecer da oferta que está na tela.
@@ -138,8 +149,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        perform { $0.add(request) }
     }
 
     /// Texto do alerta de rota, puro para teste. nil = nada a avisar (rota limpa ou só a área do destino).
@@ -173,8 +184,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        perform { $0.add(request) }
     }
 
     static func returnBanner(_ r: ReturnTrip) -> (title: String, body: String) {
@@ -196,10 +207,11 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// destino guardado sem trocar de app. Nenhum texto daqui confirma aceite na plataforma.
     @MainActor
     func showPinned(current: String?, next: String?) {
-        let center = UNUserNotificationCenter.current()
         guard let notice = Self.pinnedNotice(current: current, next: next) else {
-            center.removePendingNotificationRequests(withIdentifiers: [Self.pinnedID])
-            center.removeDeliveredNotifications(withIdentifiers: [Self.pinnedID])
+            perform { center in
+                center.removePendingNotificationRequests(withIdentifiers: [Self.pinnedID])
+                center.removeDeliveredNotifications(withIdentifiers: [Self.pinnedID])
+            }
             return
         }
         let content = UNMutableNotificationContent()
@@ -208,7 +220,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.interruptionLevel = .passive
         content.threadIdentifier = "corridas"
         content.categoryIdentifier = Self.pinnedCategory
-        center.add(UNNotificationRequest(identifier: Self.pinnedID, content: content, trigger: nil))
+        let request = UNNotificationRequest(identifier: Self.pinnedID, content: content, trigger: nil)
+        perform { $0.add(request) }
     }
 
     /// A próxima vem primeiro: é a que o Uber esconde. Linhas casam com OfferParser.ownLineMarkers.
@@ -221,9 +234,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     /// Tira o aviso da Central e cancela o agendado quando a captura volta.
     func clearCaptureStopped() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [Self.captureStoppedID])
-        center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+        perform { center in
+            center.removePendingNotificationRequests(withIdentifiers: [Self.captureStoppedID])
+            center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+        }
     }
 
     /// O que um toque na notificação pede ao app. Separado para ser testado sem `UNNotificationResponse`.
@@ -308,7 +322,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
         let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
                                             content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        perform { $0.add(request) }
     }
 
     /// Texto do aviso da oferta, sem a corrida encadeada nem o endereço.
@@ -353,19 +367,20 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     func removeDeliveredOffers(for uids: [UUID]) {
         guard !uids.isEmpty else { return }
         let ids = Set(uids.map(\.uuidString))
-        let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
-        // Versões anteriores usavam um identificador aleatório, mas já gravavam o UID em userInfo.
-        center.getDeliveredNotifications { delivered in
-            let legacy = delivered.compactMap { notification -> String? in
-                let request = notification.request
-                guard [Self.category, Self.destinationCategory].contains(request.content.categoryIdentifier),
-                      let uid = request.content.userInfo["recordUID"] as? String,
-                      ids.contains(uid), request.identifier != uid else { return nil }
-                return request.identifier
-            }
-            if !legacy.isEmpty {
-                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: legacy)
+        perform { center in
+            center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+            // Versões anteriores usavam um identificador aleatório, mas já gravavam o UID em userInfo.
+            center.getDeliveredNotifications { delivered in
+                let legacy = delivered.compactMap { notification -> String? in
+                    let request = notification.request
+                    guard [Self.category, Self.destinationCategory].contains(request.content.categoryIdentifier),
+                          let uid = request.content.userInfo["recordUID"] as? String,
+                          ids.contains(uid), request.identifier != uid else { return nil }
+                    return request.identifier
+                }
+                if !legacy.isEmpty {
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: legacy)
+                }
             }
         }
     }

@@ -27,6 +27,50 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(queue.next, id)
     }
 
+    /// CI de 16/12: o serviço de notificações travou e a abertura do app ficou 324 s parada esperando.
+    func testStuckNotificationServiceDoesNotHoldTheCallerAndKeepsOrder() {
+        final class Log: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func add(_ item: String) { lock.withLock { items.append(item) } }
+            var all: [String] { lock.withLock { items } }
+        }
+        let log = Log()
+        let stuck = DispatchSemaphore(value: 0)
+        let finished = expectation(description: "fila andou")
+        let perform = NotificationService.outbox(on: DispatchQueue(label: "teste.notificacoes"))
+        perform { _ in stuck.wait(); log.add(Thread.isMainThread ? "principal" : "remover") }
+        perform { _ in log.add(Thread.isMainThread ? "principal" : "agendar"); finished.fulfill() }
+        XCTAssertEqual(log.all, [])          // quem chamou seguiu, com o serviço ainda preso
+        stuck.signal()
+        wait(for: [finished], timeout: 10)
+        XCTAssertEqual(log.all, ["remover", "agendar"])
+    }
+
+    /// Cada aviso entrega exatamente um trabalho à fila. Chamada direta ao serviço deixaria a conta em zero.
+    @MainActor
+    func testEveryNoticeGoesThroughTheQueue() {
+        let service = NotificationService()
+        var jobs = 0
+        service.perform = { _ in jobs += 1 }
+        func assertOneJob(_ name: String, _ call: () -> Void) {
+            jobs = 0
+            call()
+            XCTAssertEqual(jobs, 1, name)
+        }
+        assertOneJob("guardadas, sem corrida") { service.showPinned(current: nil, next: nil) }
+        assertOneJob("guardadas, com corrida") { service.showPinned(current: "Rua A", next: nil) }
+        assertOneJob("captura voltou") { service.clearCaptureStopped() }
+        assertOneJob("captura parou") { service.notifyCaptureStopped(after: 60) }
+        assertOneJob("leitor travado") { service.notifyOCRStuck() }
+        assertOneJob("ofertas vencidas") { service.removeDeliveredOffers(for: [UUID()]) }
+        let offer = ParsedOffer(fare: 10, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12, pickupUnknown: false)
+        assertOneJob("oferta") { service.notify(OfferCalculator.analyze(offer, settings: CostSettings()), sound: false) }
+        jobs = 0
+        service.removeDeliveredOffers(for: [])
+        XCTAssertEqual(jobs, 0, "sem oferta vencida não há o que pedir")
+    }
+
     func testDifferentSoundsAndPartialOffer() {
         let sounds = MotoTone.allCases.map { $0.wav() }
         XCTAssertEqual(Set(sounds).count, 4)

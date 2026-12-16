@@ -16,16 +16,18 @@ enum SigningReminder {
     /// Refeito a cada abertura: reinstalar troca a validade, e os avisos da anterior não valem mais.
     static func schedule(now: Date = .now) {
         guard let expiration else { return }
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: SigningExpiry.reminderIDs)
-        for reminder in SigningExpiry.reminders(expiration: expiration, now: now) {
+        let requests = SigningExpiry.reminders(expiration: expiration, now: now).map { reminder in
             let content = UNMutableNotificationContent()
             content.title = reminder.title
             content.body = body
             content.sound = .default
             let wait = max(1, reminder.date.timeIntervalSince(now))
-            center.add(UNNotificationRequest(identifier: reminder.id, content: content,
-                                             trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false)))
+            return UNNotificationRequest(identifier: reminder.id, content: content,
+                                         trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false))
+        }
+        NotificationService.shared.perform { center in
+            center.removePendingNotificationRequests(withIdentifiers: SigningExpiry.reminderIDs)
+            requests.forEach { center.add($0) }
         }
     }
 }
