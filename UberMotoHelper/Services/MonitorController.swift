@@ -508,8 +508,10 @@ final class MonitorController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.silenceRecheck))
             guard let self, self.state == .running, let last = self.lastFramesAt,
-                  Date.now.timeIntervalSince(last) >= Self.silenceDead, self.dependencies.isAppActive() else { return }
-            await self.start()
+                  Date.now.timeIntervalSince(last) >= Self.silenceDead else { return }
+            // Toque na tela bloqueada: o app pode ainda não estar na frente, e sem ele o seletor não abre. O toque já
+            // consumiu o aviso e, com o stream morto, ninguém o agendaria de novo.
+            if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
         }
     }
 

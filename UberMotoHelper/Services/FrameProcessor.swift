@@ -138,7 +138,7 @@ final class FrameProcessor: @unchecked Sendable {
             // Dígito trocado no mesmo layout pode não chegar ao limiar. Se nenhum outro quadro vier, este é o último
             // estado da tela. Não toma o lugar de quadro que mudou nem do que espera o modo preciso.
             guard pending == nil || pendingIsHeld else { return }
-            pending = Self.ownCopy(pixelBuffer)
+            pending = keepable(pixelBuffer)
             pendingSignature = signature
             pendingAt = now
             pendingIsHeld = true
@@ -147,7 +147,7 @@ final class FrameProcessor: @unchecked Sendable {
         }
 
         if busy || now.timeIntervalSince(lastOCR) < minInterval {
-            pending = Self.ownCopy(pixelBuffer)   // guarda só o mais recente
+            pending = keepable(pixelBuffer)       // guarda só o mais recente
             pendingSignature = signature
             pendingAt = now
             pendingIsRetry = false
@@ -157,7 +157,7 @@ final class FrameProcessor: @unchecked Sendable {
         }
         // Quadro novo lido na hora: um quadro antigo em espera perde o sentido (a tela mudou).
         clearPendingLocked()
-        startLocked(Self.ownCopy(pixelBuffer), signature: signature, at: now, frameAt: now)
+        startLocked(keepable(pixelBuffer), signature: signature, at: now, frameAt: now)
     }
 
     func reset() {
@@ -472,13 +472,20 @@ final class FrameProcessor: @unchecked Sendable {
 
     /// O SCStream reaproveita poucos buffers (a documentação do macOS fala em três por padrão, a do iOS não diz).
     /// Quadro em espera ou em leitura fica conosco por segundos, então guardamos uma cópia e devolvemos o dele na hora.
-    /// São no máximo dois por segundo. Se a cópia falhar, usa o original: ler vale mais que poupar buffer.
-    static func ownCopy(_ source: CVPixelBuffer) -> CVPixelBuffer {
+    /// São no máximo dois por segundo. Se a cópia falhar, usa o original, porque ler vale mais que poupar buffer, e conta
+    /// no diagnóstico.
+    private func keepable(_ source: CVPixelBuffer) -> CVPixelBuffer {
+        if let copy = Self.ownCopy(source) { return copy }
+        onMetric?(.ocrFallback("cópia do quadro falhou"))
+        return source
+    }
+
+    static func ownCopy(_ source: CVPixelBuffer) -> CVPixelBuffer? {
         var made: CVPixelBuffer?
         let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
         CVPixelBufferCreate(kCFAllocatorDefault, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
                             CVPixelBufferGetPixelFormatType(source), attributes, &made)
-        guard let copy = made, CVPixelBufferGetPlaneCount(copy) == CVPixelBufferGetPlaneCount(source) else { return source }
+        guard let copy = made, CVPixelBufferGetPlaneCount(copy) == CVPixelBufferGetPlaneCount(source) else { return nil }
         CVPixelBufferLockBaseAddress(source, .readOnly)
         CVPixelBufferLockBaseAddress(copy, [])
         defer {
@@ -498,12 +505,12 @@ final class FrameProcessor: @unchecked Sendable {
                       CVPixelBufferGetWidthOfPlane(copy, plane) == CVPixelBufferGetWidthOfPlane(source, plane),
                       rows(CVPixelBufferGetBaseAddressOfPlane(source, plane), CVPixelBufferGetBytesPerRowOfPlane(source, plane),
                            CVPixelBufferGetBaseAddressOfPlane(copy, plane), CVPixelBufferGetBytesPerRowOfPlane(copy, plane),
-                           CVPixelBufferGetHeightOfPlane(source, plane)) else { return source }
+                           CVPixelBufferGetHeightOfPlane(source, plane)) else { return nil }
             }
         } else {
             guard rows(CVPixelBufferGetBaseAddress(source), CVPixelBufferGetBytesPerRow(source),
                        CVPixelBufferGetBaseAddress(copy), CVPixelBufferGetBytesPerRow(copy),
-                       CVPixelBufferGetHeight(source)) else { return source }
+                       CVPixelBufferGetHeight(source)) else { return nil }
         }
         CVBufferPropagateAttachments(source, copy)          // matriz de cor do YUV
         return copy

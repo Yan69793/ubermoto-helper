@@ -159,6 +159,18 @@ final class CaptureRecoveryTests: XCTestCase {
         }
     }
 
+    /// Toque com o app ainda fora da frente (tela bloqueada): não abre o seletor às cegas e não deixa o aviso sumir.
+    func testTapOnSilentCaptureOutsideTheAppWarnsAgain() async {
+        let capture = FakeCapture()
+        let again = expectation(description: "avisa de novo, na hora")
+        let monitor = make(capture, active: false, onWarning: { if $0 == nil { again.fulfill() } })
+        capture.finishResume()
+        monitor.framesArrived(at: Date.now.addingTimeInterval(-MonitorController.silenceLimit))
+        monitor.restartFromNotification()
+        await fulfillment(of: [again], timeout: 10)
+        XCTAssertEqual(capture.starts, 0)
+    }
+
     func testNotificationProblemIsShownAndClears() async {
         var answer: NotificationProblem? = .denied
         let monitor = MonitorController(dependencies: .init(clearCaptureStopped: {}, notificationProblem: { answer }),

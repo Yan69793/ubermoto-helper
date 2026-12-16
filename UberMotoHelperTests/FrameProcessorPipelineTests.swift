@@ -289,7 +289,8 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(reader.calls, 2, "sem quadro novo não há leitura a mais")
     }
 
-    /// Quadro quase igual que chega durante uma leitura que o preciso não fez: a oferta ainda sai.
+    /// Quadro quase igual que chega durante uma leitura que o preciso não fez, e que também só o rápido lê: ele volta
+    /// para a espera e a oferta sai quando o preciso volta.
     func testHeldFrameDuringShadowReadStillDelivers() {
         let reader = FakeReader()
         let gate = DispatchSemaphore(value: 0)
@@ -300,15 +301,21 @@ final class FrameProcessorPipelineTests: XCTestCase {
             var shadow = self.card(.fast); shadow.fallback = .accurateStuck
             return shadow
         }
+        reader.push { var shadow = self.card(.fast); shadow.fallback = .accurateStuck; return shadow }
         reader.push { self.card(.accurate) }
         let (processor, collector) = pipeline(reader)
-        processor.forceInterval = 1.0
+        processor.forceInterval = 2.0
         processor.ingest(frame())
         XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)
         processor.ingest(frame())
-        reader.unavailable = false
         gate.signal()
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 2 }, "o quadro guardado tem de ser lido")
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(collector.offers.isEmpty, "o rápido não avisa")
+        XCTAssertEqual(reader.calls, 2, "não relê com o preciso preso")
+        reader.unavailable = false
         XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+        XCTAssertEqual(reader.calls, 3)
     }
 
     /// A cópia tem os mesmos pixels e não muda quando o sistema reaproveita o original. Largura ímpar, como a captura.
@@ -317,27 +324,39 @@ final class FrameProcessorPipelineTests: XCTestCase {
             var made: CVPixelBuffer?
             CVPixelBufferCreate(kCFAllocatorDefault, 589, 1277, format, nil, &made)
             let source = try XCTUnwrap(made)
-            func fill(_ offset: Int) {
-                CVPixelBufferLockBaseAddress(source, [])
-                for plane in 0..<max(1, CVPixelBufferGetPlaneCount(source)) {
-                    let planar = CVPixelBufferIsPlanar(source)
-                    let base = (planar ? CVPixelBufferGetBaseAddressOfPlane(source, plane) : CVPixelBufferGetBaseAddress(source))!
-                    let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(source, plane) : CVPixelBufferGetBytesPerRow(source)
-                    let rows = planar ? CVPixelBufferGetHeightOfPlane(source, plane) : CVPixelBufferGetHeight(source)
-                    for row in 0..<rows { memset(base + row * stride, Int32((row + offset) % 251), stride) }
+            /// Percorre só os bytes de pixel, em todos os planos, sem o padding da linha.
+            func eachRow(_ buffer: CVPixelBuffer, _ body: (_ plane: Int, _ row: Int, UnsafeMutableRawBufferPointer) -> Void) {
+                let planar = CVPixelBufferIsPlanar(buffer)
+                CVPixelBufferLockBaseAddress(buffer, [])
+                for plane in 0..<max(1, CVPixelBufferGetPlaneCount(buffer)) {
+                    let base = (planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, plane) : CVPixelBufferGetBaseAddress(buffer))!
+                    let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) : CVPixelBufferGetBytesPerRow(buffer)
+                    let rows = planar ? CVPixelBufferGetHeightOfPlane(buffer, plane) : CVPixelBufferGetHeight(buffer)
+                    let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, plane) : CVPixelBufferGetWidth(buffer)
+                    let bytes = width * (planar ? plane + 1 : 4)          // Y tem 1 byte por pixel, CbCr tem 2
+                    for row in 0..<rows { body(plane, row, .init(start: base + row * stride, count: bytes)) }
                 }
-                CVPixelBufferUnlockBaseAddress(source, [])
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+            }
+            func fill(_ offset: Int) {
+                eachRow(source) { plane, row, line in
+                    for column in line.indices { line[column] = UInt8((column * 7 + row * 3 + plane * 101 + offset) % 251) }
+                }
+            }
+            func pixels(_ buffer: CVPixelBuffer) -> Data {
+                var out = Data()
+                eachRow(buffer) { _, _, line in out.append(contentsOf: line) }
+                return out
             }
             fill(0)
-            let expected = FrameProcessor.lumaSignature(source)
-            let copy = FrameProcessor.ownCopy(source)
+            let expected = pixels(source)
+            let copy = try XCTUnwrap(FrameProcessor.ownCopy(source))
             XCTAssertFalse(copy === source, "tem de ser outro buffer")
             XCTAssertEqual(CVPixelBufferGetPixelFormatType(copy), format)
-            XCTAssertEqual(CVPixelBufferGetWidth(copy), 589)
-            XCTAssertEqual(FrameProcessor.lumaSignature(copy), expected)
+            XCTAssertTrue(pixels(copy) == expected, "todos os planos, byte a byte")
             fill(90)
-            XCTAssertNotEqual(FrameProcessor.lumaSignature(source), expected)
-            XCTAssertEqual(FrameProcessor.lumaSignature(copy), expected, "o original mudou e a cópia não")
+            XCTAssertFalse(pixels(source) == expected)
+            XCTAssertTrue(pixels(copy) == expected, "o original mudou e a cópia não")
         }
     }
 

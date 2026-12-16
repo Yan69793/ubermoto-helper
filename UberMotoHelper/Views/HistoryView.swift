@@ -14,9 +14,9 @@ struct HistoryView: View {
     @State private var progress = ""
     @State private var review: ImportReview?
     @State private var message: String?
-    /// O texto vai pronto: o alerta ainda desenha enquanto some, e ler um registro já apagado derruba o app.
     /// Cruzar viagens e ofertas a cada desenho da tela pesaria com meses de uso.
     @State private var coverage: OfferCoverage.Result?
+    /// O texto vai pronto: o alerta ainda desenha enquanto some, e ler um registro já apagado derruba o app.
     private struct PendingDelete { let trip: TripRecord; let text: String }
     @State private var deleting: PendingDelete?
 
@@ -52,7 +52,8 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle("Histórico")
-            .task(id: [trips.count, offers.count]) {
+            // Pelas datas, e não pela contagem: importar um print pode só corrigir o dia de uma viagem que já existia.
+            .task(id: [trips.map(\.date), offers.map(\.date)]) {
                 coverage = OfferCoverage.evaluate(trips: trips.map { .init(date: $0.date, fare: $0.fare) },
                                                   offers: offers.map { .init(date: $0.date, fare: $0.fare) })
             }
