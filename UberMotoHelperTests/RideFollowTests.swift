@@ -92,6 +92,98 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(RideTiming.load().count, 1, "a corrida A foi vista do embarque ao fim")
     }
 
+    /// A sequência inteira de um turno, sem toque: A em viagem, B aceita pelo cartão lido na tela, C só oferecida.
+    /// B não passa por `DestinationQueue.pin`. Os textos entram pelo processador, como a captura entrega.
+    func testAcceptedBEntersAloneAndSurvivesOfferC() throws {
+        let pinned = Pinned()
+        let monitor = makeMonitor(pinned)
+        let processor = FrameProcessor()
+        final class Box: @unchecked Sendable { var screens: [FrameProcessor.Screen] = []; var offers: [FrameProcessor.Output] = [] }
+        let box = Box()
+        processor.onScreen = { box.screens.append($0) }
+        processor.onOffer = { box.offers.append($0) }
+        let start = Date.now
+        var delivered = 0
+        /// Um quadro lido. A tela chega à main antes da oferta do mesmo quadro. Devolve quantas ofertas saíram.
+        @discardableResult func frame(_ lines: [String], after seconds: Double) -> Int {
+            processor.process(.init(lines: lines, minNumberConfidence: 0.9, level: .accurate), frameAt: start.addingTimeInterval(seconds))
+            box.screens.forEach { monitor.handleScreen($0) }
+            box.screens = []
+            let offers = box.offers
+            box.offers = []
+            offers.forEach { monitor.handle($0) }
+            delivered += offers.count
+            return offers.count
+        }
+        /// O painel só vale com duas leituras iguais.
+        func uberPanel(_ lines: [String], after seconds: Double) {
+            let offers = frame(lines, after: seconds) + frame(lines, after: seconds + 4)
+            XCTAssertEqual(offers, 0, "painel não é oferta")
+        }
+
+        // A é a atual e a viagem dela está na tela.
+        let a = try read(offer(10, to: "Rua A"), in: monitor)
+        DestinationQueue.pin(a, next: false, readAt: start)
+        uberPanel(NavigationParserTests.pickupPanel, after: 30)
+        uberPanel(NavigationParserTests.pickupPanel, after: 240)
+        uberPanel(NavigationParserTests.tripPanel, after: 300)
+        XCTAssertNotNil(DestinationQueue.load().detail(a)?.tripStartedAt, "A em viagem")
+        XCTAssertTrue(DestinationQueue.load().inTrip(start.addingTimeInterval(310)))
+        XCTAssertNil(DestinationQueue.load().next, "Próxima corrida vazia")
+
+        // Oferta B. Só oferecida, não ocupa espaço.
+        let fromB = frame(OfferParserTests.realUberMotoCard, after: 400)
+        XCTAssertEqual(fromB, 1)
+        let b = try XCTUnwrap(monitor.lastRecordUID)
+        XCTAssertNotEqual(b, a)
+        let destinationB = try XCTUnwrap(OfferRecord.record(uid: b, in: container.mainContext)?.destinationAddress)
+        XCTAssertTrue(destinationB.contains("Exemplo B"), destinationB)
+        XCTAssertNil(DestinationQueue.load().next, "oferta sem aceite não entra")
+        XCTAssertNil(DestinationQueue.load().suggestion)
+
+        // Cartão "Viagem encontrada" da própria B. Dentro da deduplicação, não volta como oferta.
+        let fromCard = frame(NavigationParserTests.accepted, after: 430)
+        XCTAssertEqual(fromCard, 0)
+        XCTAssertEqual(monitor.lastRecordUID, b)
+        let beforeC = DestinationQueue.load()
+        XCTAssertEqual(beforeC.current, a, "A continua atual")
+        XCTAssertEqual(beforeC.next, b, "B entrou sozinha como próxima")
+        XCTAssertNil(beforeC.suggestion, "guardada, e não sugerida")
+        XCTAssertEqual(beforeC.detail(b)?.source, .screen)
+        XCTAssertNotNil(beforeC.detail(b)?.acceptedAt)
+        XCTAssertEqual(pinned.current, "Rua A, 10, Bairro, Rio de Janeiro")
+        XCTAssertEqual(pinned.next, destinationB)
+
+        // A viagem de A segue na tela, e então chega C, só oferecida.
+        uberPanel(NavigationParserTests.tripPanel, after: 460)
+        XCTAssertEqual(DestinationQueue.load().slots, beforeC.slots)
+        let fromC = frame(OfferParserTests.realUberMotoCard2, after: 500)
+        XCTAssertEqual(fromC, 1, "C saiu do processador como oferta nova")
+        let c = try XCTUnwrap(monitor.lastRecordUID)
+        XCTAssertNotEqual(c, b)
+        XCTAssertNotEqual(c, a)
+        XCTAssertEqual(delivered, 2, "B e C, cada uma uma vez")
+        XCTAssertEqual(monitor.offersSeen, 3)
+        XCTAssertEqual(try XCTUnwrap(monitor.lastAnalysis?.offer.fare), 10.07, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(OfferRecord.record(uid: c, in: container.mainContext)?.fare), 10.07, accuracy: 0.001)
+
+        let afterC = DestinationQueue.load()
+        XCTAssertEqual(afterC.slots, beforeC.slots, "C não mexe nos espaços")
+        XCTAssertEqual(afterC.current, a)
+        XCTAssertEqual(afterC.next, b)
+        XCTAssertNil(afterC.suggestion)
+        XCTAssertEqual(afterC.detail(b), beforeC.detail(b))
+        XCTAssertEqual(OfferRecord.record(uid: b, in: container.mainContext)?.destinationAddress, destinationB)
+        XCTAssertEqual(pinned.next, destinationB)
+
+        // App encerrado e aberto de novo: o que foi gravado devolve as duas.
+        let saved = Pinned()
+        _ = makeMonitor(saved)
+        XCTAssertEqual(DestinationQueue.load().slots, beforeC.slots)
+        XCTAssertEqual(saved.current, "Rua A, 10, Bairro, Rio de Janeiro")
+        XCTAssertEqual(saved.next, destinationB)
+    }
+
     /// O cartão de aceite vem no mesmo quadro que a oferta, e chega à main antes dela.
     func testAcceptedCardKeepsRideWithoutTouch() throws {
         let pinned = Pinned()
