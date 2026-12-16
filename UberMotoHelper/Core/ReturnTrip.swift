@@ -29,9 +29,10 @@ struct ReturnTrip: Equatable {
             net = profit / ((p + t + r) / 60)
             grossPerHour = a.offer.fare / ((p + t + r) / 60)
         }
+        let byNumbers = OfferCalculator.verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour,
+                                                profitPerHour: net, profit: profit, settings: settings)
+        // O limite que segurou a cor da oferta segura também a cor com a volta.
         return ReturnTrip(km: km, minutes: returnMinutes, cost: cost, revenuePerKm: revenuePerKm, profit: profit,
-                          grossPerHour: grossPerHour,
-                          verdict: OfferCalculator.verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour,
-                                                           profitPerHour: net, profit: profit, settings: settings))
+                          grossPerHour: grossPerHour, verdict: DriverLimits.apply(a.reasons, to: byNumbers))
     }
 }

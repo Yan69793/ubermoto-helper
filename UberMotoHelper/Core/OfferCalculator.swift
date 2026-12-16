@@ -8,6 +8,7 @@ struct CostSettings: Equatable {
     var minProfitPerHour: Double = 0  // desligado até o motorista definir a meta
     /// Abaixo de meta × tolerância vira vermelho. Entre isso e a meta, amarelo.
     var yellowTolerance: Double = 0.80
+    var limits = DriverLimits()
 }
 
 enum Verdict: String, Codable {
@@ -36,6 +37,8 @@ struct OfferAnalysis: Equatable {
     let verdict: Verdict
     /// Conta da oferta recebida durante outra viagem. Só informa, não muda a cor.
     var chained: ChainedRide? = nil
+    /// Limites do motorista que esta oferta tocou. Vazio = nenhum.
+    var reasons: [DriverLimits.Reason] = []
 }
 
 enum OfferCalculator {
@@ -55,6 +58,9 @@ enum OfferCalculator {
             profitPerHour = profit / hours
         }
 
+        let reasons = settings.limits.reasons(for: offer)
+        let byNumbers = verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour, profitPerHour: profitPerHour,
+                                profit: profit, settings: settings)
         return OfferAnalysis(
             offer: offer,
             pickupCost: pickupCost,
@@ -65,7 +71,8 @@ enum OfferCalculator {
             grossPerHour: grossPerHour,
             profitPerHour: profitPerHour,
             paidDistanceShare: totalKm > 0 ? offer.tripKm / totalKm : 0,
-            verdict: verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour, profitPerHour: profitPerHour, profit: profit, settings: settings)
+            verdict: DriverLimits.apply(reasons, to: byNumbers),
+            reasons: reasons
         )
     }
 

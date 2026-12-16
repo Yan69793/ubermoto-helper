@@ -277,30 +277,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// `recordUID` = registro do histórico desta oferta. Sem ele (teste manual), o botão "Aceitei" não aparece.
     func notify(_ a: OfferAnalysis, sound: Bool, recordUID: UUID? = nil) {
         let content = UNMutableNotificationContent()
-        let marker: String = switch a.verdict {
-        case .green: "🟢"
-        case .yellow: "🟡"
-        case .red: "🔴"
-        }
-        // REGRA: nenhum texto desta notificação leva "R$" nem "<número> km".
-        // O banner aparece por cima do Uber e entra na captura. Se o OCR quebrar uma linha do banner,
-        // um "R$ 9,50" solto viraria tarifa e um "6,3 km" solto viraria perna da corrida.
-        // Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.ownLineMarkers.
-        content.title = a.offer.pickupUnknown
-            ? "\(marker) \(a.verdict.label) · busca não informada"
-            : "\(marker) \(a.verdict.label) · busca custa \(a.pickupCost.plainBRL)"
-        var body = "\(a.revenuePerKm.plainBRL)/km total · lucro \(a.profit.plainBRL)"
-        if let h = a.profitPerHour {
-            if UserDefaults.standard.object(forKey: SettingsKeys.compactMoto) as? Bool ?? true {
-                body = "Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL)"
-            } else {
-                body += ", líquido/h \(h.plainBRL)"
-            }
-        } else {
-            content.title = "\(marker) Parcial por km, \(a.verdict.label)"
-            if !a.offer.pickupUnknown { body += ", busca custa \(a.pickupCost.plainBRL)" }
-            else { body += ", busca não informada" }
-        }
+        let banner = Self.offerBanner(a, compact: UserDefaults.standard.object(forKey: SettingsKeys.compactMoto) as? Bool ?? true,
+                                      decisionFirst: UserDefaults.standard.bool(forKey: SettingsKeys.decisionFirstNotice))
+        content.title = banner.title
+        var body = banner.body
         if let range = a.chained?.addedPerHour {
             body += "\nLíquido/h encadeada, de \(range.lowerBound.plainBRL) a \(range.upperBound.plainBRL)"
         }
@@ -329,6 +309,44 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
                                             content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+    }
+
+    /// Texto do aviso da oferta, sem a corrida encadeada nem o endereço.
+    ///
+    /// REGRA: nenhum texto daqui leva "R$" nem "<número> km". O banner aparece por cima do Uber e entra na captura.
+    /// Se o OCR quebrar uma linha dele, um "R$ 9,50" solto viraria tarifa e um "6,3 km" solto viraria perna da corrida.
+    /// Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.ownLineMarkers.
+    static func offerBanner(_ a: OfferAnalysis, compact: Bool, decisionFirst: Bool) -> (title: String, body: String) {
+        let marker: String = switch a.verdict {
+        case .green: "🟢"
+        case .yellow: "🟡"
+        case .red: "🔴"
+        }
+        let pickup = a.offer.pickupUnknown ? "busca não informada" : "busca custa \(a.pickupCost.plainBRL)"
+        var lines: [String] = []
+        var title: String
+        if decisionFirst {
+            // "por km", e não "/km": sem a barra, o OCR leria "1,63 km" como distância.
+            title = "\(marker) \(a.verdict.label) · \(a.revenuePerKm.plainBRL) por km"
+            if let h = a.profitPerHour {
+                lines.append("Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL)")
+            } else {
+                title = "\(marker) Parcial por km, \(a.verdict.label) · \(a.revenuePerKm.plainBRL) por km"
+                lines.append("Lucro \(a.profit.plainBRL), \(pickup)")
+            }
+            if let bairro = RideTiming.bairro(in: a.offer.destinationAddress) { lines.append("Bairro do destino: \(bairro)") }
+        } else {
+            title = "\(marker) \(a.verdict.label) · \(pickup)"
+            let perKm = "\(a.revenuePerKm.plainBRL)/km total · lucro \(a.profit.plainBRL)"
+            if let h = a.profitPerHour {
+                lines.append(compact ? "Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL)" : perKm + ", líquido/h \(h.plainBRL)")
+            } else {
+                title = "\(marker) Parcial por km, \(a.verdict.label)"
+                lines.append(perKm + ", " + pickup)
+            }
+        }
+        lines += a.reasons.map(\.label)
+        return (title, lines.joined(separator: "\n"))
     }
 
     func removeDeliveredOffers(for uids: [UUID]) {

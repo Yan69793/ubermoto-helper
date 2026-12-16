@@ -14,6 +14,8 @@ struct ParsedOffer: Equatable {
     /// tripKm = total: o custo de TODO o trajeto entra no cálculo, mas a busca não aparece separada.
     var pickupUnknown: Bool = false
     var isFoodDelivery = false
+    /// Nota do passageiro no cartão ("4,89 (1478)"). Só entra na cor. Não vira campo do banco nem da exportação.
+    var passengerRating: Double? = nil
 
     /// Assinatura para não notificar a mesma oferta várias vezes enquanto o cartão fica na tela.
     /// Tarifa + km TOTAL, sem separar as pernas: um quadro mal lido que troca busca e viagem
@@ -143,7 +145,7 @@ enum OfferParser {
                                  "endereco aproximado", "captura parou", "leitura das ofertas",
                                  "leitura travada", "leitor de texto", "parou de responder", "abra de novo",
                                  "rota passa", "rota alternativa", "trajeto de carro",
-                                 "volta para casa", "com a volta", "assinatura do app", "renove pelo sideloadly", "corridas guardadas", "endereços guardados", "destino final da"]
+                                 "volta para casa", "com a volta", "assinatura do app", "renove pelo sideloadly", "do seu limite", "do seu mínimo", "na sua lista de", "bairro do destino", "corridas guardadas", "endereços guardados", "destino final da"]
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()
@@ -229,6 +231,8 @@ enum OfferParser {
             result.destinationAddress = address(after: destinationLeg.line, in: lines, stopAt: segmentLines)
         }
 
+        result.passengerRating = rating(in: lines, after: fareIndex)
+
         // Conferência cruzada com o R$/km da Uber. Se não bate, algum número foi mal lido.
         if let shown = extractPlatformPerKm(lines) {
             let range = platformPerKmRange(fare: result.fare, displayedKm: result.pickupKm + result.tripKm)
@@ -251,6 +255,21 @@ enum OfferParser {
                                     "verificado", "iniciar navega"]
     // Nota do passageiro: "4,89 (1478)" ou "★ 4,92".
     private static let ratingRegex = try! NSRegularExpression(pattern: #"^[★*☆]?\s*\d[.,]\d{1,2}(\s*\(\d+\))?$"#)
+
+    // Número solto não basta: pede estrela, contagem entre parênteses ou duas casas.
+    private static let passengerRatingRegex = try! NSRegularExpression(
+        pattern: #"^(?:[★*☆]\s*([1-5][.,]\d{1,2})|([1-5][.,]\d{1,2})\s*\(\d+\)?|([1-5][.,]\d{2}))(?:\s*\(\d+\)?)?$"#)
+
+    /// nil = não lida. Nota mal lida não é corrigida: no máximo tira o verde da oferta.
+    static func rating(in lines: [String], after fareIndex: Int) -> Double? {
+        for line in lines.dropFirst(fareIndex + 1) {
+            guard let match = matches(passengerRatingRegex, in: line).first,
+                  let text = match.dropFirst().first(where: { !$0.isEmpty }),
+                  let value = number(text), value <= 5 else { continue }
+            return value
+        }
+        return nil
+    }
 
     /// Junta até 3 linhas de endereço depois da linha da perna, parando na próxima perna, num botão ou na nota.
     /// "R. Exemplo B, 1, Bairro, Rio" + "de Janeiro" -> "R. Exemplo B, 1, Bairro, Rio de Janeiro".

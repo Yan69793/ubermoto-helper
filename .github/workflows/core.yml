@@ -25,15 +25,3 @@ jobs:
         run: swift --version
       - name: Testes de Core
         run: swift test
-
-  linux:
-    # Só mede a divergência do Foundation de Linux. Falha aqui não reprova nada.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - name: Versão do Swift
-        run: swift --version
-      - name: Testes de Core
-        run: swift test

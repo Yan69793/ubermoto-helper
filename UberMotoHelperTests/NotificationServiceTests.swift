@@ -57,6 +57,42 @@ final class NotificationServiceTests: XCTestCase {
                        .restartCapture)
     }
 
+    /// Nos dois formatos, inteiro ou quebrado pelo OCR, o banner não vira tarifa nem distância e cada linha é
+    /// reconhecida como do próprio app.
+    func testOfferBannerNeverLooksLikeAnOffer() throws {
+        var timed = try XCTUnwrap(OfferParser.parse(lines: OfferParserTests.realUberMotoCard))
+        timed.destinationAddress = "R. Exemplo B, 1, Bangu, Rio de Janeiro"
+        let partial = ParsedOffer(fare: 9.09, pickupKm: 0, tripKm: 5.8, pickupUnknown: true)
+        var settings = CostSettings()
+        settings.limits.minFare = 50
+        for offer in [timed, partial] {
+            let analysis = OfferCalculator.analyze(offer, settings: settings)
+            for (compact, decisionFirst) in [(true, false), (false, false), (true, true), (false, true)] {
+                let banner = NotificationService.offerBanner(analysis, compact: compact, decisionFirst: decisionFirst)
+                let lines = [banner.title] + banner.body.components(separatedBy: "\n")
+                XCTAssertTrue(lines.contains("Tarifa abaixo do seu mínimo"), "o motivo tem de aparecer")
+                for line in lines {
+                    XCTAssertTrue(OfferParser.isOwnLine(line), line)
+                    for piece in [line] + line.components(separatedBy: " · ") + line.components(separatedBy: ", ") {
+                        XCTAssertNil(OfferParser.extractFare([piece]), piece)
+                        XCTAssertNil(OfferParser.extractKm(piece), piece)
+                    }
+                }
+            }
+        }
+    }
+
+    /// O formato que o Yan usa hoje não muda com o interruptor novo desligado.
+    func testDefaultBannerKeepsTheSameText() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: OfferParserTests.realUberMotoCard))
+        let analysis = OfferCalculator.analyze(offer, settings: CostSettings(costPerKm: 0.40))
+        let today = NotificationService.offerBanner(analysis, compact: true, decisionFirst: false)
+        XCTAssertEqual(today.title, "🟢 Vale a pena · busca custa 0,44")
+        XCTAssertEqual(today.body, "Líquido/h 24,46, lucro 5,30")
+        let new = NotificationService.offerBanner(analysis, compact: true, decisionFirst: true)
+        XCTAssertEqual(new.title, "🟢 Vale a pena · 1,63 por km")
+    }
+
     func testNotificationProblem() {
         func problem(_ authorized: Bool?, banner: Bool = true, sound: Bool = true, wants: Bool = true) -> NotificationProblem? {
             .evaluate(authorized: authorized, banner: banner, sound: sound, wantsSound: wants)

@@ -29,6 +29,15 @@ enum SettingsKeys {
     static let followRide = "followRide"
     /// Mantém os endereços guardados num aviso silencioso da Central de Notificações.
     static let pinnedNotice = "pinnedNotice"
+    // Limites do motorista (relatório de 16/12/2026). 0 ou lista vazia = desligado.
+    static let maxPickupKm = "limit.pickupKm"
+    static let maxPickupMinutes = "limit.pickupMinutes"
+    static let minFare = "limit.fare"
+    static let minPassengerRating = "limit.rating"
+    static let avoidedBairros = "limit.avoidedBairros"
+    static let preferredBairros = "limit.preferredBairros"
+    /// Aviso com R$/km no título e o bairro do destino no corpo. Desligado até o Yan preferir.
+    static let decisionFirstNotice = "decisionFirstNotice"
 }
 
 enum SettingsStore {
@@ -76,7 +85,14 @@ enum SettingsStore {
             costPerKm: d.double(forKey: SettingsKeys.costPerKm),
             minRevenuePerKm: d.double(forKey: SettingsKeys.minRevenuePerKm),
             minRevenuePerHour: d.double(forKey: SettingsKeys.minRevenuePerHour),
-            minProfitPerHour: d.double(forKey: SettingsKeys.minProfitPerHour)
+            minProfitPerHour: d.double(forKey: SettingsKeys.minProfitPerHour),
+            limits: DriverLimits(
+                maxPickupKm: d.double(forKey: SettingsKeys.maxPickupKm),
+                maxPickupMinutes: d.double(forKey: SettingsKeys.maxPickupMinutes),
+                minFare: d.double(forKey: SettingsKeys.minFare),
+                minPassengerRating: d.double(forKey: SettingsKeys.minPassengerRating),
+                avoidedBairros: d.stringArray(forKey: SettingsKeys.avoidedBairros) ?? [],
+                preferredBairros: d.stringArray(forKey: SettingsKeys.preferredBairros) ?? [])
         )
     }
 

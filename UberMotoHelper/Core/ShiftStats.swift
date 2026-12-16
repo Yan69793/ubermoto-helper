@@ -27,6 +27,18 @@ struct WorkShift: Codable, Identifiable {
     }
 }
 
+/// O que o salvamento fez com o turno em andamento. Corrigir ou registrar turno antigo não conta.
+enum ShiftChange: Equatable {
+    case opened, closed
+
+    init?(before: [WorkShift], saved: WorkShift) {
+        let wasActive = before.first { $0.id == saved.id }?.end == nil && before.contains { $0.id == saved.id }
+        if saved.end == nil, !wasActive { self = .opened }
+        else if saved.end != nil, wasActive { self = .closed }
+        else { return nil }
+    }
+}
+
 struct ShiftStats {
     struct Sample {
         let trip: TripFigure

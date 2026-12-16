@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.minProfitPerHour) private var netFloor = 0.0
     @AppStorage("motoDistinctSounds") private var tones = false
     @AppStorage(SettingsKeys.compactMoto) private var compact = true
+    @AppStorage(SettingsKeys.decisionFirstNotice) private var decisionFirst = false
     @AppStorage(SettingsKeys.showWaze) private var showWaze = false
     @AppStorage(SettingsKeys.followRide) private var followRide = true
     @AppStorage(SettingsKeys.pinnedNotice) private var pinnedNotice = true
@@ -30,6 +31,10 @@ struct SettingsView: View {
                 Section {
                     NavigationLink("Saúde da captura") { CaptureHealthView() }
                     NavigationLink("Custos e revisões da NMAX") { MotoCostsView() }
+                    NavigationLink("Seus limites") { LimitsView() }
+                    LabeledContent("Assinatura do app até", value: SigningReminder.expiration.map {
+                        $0.formatted(date: .abbreviated, time: .shortened)
+                    } ?? "não encontrada")
                 }
                 Section("Custo da moto") {
                     Stepper(value: $costPerKm, in: 0.01...10.00, step: 0.01) {
@@ -74,6 +79,7 @@ struct SettingsView: View {
 
                 Section("Aviso") {
                     Toggle("Modo moto, priorizar lucro por hora", isOn: $compact)
+                    Toggle("R$/km no título e bairro do destino", isOn: $decisionFirst)
                     Toggle("Som e vibração", isOn: $soundEnabled)
                     Toggle("Tons por avaliação", isOn: $tones).disabled(!soundEnabled)
                     if tones && soundEnabled {

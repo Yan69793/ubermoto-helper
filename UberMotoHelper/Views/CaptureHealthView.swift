@@ -44,9 +44,21 @@ struct CaptureHealthView: View {
                 Section("Leitura") {
                     LabeledContent("Tentativas de OCR", value: count(metrics, .ocrRun))
                     LabeledContent("Falhas de OCR", value: count(metrics, .ocrFailure))
+                    LabeledContent("Tempo médio do OCR", value: metrics.averageReadingSeconds.map {
+                        String(format: "%.2f s", $0)
+                    } ?? "Sem amostra")
                     Text("Tempo entre o quadro e o cálculo, sem incluir a entrega do aviso pelo iOS.")
                         .font(.footnote).foregroundStyle(.secondary)
                     entries(metrics, .latency)
+                }
+                if !metrics.entries(.thermal).isEmpty {
+                    Section("Temperatura do iPhone, em segundos") {
+                        entries(metrics, .thermal)
+                        LabeledContent("Com Pouca Energia", value: duration(metrics.value(.lowPowerSeconds)))
+                    }
+                }
+                if !metrics.entries(.ocrError).isEmpty {
+                    Section("Erros da leitura") { entries(metrics, .ocrError) }
                 }
                 if !metrics.entries(.captureError).isEmpty {
                     Section("Erros da captura") { entries(metrics, .captureError) }

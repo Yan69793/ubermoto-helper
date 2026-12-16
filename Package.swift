@@ -37,6 +37,7 @@ let package = Package(
                 "SigningExpiryTests.swift",
                 "OfferCoverageTests.swift",
                 "HomoglyphsTests.swift",
+                "DriverLimitsTests.swift",
             ]
         ),
     ]

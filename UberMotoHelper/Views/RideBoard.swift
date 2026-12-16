@@ -74,7 +74,7 @@ struct RideBoard: View {
                 HStack {
                     Text("O app mudou a fila pela tela do Uber. Confira.").font(.subheadline)
                     Spacer()
-                    Button("Desfazer") { edit { $0.undo() } }.buttonStyle(.bordered)
+                    Button("Desfazer") { edit { $0.undo() } }.buttonStyle(.bordered).controlSize(.large)
                 }
             }
             if let suggested {
@@ -90,7 +90,7 @@ struct RideBoard: View {
                 RideMap(stops: stops(current: current, next: next))
             }
             if !queue.undoWasAutomatic, queue.canUndo {
-                Button("Desfazer última mudança") { edit { $0.undo() } }.font(.subheadline)
+                Button("Desfazer última mudança") { edit { $0.undo() } }.buttonStyle(.bordered).controlSize(.large)
             }
             if let previous {
                 DisclosureGroup(previousTitle(queue.slots.ending)) {
@@ -102,7 +102,7 @@ struct RideBoard: View {
                 DisclosureGroup("Corrida trocada por você") {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(address(replaced) ?? "Destino não lido").bold().textSelection(.enabled)
-                        HStack { pinButtons(replaced) }.buttonStyle(.bordered)
+                        HStack { pinButtons(replaced) }.buttonStyle(.bordered).controlSize(.large)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -156,7 +156,7 @@ struct RideBoard: View {
                 pinButtons(record)
                 Button("Não aceitei") { edit { $0.dismissSuggestion() } }
             }
-            .buttonStyle(.bordered).font(.subheadline)
+            .buttonStyle(.bordered).controlSize(.large).font(.subheadline)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -235,7 +235,7 @@ struct RideBoard: View {
                 pinButtons(record)
                 Button("Ocultar") { dismissed = record.date.timeIntervalSince1970 }
             }
-            .buttonStyle(.bordered).font(.subheadline)
+            .buttonStyle(.bordered).controlSize(.large).font(.subheadline)
             DestinationActions(record: record)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,7 +253,7 @@ struct RideBoard: View {
                     Text(item.date, style: .time).font(.caption)
                     Text(item.destinationAddress ?? "Destino não lido").bold()
                     if let pickup = item.pickupAddress { Text("Busca em \(pickup)").font(.caption) }
-                    HStack { pinButtons(item) }.buttonStyle(.bordered)
+                    HStack { pinButtons(item) }.buttonStyle(.bordered).controlSize(.large)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 6)

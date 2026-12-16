@@ -28,6 +28,11 @@ struct AnalysisCard: View {
                 Text(analysis.offer.fare.brl).font(.title2.bold()).monospacedDigit()
             }
 
+            ForEach(analysis.reasons, id: \.self) { reason in
+                Label(reason.label, systemImage: reason == .preferredDestination ? "star.fill" : "hand.raised.fill")
+                    .font(.subheadline.weight(.semibold))
+            }
+
             // Logo abaixo do veredito: é a segunda decisão da oferta (pedido de 08/12, "o alerta tem que ser maior").
             if returnTrip != .idle { returnRow }
 
@@ -220,7 +225,8 @@ struct AnalysisCard: View {
                     Image(systemName: "house.fill")
                     Text("Com a volta: \(r.verdict.label)")
                 }
-                .font(.title2.bold()).foregroundStyle(r.verdict.color)
+                // Amarelo sobre fundo claro não se lê no sol. A cor já está no fundo e na borda.
+                .font(.title2.bold()).foregroundStyle(r.verdict == .yellow ? Color.primary : r.verdict.color)
                 Text("\(r.revenuePerKm.brl)/km")
                     .font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {

@@ -6,6 +6,7 @@ import SwiftUI
 /// As ofertas lidas pela captura não aparecem mais aqui.
 struct HistoryView: View {
     @Query(sort: \TripRecord.date, order: .reverse) private var trips: [TripRecord]
+    @Query private var offers: [OfferRecord]
     @Environment(\.modelContext) private var context
 
     @State private var pickerItems: [PhotosPickerItem] = []
@@ -103,6 +104,10 @@ struct HistoryView: View {
             LabeledContent("Km com passageiro", value: "\(s.kmTotal.br()) km")
             if let perKm = s.revenuePerKm { LabeledContent("R$/km com passageiro", value: perKm.brl) }
             if let perHour = s.grossPerPaidHour { LabeledContent("R$/h com passageiro", value: perHour.brl) }
+            if let coverage = OfferCoverage.evaluate(trips: trips.map { .init(date: $0.date, fare: $0.fare) },
+                                                     offers: offers.map { .init(date: $0.date, fare: $0.fare) }) {
+                LabeledContent("Com oferta lida pelo app", value: "\(coverage.matched) de \(coverage.trips)")
+            }
             ForEach(TripParser.byDay(trips.map(\.figure), calendar: .current), id: \.start) { day in
                 LabeledContent(day.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
                                value: "\(day.count) · \(day.gross.brl)")
@@ -110,7 +115,7 @@ struct HistoryView: View {
         } header: {
             Text("Resumo")
         } footer: {
-            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram.")
+            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram. “Com oferta lida” conta as viagens, desde o começo do uso, com tarifa parecida lida até 45 min antes. Sem par pode ser oferta que o app não leu, captura desligada ou tarifa final diferente.")
         }
     }
 

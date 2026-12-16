@@ -13,8 +13,8 @@ struct MonitorView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
+                    if let problem = monitor.notificationProblem { notificationWarning(problem) }
                     RideBoard()
-                    startButton
                     statusLine
 
                     if let analysis = monitor.lastAnalysis {
@@ -28,6 +28,7 @@ struct MonitorView: View {
                                                description: Text("Inicie o monitoramento e abra o Uber ou a 99."))
                     }
 
+                    missedOffer
                     manualTest
                     if !monitor.lastOCRText.isEmpty { ocrDebug }
                     captureDiagnostics
@@ -36,6 +37,8 @@ struct MonitorView: View {
             }
             // O processador ignora frames com este texto: impede o app de analisar a própria tela.
             .navigationTitle("UberMoto Helper")
+            // Sempre à mão: com duas corridas guardadas, o botão ficava abaixo dos cartões e do mapa.
+            .safeAreaInset(edge: .bottom) { startButton.padding(.horizontal).padding(.vertical, 8).background(.bar) }
         }
     }
 
@@ -50,6 +53,34 @@ struct MonitorView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(monitor.isRunning ? .red : .accentColor)
+    }
+
+    private func notificationWarning(_ problem: NotificationProblem) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(problem.message, systemImage: "bell.slash.fill").font(.headline)
+            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                Link("Abrir Ajustes do iPhone", destination: url).buttonStyle(.bordered).controlSize(.large)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.red, lineWidth: 2))
+    }
+
+    /// Fora do diagnóstico recolhido: lá ninguém achava, e o contador ficou em zero por seis dias.
+    private var missedOffer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button("Perdi uma oferta", systemImage: "exclamationmark.bubble") {
+                monitor.reportMissedOffer()
+                missedNoted = true
+                refreshDiagnostics()
+            }
+            .buttonStyle(.bordered).controlSize(.large)
+            Text(missedNoted ? "Anotado." : "Use parado, quando uma oferta apareceu no Uber ou na 99 e não chegou aviso.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var statusLine: some View {
@@ -86,20 +117,8 @@ struct MonitorView: View {
                 ForEach(diagnosticLines, id: \.self) { line in
                     Text(line).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                HStack {
-                    Button("Perdi uma oferta", systemImage: "exclamationmark.bubble") {
-                        monitor.reportMissedOffer()
-                        missedNoted = true
-                        refreshDiagnostics()
-                    }
+                Button("Atualizar", systemImage: "arrow.clockwise") { refreshDiagnostics() }
                     .buttonStyle(.bordered)
-                    Button("Atualizar", systemImage: "arrow.clockwise") { refreshDiagnostics() }
-                        .buttonStyle(.bordered)
-                }
-                if missedNoted {
-                    Text("Anotado. Use quando uma oferta apareceu no Uber ou na 99 e não chegou aviso.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
                 ShareLink(item: MetricsExport(), preview: SharePreview("Diagnóstico da captura")) {
                     Label("Exportar diagnóstico", systemImage: "square.and.arrow.up")
                 }

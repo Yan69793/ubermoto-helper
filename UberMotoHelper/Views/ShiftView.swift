@@ -7,6 +7,11 @@ struct ShiftView: View {
     @AppStorage(SettingsKeys.costPerKm) private var cost = 0.40
     @AppStorage("workShifts.v1") private var saved = Data()
     @AppStorage("workShiftGrossTarget") private var target = 0.0
+    @AppStorage("nmax.next") private var nextService = 0.0
+    @Environment(MonitorController.self) private var monitor
+    /// Decidido ao salvar e mostrado quando a folha fecha: duas telas ao mesmo tempo, o iOS descarta uma.
+    @State private var afterSave: ShiftChange?
+    @State private var offerCapture = false
     @State private var editing: WorkShift?
     @State private var message: String?
 
@@ -23,6 +28,9 @@ struct ShiftView: View {
         NavigationStack {
             List {
                 if let shifts {
+                    if let service = MaintenanceReminder.message(next: nextService, odometer: MaintenanceReminder.odometer(shifts)) {
+                        Label(service, systemImage: "wrench.and.screwdriver.fill").font(.headline).foregroundStyle(.orange)
+                    }
                     if let active = shifts.first(where: { $0.end == nil }) {
                         Section("Em andamento") {
                             TimelineView(.periodic(from: .now, by: 60)) { tick in
@@ -79,7 +87,7 @@ struct ShiftView: View {
                 }
             }
             .navigationTitle("Meu turno")
-            .sheet(item: $editing) { shift in
+            .sheet(item: $editing, onDismiss: finishSave) { shift in
                 ShiftEditor(shift: shift, existing: shifts ?? []) { changed in
                     guard let shifts, let data = try? JSONEncoder().encode(
                         ([changed] + shifts.filter { $0.id != changed.id }).sorted { $0.start > $1.start }
@@ -88,14 +96,33 @@ struct ShiftView: View {
                         editing = nil
                         return
                     }
+                    afterSave = ShiftChange(before: shifts, saved: changed)
                     saved = data
                     editing = nil
                 }
+            }
+            .confirmationDialog("Ligar a leitura das ofertas agora?", isPresented: $offerCapture, titleVisibility: .visible) {
+                Button("Ligar") { Task { await monitor.start() } }
+                Button("Agora não", role: .cancel) {}
+            } message: {
+                Text("O iPhone pede para você escolher a tela.")
             }
             .alert("Turno", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("OK") { message = nil }
             } message: { Text(message ?? "") }
         }
+    }
+
+    private func finishSave() {
+        switch afterSave {
+        case .opened where !monitor.isRunning: offerCapture = true
+        // Captura esquecida ligada gasta bateria e lê a tela fora do trabalho.
+        case .closed where monitor.isRunning:
+            monitor.stop()
+            message = "Turno encerrado e leitura das ofertas desligada."
+        default: break
+        }
+        afterSave = nil
     }
 }
 

@@ -79,7 +79,8 @@ enum FullExport {
     static let shiftsKey = "workShifts.v1"
     static let serviceLogKey = "nmax.log"
     static let costKeys = [SettingsKeys.costPerKm, SettingsKeys.minRevenuePerKm, SettingsKeys.minRevenuePerHour,
-                           SettingsKeys.minProfitPerHour, "workShiftGrossTarget",
+                           SettingsKeys.minProfitPerHour, SettingsKeys.maxPickupKm, SettingsKeys.maxPickupMinutes,
+                           SettingsKeys.minFare, SettingsKeys.minPassengerRating, "workShiftGrossTarget",
                            "nmax.gas", "nmax.efficiency", "nmax.service", "nmax.rubber", "nmax.parts", "nmax.insurance",
                            "nmax.tax", "nmax.depreciation", "nmax.km", "nmax.next"]
 
