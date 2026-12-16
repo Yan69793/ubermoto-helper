@@ -1,4 +1,5 @@
 import CoreVideo
+import UIKit
 import XCTest
 @testable import UberMotoHelper
 
@@ -228,6 +229,53 @@ final class OCRServiceTests: XCTestCase {
     func testContrastPathRuns() throws {
         var opts = slowVision; opts.contrast = 1.2
         XCTAssertNoThrow(try OCRService.read(blankBuffer(), options: opts))
+    }
+
+    /// Vision real. Cartão desenhado no tamanho que a captura entrega, do OCR até a oferta. Endereços sintéticos.
+    /// Não é o layout do Uber: prova que Vision, filtro de confiança e parser se falam, não a leitura na rua.
+    func testDrawnCardGoesFromVisionToOffer() throws {
+        let rows: [(text: String, size: CGFloat)] = [
+            ("Moto", 22), ("R$ 7,02", 44), ("Est. de R$1,63/km", 20), ("4 min • 1.1 km", 24),
+            ("Rua Exemplo, Bairro, Rio de Janeiro", 20), ("4,89 (1478)", 20), ("9 minutos • 3.2 km", 24),
+            ("Rua Modelo, 1, Bairro, Rio de Janeiro", 20), ("Tenho interesse", 28),
+        ]
+        let size = CGSize(width: 589, height: 1278)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            var y: CGFloat = 560
+            for row in rows {
+                (row.text as NSString).draw(at: CGPoint(x: 32, y: y),
+                                            withAttributes: [.font: UIFont.systemFont(ofSize: row.size, weight: .semibold),
+                                                             .foregroundColor: UIColor.black])
+                y += row.size + 34
+            }
+        }
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &made)
+        let buffer = try XCTUnwrap(made)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width), height: Int(size.height),
+                                bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        try XCTUnwrap(context).draw(try XCTUnwrap(image.cgImage), in: CGRect(origin: .zero, size: size))
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+
+        for contrast in [nil, 1.2] {
+            var opts = slowVision
+            opts.contrast = contrast
+            let reading = try OCRService.read(buffer, options: opts)
+            let offer = try XCTUnwrap(OfferParser.parse(lines: reading.lines), reading.lines.joined(separator: " | "))
+            XCTAssertEqual(offer.fare, 7.02, accuracy: 0.001)
+            XCTAssertEqual(offer.pickupKm, 1.1, accuracy: 0.001)
+            XCTAssertEqual(offer.tripKm, 3.2, accuracy: 0.001)
+            XCTAssertNotNil(reading.visionSeconds)
+            XCTAssertNotNil(reading.minNumberConfidence)
+        }
     }
 
     // MARK: Aviso de leitura travada

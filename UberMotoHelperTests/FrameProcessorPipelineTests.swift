@@ -129,9 +129,13 @@ final class FrameProcessorPipelineTests: XCTestCase {
         }
     }
 
-    private func frame() -> CVPixelBuffer {
+    private func frame(luma: Int32 = 0) -> CVPixelBuffer {
         var pb: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pb)
+        // Memória preenchida: sem isto a comparação entre dois quadros dependeria do que sobrou na memória.
+        CVPixelBufferLockBaseAddress(pb!, [])
+        memset(CVPixelBufferGetBaseAddress(pb!)!, luma, CVPixelBufferGetDataSize(pb!))
+        CVPixelBufferUnlockBaseAddress(pb!, [])
         return pb!
     }
 
@@ -263,6 +267,42 @@ final class FrameProcessorPipelineTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.0)        // mais de três ciclos da espera
         XCTAssertEqual(reader.calls, 2, "o quadro antigo em espera não pode ser relido")
         XCTAssertEqual(collector.offers.map(\.offer.fare), [8.64])
+    }
+
+    // MARK: Último quadro (relatório de 16/12/2026)
+
+    /// Quadro quase igual ao lido, e depois nada: ele é lido na vez do forçado. Antes sumia.
+    func testAlmostEqualLastFrameIsReadWhenForcedIsDue() {
+        let reader = FakeReader()
+        reader.push { self.card(.accurate) }
+        reader.push { self.otherCard() }
+        let (processor, collector) = pipeline(reader)
+        reader.unavailable = false
+        processor.forceInterval = 1.0
+        let start = Date()
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+        processor.ingest(frame())                                  // assinatura igual: não muda o suficiente
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 2 })
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.95, "não pode furar o intervalo do forçado")
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(reader.calls, 2, "sem quadro novo não há leitura a mais")
+    }
+
+    /// Quadro que mudou de verdade não espera a vez do quase igual.
+    func testChangedFrameDoesNotWaitForHeldOne() {
+        let reader = FakeReader()
+        reader.push { self.card(.accurate) }
+        reader.push { self.otherCard() }
+        let (processor, collector) = pipeline(reader)
+        reader.unavailable = false
+        processor.forceInterval = 30
+        processor.minInterval = 0.4
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+        processor.ingest(frame())                                  // guardado por até 30 s
+        processor.ingest(frame(luma: 255))                         // mudou: vale o intervalo mínimo
+        XCTAssertTrue(waitFor(10) { collector.offers.count == 2 })
     }
 
     /// Resultado de uma leitura que estava em voo quando veio o reset (Parar) não avisa nem alerta.

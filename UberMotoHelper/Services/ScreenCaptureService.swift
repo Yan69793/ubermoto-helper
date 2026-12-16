@@ -29,7 +29,7 @@ protocol CaptureControlling: AnyObject {
 ///
 /// Primeiro build com Xcode 27 (07/12/2026) mostrou que no iOS NÃO existem `minimumFrameInterval`,
 /// `pixelFormat`, `queueDepth` (SCStreamConfiguration) nem `updateContentFilter` (SCStream).
-/// Por isso o fps é limitado aqui mesmo (minFrameGap) e o formato do frame é o padrão do sistema:
+/// Por isso o fps é limitado aqui mesmo (FrameThrottle) e o formato do frame é o padrão do sistema:
 /// FrameProcessor.lumaSignature aceita BGRA e YUV planar.
 final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Sendable {
 
@@ -57,8 +57,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
 
     private let sampleQueue = DispatchQueue(label: "ubermoto.capture", qos: .userInitiated)
     /// Até 2 frames por segundo seguem para o processador. Só lido e escrito na sampleQueue (serial).
-    private let minFrameGap: CFTimeInterval = 0.5
-    private var lastFrameTime: CFTimeInterval = 0
+    private var throttle = FrameThrottle<CVPixelBuffer>(gap: 0.5)
     // Telemetria, só na sampleQueue. 0 = ainda sem quadro nesta subida do stream.
     private let statsInterval: CFTimeInterval = 10
     private var stats = FrameStats()
@@ -263,9 +262,17 @@ extension ScreenCaptureService: SCStreamOutput {
         let now = CACurrentMediaTime()
         if ObjectIdentifier(stream) == statsStream { countFrame(status, at: now) }
         guard status == .complete, let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        guard now - lastFrameTime >= minFrameGap else { return }
-        lastFrameTime = now
-        onFrame?(pixelBuffer)
+        switch throttle.arrive(pixelBuffer, at: now) {
+        case .forward:
+            onFrame?(pixelBuffer)
+        case .hold(wakeAfter: .some(let delay)):
+            sampleQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, let frame = self.throttle.wake(at: CACurrentMediaTime()) else { return }
+                self.onFrame?(frame)
+            }
+        case .hold(wakeAfter: .none):
+            break
+        }
     }
 
     /// O SCStream manda frames "idle" quando nada mudou na tela. Só os completos têm imagem nova.
@@ -300,7 +307,10 @@ extension ScreenCaptureService: SCStreamOutput {
     /// `closing` = o stream parou: o silêncio desde o último quadro também conta, e nenhum quadro
     /// conta mais até o próximo `beginStats`.
     private func flushStats(closing: Bool) {
-        if closing { statsStream = nil }
+        if closing {
+            statsStream = nil
+            throttle.clear()
+        }
         let now = CACurrentMediaTime()
         if closing {
             if lastAnyFrameAt > 0 { stats.longestGapAny = max(stats.longestGapAny, now - lastAnyFrameAt) }

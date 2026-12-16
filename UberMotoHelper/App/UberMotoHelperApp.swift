@@ -43,6 +43,7 @@ struct RootView: View {
         .onAppear {
             monitor.attach(context)
             monitor.refreshNotificationProblem()
+            SigningReminder.schedule()
             monitor.appBecameActive(scenePhase != .background)
         }
         // Pausa o OCR sempre que a tela do app pode estar visível. `.inactive` também conta: alternador de apps,

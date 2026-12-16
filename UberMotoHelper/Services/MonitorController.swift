@@ -239,7 +239,21 @@ final class MonitorController {
         guard let previousSample, Calendar.current.isDate(previousSample.date, inSameDayAs: date) else { return }
         var discharge: Double?
         if let charge, let last = previousSample.charge, last >= charge { discharge = (last - charge) * 100 }
-        metrics.record(.monitoring(seconds: date.timeIntervalSince(previousSample.date), dischargePoints: discharge))
+        let seconds = date.timeIntervalSince(previousSample.date)
+        metrics.record(.monitoring(seconds: seconds, dischargePoints: discharge))
+        metrics.record(.device(seconds: seconds, thermal: Self.thermalName(ProcessInfo.processInfo.thermalState),
+                               lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+    }
+
+    /// Nomes fixos: viram chave do contador.
+    private static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "normal"
+        case .fair: return "morno"
+        case .serious: return "quente"
+        case .critical: return "crítico"
+        @unknown default: return "outro"
+        }
     }
 
     /// Chegou um lote de quadros. O lote que fecha um stream chega com o estado já fora de `.running` e não conta,
@@ -545,6 +559,11 @@ final class MonitorController {
 
     private func remember(_ offer: ParsedOffer, id: UUID, at now: Date) {
         let read = ReadOffer(id: id, at: now, offer: offer)
+        // Só mede: se for frequente, a mesma oferta com tarifa nova está saindo como duas.
+        if let destination = offer.destinationAddress, recentReads.contains(where: {
+            now.timeIntervalSince($0.at) < 60 && $0.offer.destinationAddress != nil
+                && ParsedOffer.sameStreet($0.offer.destinationAddress, destination) && !$0.offer.sameNumbers(as: offer)
+        }) { metrics.record(.ride("mesmo destino com outros números em até um minuto")) }
         recentReads = Array((recentReads.filter { now.timeIntervalSince($0.at) < 900 } + [read]).suffix(30))
         if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, card.offer.isSameRide(as: offer),
            !Self.otherPickup(card.offer, offer) {

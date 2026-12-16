@@ -8,7 +8,8 @@ import Foundation
 /// 2. OCR se a tela mudou (assinatura de luminância numa grade 24x48) OU se passou `forceInterval`
 ///    desde o último OCR (pega cartão novo com o mesmo layout, em que só os dígitos mudam);
 /// 3. intervalo mínimo de 1,5 s entre OCRs e um OCR por vez. Frame que chega na janela fechada fica
-///    guardado como pendente e é processado quando a janela abre, para o último estado da tela não se perder;
+///    guardado como pendente e é processado quando a janela abre, para o último estado da tela não se perder.
+///    O quadro quase igual ao último lido também espera, até a vez do forçado, em vez de sumir;
 /// 4. a mesma oferta (mesma tarifa e km) não é entregue de novo por 60 s.
 final class FrameProcessor: @unchecked Sendable {
 
@@ -70,6 +71,8 @@ final class FrameProcessor: @unchecked Sendable {
     private var pendingAt = Date.distantPast
     /// O pendente é um quadro que o modo preciso ainda não leu (saiu em sombra ou foi adiado).
     private var pendingIsRetry = false
+    /// O pendente mudou pouco e só deve ser lido quando o forçado venceria.
+    private var pendingIsHeld = false
     private var stuckCheckScheduled = false
     /// A verificação por relógio venceu com o app na frente (não alerta pausado). Ao voltar para o Uber,
     /// confere de novo, senão um episódio em curso ficaria sem aviso com a tela parada. O reset desarma.
@@ -82,6 +85,9 @@ final class FrameProcessor: @unchecked Sendable {
     private var newestDeliveredFrameAt = Date.distantPast
     private var newestScreenAt = Date.distantPast
     private var flushScheduled = false
+    private var flushDue = Date.distantFuture
+    /// Só o despertar mais novo vale: quadro com pressa não espera o de um quadro sem pressa.
+    private var flushToken = 0
     private var recentOffers: [String: Date] = [:]
     /// Consenso 2 de 3 em sombra: só mede, não decide se a oferta é avisada.
     private var consensus = OfferConsensus()
@@ -106,7 +112,7 @@ final class FrameProcessor: @unchecked Sendable {
     func setPaused(_ value: Bool) {
         let recheck: Bool = lock.withLock {
             paused = value
-            if value { pending = nil; pendingIsRetry = false }
+            if value { clearPendingLocked() }
             guard !value, stuckCheckDeferred else { return false }
             stuckCheckDeferred = false
             return true
@@ -128,19 +134,29 @@ final class FrameProcessor: @unchecked Sendable {
 
         let changed = Self.meanDiff(signature, lastSignature) >= changeThreshold
         let forced = now.timeIntervalSince(lastOCR) >= forceInterval
-        guard changed || forced else { return }
+        guard changed || forced else {
+            // Dígito trocado no mesmo layout pode não chegar ao limiar. Se nenhum outro quadro vier, este é o último
+            // estado da tela. Não toma o lugar de quadro que mudou nem do que espera o modo preciso.
+            guard pending == nil || pendingIsHeld else { return }
+            pending = pixelBuffer
+            pendingSignature = signature
+            pendingAt = now
+            pendingIsHeld = true
+            scheduleFlushLocked(after: max(0.1, forceInterval - now.timeIntervalSince(lastOCR)))
+            return
+        }
 
         if busy || now.timeIntervalSince(lastOCR) < minInterval {
             pending = pixelBuffer                 // guarda só o mais recente; o SCStream recicla os outros
             pendingSignature = signature
             pendingAt = now
             pendingIsRetry = false
+            pendingIsHeld = false
             scheduleFlushLocked(after: max(0.1, minInterval - now.timeIntervalSince(lastOCR)))
             return
         }
         // Quadro novo lido na hora: um quadro antigo em espera perde o sentido (a tela mudou).
-        pending = nil
-        pendingIsRetry = false
+        clearPendingLocked()
         startLocked(pixelBuffer, signature: signature, at: now, frameAt: now)
     }
 
@@ -149,8 +165,7 @@ final class FrameProcessor: @unchecked Sendable {
             lastSignature = []
             recentOffers = [:]
             lastOCR = .distantPast
-            pending = nil
-            pendingIsRetry = false
+            clearPendingLocked()
             consensus = OfferConsensus()
             formatReported = false
             stuckReported = false
@@ -173,16 +188,27 @@ final class FrameProcessor: @unchecked Sendable {
         queue.async { [weak self] in self?.runOCR(pixelBuffer, signature: signature, frameAt: frameAt, epoch: epoch) }
     }
 
-    private func scheduleFlushLocked(after delay: TimeInterval) {
-        guard !flushScheduled else { return }
-        flushScheduled = true
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.flush() }
+    private func clearPendingLocked() {
+        pending = nil
+        pendingIsRetry = false
+        pendingIsHeld = false
     }
 
-    private func flush() {
+    private func scheduleFlushLocked(after delay: TimeInterval) {
+        let due = Date().addingTimeInterval(delay)
+        guard !flushScheduled || due < flushDue.addingTimeInterval(-0.01) else { return }
+        flushScheduled = true
+        flushDue = due
+        flushToken &+= 1
+        let token = flushToken
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.flush(token) }
+    }
+
+    private func flush(_ token: Int) {
         var dropped = false
         var waiting = false
         lock.withLock {
+            guard token == flushToken else { return }
             flushScheduled = false
             guard !paused, let buffer = pending else { return }
             let now = Date()
@@ -190,8 +216,7 @@ final class FrameProcessor: @unchecked Sendable {
                 // Quadro que o modo preciso ainda não leu. Espera ele voltar, sem reler pelo rápido,
                 // e desiste quando o quadro fica velho demais para o aviso servir.
                 if now.timeIntervalSince(pendingAt) > lateResultMaxAge {
-                    pending = nil
-                    pendingIsRetry = false
+                    clearPendingLocked()
                     dropped = true
                     return
                 }
@@ -201,12 +226,12 @@ final class FrameProcessor: @unchecked Sendable {
                     return
                 }
             }
-            if busy || now.timeIntervalSince(lastOCR) < minInterval {
-                scheduleFlushLocked(after: max(0.1, minInterval - now.timeIntervalSince(lastOCR)))
+            let interval = pendingIsHeld ? forceInterval : minInterval
+            if busy || now.timeIntervalSince(lastOCR) < interval {
+                scheduleFlushLocked(after: max(0.1, interval - now.timeIntervalSince(lastOCR)))
                 return
             }
-            pending = nil
-            pendingIsRetry = false
+            clearPendingLocked()
             startLocked(buffer, signature: pendingSignature, at: now, frameAt: pendingAt)
         }
         if dropped { onMetric?(.ocrFallback("quadro em espera descartado por idade")) }
@@ -228,7 +253,10 @@ final class FrameProcessor: @unchecked Sendable {
                     pendingAt = frameAt
                     pendingIsRetry = true
                 }
-                if pending != nil { scheduleFlushLocked(after: pendingIsRetry ? retryInterval : minInterval) }
+                if pending != nil {
+                    let held = max(0.1, forceInterval - Date().timeIntervalSince(lastOCR))
+                    scheduleFlushLocked(after: pendingIsHeld ? held : pendingIsRetry ? retryInterval : minInterval)
+                }
             }
             if retry { scheduleStuckCheck(epoch: epoch) }
             onRunFinished?()
@@ -246,6 +274,7 @@ final class FrameProcessor: @unchecked Sendable {
         } catch {
             guard isLive(epoch) else { return }
             onMetric?(.ocrFailure)
+            onMetric?(.ocrError(OCRService.errorLabel(error)))
             reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
             scheduleStuckCheck(epoch: epoch)
             return
@@ -258,6 +287,7 @@ final class FrameProcessor: @unchecked Sendable {
         reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
         if let fallback = reading.fallback {
             onMetric?(.ocrFallback(fallback.rawValue))
+            if let detail = reading.fallbackDetail { onMetric?(.ocrError(detail)) }
             switch fallback {
             case .accurateStuck: retry = true
             case .timeout: scheduleStuckCheck(epoch: epoch)   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
@@ -356,7 +386,9 @@ final class FrameProcessor: @unchecked Sendable {
     /// `epoch` nil = não confere (teste). Com valor, leitura de sessão encerrada ou com o app pausado não
     /// entra no consenso nem avisa, conferido no mesmo bloco que decide (o Parar pode chegar a qualquer hora).
     func process(_ reading: OCRService.Reading, frameAt: Date, epoch: Int? = nil) {
-        let lines = reading.lines
+        if let seconds = reading.visionSeconds { onMetric?(.ocrDuration(seconds: seconds, level: reading.level.rawValue)) }
+        let (lines, replaced) = Homoglyphs.fold(reading.lines)
+        if replaced > 0 { onMetric?(.homoglyphs(replaced)) }
         let text = lines.joined(separator: "\n")
         // O parser já descarta linhas do próprio app (banner de notificação). Ver OfferParser.isOwnLine.
         var rejection: String?

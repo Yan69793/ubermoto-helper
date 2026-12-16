@@ -10,6 +10,14 @@ enum CaptureEvent: Equatable, Sendable {
     case bufferFormat(String)
     case ocrRun
     case ocrFailure
+    /// Tempo do Vision numa leitura, sem a espera por vaga.
+    case ocrDuration(seconds: Double, level: String)
+    /// Só domínio e código do erro do Vision.
+    case ocrError(String)
+    /// Letras cirílicas trocadas por latinas numa leitura.
+    case homoglyphs(Int)
+    /// Estado térmico e Pouca Energia do iPhone durante o intervalo monitorado.
+    case device(seconds: Double, thermal: String, lowPower: Bool)
     /// Reserva do OCR: a leitura caiu do `.accurate` para o `.fast` (timeout, erro, vazio, accurate ainda
     /// travado), foi adiada pelo aquecimento, achou oferta só pelo `.fast` (não avisada) ou o leitor travou.
     case ocrFallback(String)
@@ -53,7 +61,8 @@ enum CaptureEvent: Equatable, Sendable {
 struct CaptureMetrics: Codable, Equatable, Sendable {
 
     enum Counter: String, CaseIterable {
-        case monitoredSeconds, batterySeconds, batteryPoints
+        case monitoredSeconds, batterySeconds, batteryPoints, lowPowerSeconds
+        case ocrSeconds, ocrTimed, homoglyphs
         case frameComplete, frameIdle, frameOther
         case ocrRun, ocrFailure
         case offerDelivered, offerRepeated, missedByUser
@@ -82,6 +91,9 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case buffer = "buffer"
         case maps = "mapa"
         case ocrFallback = "reserva"
+        case ocrDuration = "leitura"
+        case ocrError = "erroleitura"
+        case thermal = "calor"
         case captureError = "captura"
         case ride = "corrida"
         case screenPhrase = "frase"
@@ -95,6 +107,9 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             case .maps: return "Consultas de mapa"
             case .captureError: return "Erros da captura"
             case .ocrFallback: return "Reserva do OCR (modo rápido não avisa oferta)"
+            case .ocrDuration: return "Duração da leitura"
+            case .ocrError: return "Erros da leitura"
+            case .thermal: return "Segundos em cada estado térmico"
             case .rejection: return "Telas sem oferta"
             // Do quadro que virou oferta até ela sair do processador. Não inclui leituras anteriores
             // do mesmo cartão nem a notificação, então é menor que o tempo desde o cartão aparecer.
@@ -132,6 +147,11 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         return value(.batteryPoints) * 3600 / duration
     }
 
+    /// Média do Vision por leitura. nil = nenhuma medida ainda.
+    var averageReadingSeconds: Double? {
+        value(.ocrTimed) > 0 ? value(.ocrSeconds) / value(.ocrTimed) : nil
+    }
+
     mutating func record(_ event: CaptureEvent, now: Date = .now) {
         switch event {
         case let .monitoring(seconds, discharge):
@@ -153,6 +173,19 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.ocrRun)
         case .ocrFailure:
             add(.ocrFailure)
+        case let .ocrDuration(seconds, level):
+            guard seconds >= 0 else { return }
+            add(.ocrSeconds, seconds)
+            add(.ocrTimed)
+            add(.ocrDuration, key: (level == "fast" ? "rápido " : "preciso ") + Self.bucket(reading: seconds))
+        case .ocrError(let label):
+            add(.ocrError, key: label)
+        case .homoglyphs(let count):
+            add(.homoglyphs, Double(count))
+        case let .device(seconds, thermal, lowPower):
+            guard seconds > 0, seconds <= 15 else { return }
+            add(.thermal, key: thermal, seconds)
+            if lowPower { add(.lowPowerSeconds, seconds) }
         case .ocrFallback(let reason):
             add(.ocrFallback, key: reason)
         case .rejection(let reason):
@@ -241,6 +274,16 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         }
     }
 
+    static func bucket(reading seconds: Double) -> String {
+        switch seconds {
+        case ..<0.15: return "ate 0,15 s"
+        case ..<0.3: return "ate 0,3 s"
+        case ..<0.6: return "ate 0,6 s"
+        case ..<1.2: return "ate 1,2 s"
+        default: return "mais de 1,2 s"
+        }
+    }
+
     static func bucket(confidence: Double) -> String {
         switch confidence {
         case 0.9...: return "90 ou mais"
@@ -256,11 +299,12 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     var summaryLines: [String] {
         func count(_ counter: Counter) -> String { String(Int(value(counter))) }
         func seconds(_ amount: Double) -> String { String(format: "%.0f s", amount) }
+        let average = averageReadingSeconds.map { String(format: ", média de %.2f s", $0) } ?? ""
         var lines = [
             "Dia \(day)",
             "Quadros: \(count(.frameComplete)) novos, \(count(.frameIdle)) parados, \(count(.frameOther)) outros",
             "Maior silêncio: \(seconds(value(.longestGapAny))) sem quadro algum, \(seconds(value(.longestGapComplete))) sem quadro novo",
-            "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))",
+            "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))\(average), letras trocadas \(count(.homoglyphs))",
             "Ofertas: \(count(.offerDelivered)) entregues ao cálculo, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
             "Consenso em sombra: \(count(.consensusFirst)) assinaturas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos (conflito não é erro)",
             "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned)) (contadas ao reabrir o app)",
@@ -282,8 +326,8 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         counters[counter.rawValue, default: 0] += amount
     }
 
-    private mutating func add(_ group: Group, key: String) {
-        counters[group.rawValue + "." + key, default: 0] += 1
+    private mutating func add(_ group: Group, key: String, _ amount: Double = 1) {
+        counters[group.rawValue + "." + key, default: 0] += amount
     }
 
     private mutating func raise(_ maximum: Maximum, to amount: Double) {

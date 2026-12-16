@@ -143,7 +143,7 @@ enum OfferParser {
                                  "endereco aproximado", "captura parou", "leitura das ofertas",
                                  "leitura travada", "leitor de texto", "parou de responder", "abra de novo",
                                  "rota passa", "rota alternativa", "trajeto de carro",
-                                 "volta para casa", "com a volta", "corridas guardadas", "endereços guardados", "destino final da"]
+                                 "volta para casa", "com a volta", "assinatura do app", "renove pelo sideloadly", "corridas guardadas", "endereços guardados", "destino final da"]
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()
@@ -388,6 +388,12 @@ enum OfferParser {
             }
         }
         return meters
+    }
+
+    /// Linha que o cálculo usa: tarifa, distância ou minutos.
+    static func carriesOfferNumber(_ line: String) -> Bool {
+        let text = normalize(line)
+        return !matches(fareRegex, in: text).isEmpty || extractKm(text) != nil || extractMinutes(text) != nil
     }
 
     static func extractMinutes(_ line: String) -> Double? {

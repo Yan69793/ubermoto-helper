@@ -224,12 +224,35 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(CaptureMetrics.self, from: data), m)
     }
 
+    func testReadingTimeThermalAndSaveFailure() throws {
+        var m = CaptureMetrics(day: "2026-12-16")
+        XCTAssertNil(m.averageReadingSeconds)
+        m.record(.ocrDuration(seconds: 0.2, level: "accurate"))
+        m.record(.ocrDuration(seconds: 0.4, level: "fast"))
+        m.record(.ocrDuration(seconds: -1, level: "accurate"))
+        XCTAssertEqual(try XCTUnwrap(m.averageReadingSeconds), 0.3, accuracy: 0.0001)
+        XCTAssertEqual(Set(m.entries(.ocrDuration).map(\.key)), ["preciso ate 0,3 s", "rápido ate 0,6 s"])
+        m.record(.device(seconds: 10, thermal: "quente", lowPower: true))
+        m.record(.device(seconds: 10, thermal: "quente", lowPower: false))
+        m.record(.device(seconds: 500, thermal: "normal", lowPower: true))       // app suspenso não conta
+        XCTAssertEqual(m.entries(.thermal).map(\.key), ["quente"])
+        XCTAssertEqual(m.entries(.thermal).first?.count, 20)
+        XCTAssertEqual(m.value(.lowPowerSeconds), 10)
+        m.record(.homoglyphs(3))
+        m.record(.ocrError("erro com.apple.Vision 9"))
+        m.record(.saveFailure("oferta erro NSCocoaErrorDomain 134030"))
+        XCTAssertEqual(m.value(.homoglyphs), 3)
+        XCTAssertTrue(m.summaryLines.contains { $0.hasPrefix("Falhas ao gravar no histórico: oferta") })
+    }
+
     /// O resumo aparece na tela que pode entrar na captura: nada nele pode virar tarifa ou distância.
     func testSummaryHasNoFareOrDistance() {
         var m = CaptureMetrics(day: "2026-12-10")
         m.record(.frames(complete: 3, idle: 9, other: 0, longestGapAny: 1, longestGapComplete: 6))
         m.record(.offerDelivered(latency: 2, minNumberConfidence: 0.8))
         m.record(.rejection("menos de duas distâncias abaixo da tarifa"))
+        m.record(.ocrDuration(seconds: 0.2, level: "accurate"))
+        m.record(.device(seconds: 10, thermal: "normal", lowPower: false))
         for line in m.summaryLines {
             XCTAssertFalse(line.contains("R$"), line)
             XCTAssertNil(line.range(of: #"\d\s*km\b"#, options: .regularExpression), line)
