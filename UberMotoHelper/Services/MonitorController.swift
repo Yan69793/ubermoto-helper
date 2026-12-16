@@ -72,6 +72,9 @@ final class MonitorController {
         var requestAuthorization: @MainActor () async -> Void = {
             _ = await NotificationService.shared.requestAuthorization()
         }
+        var notificationProblem: @MainActor () async -> NotificationProblem? = {
+            await NotificationService.shared.currentProblem()
+        }
         var isAppActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
         /// Espera do religamento pedido pelo toque no aviso antes de abrir o seletor. Premissa, a medir.
         var resumePatience: TimeInterval = 5
@@ -106,6 +109,8 @@ final class MonitorController {
     private(set) var returnStatus: ReturnStatus = .idle
     @ObservationIgnored private var returnTask: Task<Void, Never>?
     private(set) var offersSeen = 0
+    /// Por que o aviso de oferta não chegaria agora. nil = nada errado, ou ainda não conferido.
+    private(set) var notificationProblem: NotificationProblem?
     private(set) var lastOCRText = ""          // para depurar o parser na tela
 
     var isRunning: Bool { state == .running || state == .picking }
@@ -153,6 +158,17 @@ final class MonitorController {
     private static let stableAfter: TimeInterval = 120
     /// Espera do aviso agendado na primeira queda. Cobre o desbloqueio rápido sem incomodar.
     private static let firstDropGrace: TimeInterval = 15
+
+    // Vigia de silêncio. O stream pode morrer sem erro e o iOS pode encerrar o app: nos dois casos nenhum código
+    // nosso roda. Por isso "Captura parou" fica sempre agendado no sistema, e cada lote de quadros o empurra.
+    /// Sem quadro por este tempo, o aviso sai. A maior pausa normal medida foi de 57 s (10 a 15/12/2026).
+    static let silenceLimit: TimeInterval = 120
+    /// Reagendar a cada lote (10 s) seria trabalho à toa.
+    private static let silenceRenewal: TimeInterval = 30
+    /// Quadro que chega logo depois do toque prova que a captura está viva.
+    private static let silenceRecheck: TimeInterval = 1.5
+    @ObservationIgnored private var lastFramesAt: Date?
+    @ObservationIgnored private var silenceArmedAt: Date?
 
     init(dependencies: Dependencies = Dependencies(), capture: any CaptureControlling = ScreenCaptureService()) {
         self.dependencies = dependencies
@@ -202,7 +218,10 @@ final class MonitorController {
             metrics.record(.frames(complete: s.complete, idle: s.idle, other: s.other,
                                    longestGapAny: s.longestGapAny, longestGapComplete: s.longestGapComplete))
             let date = Date.now
-            Task { @MainActor [weak self] in self?.sampleCapture(at: date) }
+            Task { @MainActor [weak self] in
+                self?.framesArrived(at: date)
+                self?.sampleCapture(at: date)
+            }
         }
     }
 
@@ -221,6 +240,26 @@ final class MonitorController {
         var discharge: Double?
         if let charge, let last = previousSample.charge, last >= charge { discharge = (last - charge) * 100 }
         metrics.record(.monitoring(seconds: date.timeIntervalSince(previousSample.date), dischargePoints: discharge))
+    }
+
+    /// Chegou um lote de quadros. O lote que fecha um stream chega com o estado já fora de `.running` e não conta,
+    /// senão ele adiaria o aviso da própria queda.
+    func framesArrived(at now: Date) {
+        guard state == .running else { return }
+        let wasSilent = lastFramesAt.map { now.timeIntervalSince($0) >= Self.silenceLimit } ?? false
+        lastFramesAt = now
+        if wasSilent { dependencies.clearCaptureStopped() }       // o aviso já saiu e a captura voltou sozinha
+        guard wasSilent || silenceArmedAt.map({ now.timeIntervalSince($0) >= Self.silenceRenewal }) ?? true else { return }
+        silenceArmedAt = now
+        dependencies.notifyCaptureStopped(Self.silenceLimit)
+    }
+
+    /// Lê de novo se o aviso de oferta chegaria. Chamado ao abrir o app e ao iniciar a captura.
+    func refreshNotificationProblem() {
+        Task { @MainActor [weak self, check = dependencies.notificationProblem] in
+            let problem = await check()
+            self?.notificationProblem = problem
+        }
     }
 
     /// Botão "Perdi uma oferta" do diagnóstico.
@@ -250,6 +289,7 @@ final class MonitorController {
 
     func start() async {
         await dependencies.requestAuthorization()
+        refreshNotificationProblem()
         resetRecovery()
         processor.reset()
         forgetScreen()
@@ -306,6 +346,9 @@ final class MonitorController {
             waitingForUnlock = false
             pickerIfResumeFails = false
             dependencies.clearCaptureStopped()
+            lastFramesAt = nil
+            silenceArmedAt = nil
+            framesArrived(at: .now)          // cobre também o stream que sobe e nunca manda quadro
             if let event = drops.back(at: .now, automatic: startIsResume,
                                       passcodeKnown: UserDefaults.standard.bool(forKey: Self.passcodeSeenKey)) {
                 metrics.record(event)
@@ -332,7 +375,11 @@ final class MonitorController {
             lastDropByUser = byUser
             pickerIfResumeFails = false
             if byUser {
+                let away = !dependencies.isAppActive()
                 stop()
+                // O `stop()` tira o aviso, então este vem depois. Não religa sozinho, só não deixa o motorista
+                // rodar achando que a leitura continua: em 15/12 este erro veio com o Uber na frente, sem aviso.
+                if away { dependencies.notifyCaptureStopped(nil) }
                 return
             }
             metrics.record(.streamDrop)
@@ -415,7 +462,10 @@ final class MonitorController {
     /// O mesmo toque deixa o app ativo, e aí `openedByDriver` já pode ter um religamento subindo (ou vai ter,
     /// a ordem dos dois não é garantida). Abrir o seletor por cima mataria a tentativa sem registrar o resultado.
     func restartFromNotification() {
-        guard !isRunning else { return }
+        guard !isRunning else {
+            restartIfSilent()
+            return
+        }
         openedByDriver()
         guard capture.isResuming else { Task { await start() }; return }
         pickerIfResumeFails = true
@@ -430,6 +480,17 @@ final class MonitorController {
             // App suspenso durante a espera: acordar muito depois não é mais resposta ao toque.
             guard Date.now.timeIntervalSince(tappedAt) < patience + 10 else { return }
             if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
+        }
+    }
+
+    /// O aviso saiu pelo vigia de silêncio: o estado ainda diz "ligada", mas o stream não manda nada.
+    private func restartIfSilent() {
+        guard state == .running else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.silenceRecheck))
+            guard let self, self.state == .running, let last = self.lastFramesAt,
+                  Date.now.timeIntervalSince(last) >= Self.silenceLimit, self.dependencies.isAppActive() else { return }
+            await self.start()
         }
     }
 

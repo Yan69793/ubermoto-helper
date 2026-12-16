@@ -50,6 +50,19 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
     }
 
+    /// Só lê os Ajustes do iPhone, não pede nada.
+    func currentProblem() async -> NotificationProblem? {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let authorized: Bool? = switch settings.authorizationStatus {
+        case .notDetermined: nil
+        case .denied: false
+        default: true
+        }
+        return .evaluate(authorized: authorized,
+                         banner: settings.alertSetting == .enabled && settings.alertStyle != .none,
+                         sound: settings.soundSetting == .enabled, wantsSound: SettingsStore.soundEnabled)
+    }
+
     static let category = "oferta"
     static let captureCategory = "captura"
     /// Identificador fixo: um aviso novo substitui o anterior em vez de empilhar.

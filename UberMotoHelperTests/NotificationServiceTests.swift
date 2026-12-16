@@ -57,6 +57,18 @@ final class NotificationServiceTests: XCTestCase {
                        .restartCapture)
     }
 
+    func testNotificationProblem() {
+        func problem(_ authorized: Bool?, banner: Bool = true, sound: Bool = true, wants: Bool = true) -> NotificationProblem? {
+            .evaluate(authorized: authorized, banner: banner, sound: sound, wantsSound: wants)
+        }
+        XCTAssertNil(problem(true))
+        XCTAssertNil(problem(nil, banner: false, sound: false), "o iPhone ainda não perguntou")
+        XCTAssertEqual(problem(false), .denied)
+        XCTAssertEqual(problem(true, banner: false, sound: false), .noBanner)
+        XCTAssertEqual(problem(true, sound: false), .noSound)
+        XCTAssertNil(problem(true, sound: false, wants: false), "som desligado no app de propósito não é problema")
+    }
+
     /// Toque comum numa oferta só abre o app.
     func testTapOnOfferDoesNothing() {
         XCTAssertEqual(NotificationService.route(action: UNNotificationDefaultActionIdentifier,

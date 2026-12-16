@@ -36,9 +36,11 @@ final class CaptureRecoveryTests: XCTestCase {
     }
 
     private func make(_ capture: FakeCapture, active: Bool = true, patience: TimeInterval = 60,
+                      onClear: @escaping @MainActor () -> Void = {},
                       onWarning: @escaping @MainActor (TimeInterval?) -> Void = { _ in }) -> MonitorController {
-        MonitorController(dependencies: .init(clearCaptureStopped: {}, notifyCaptureStopped: onWarning,
-                                              requestAuthorization: {}, isAppActive: { active },
+        MonitorController(dependencies: .init(clearCaptureStopped: onClear, notifyCaptureStopped: onWarning,
+                                              requestAuthorization: {}, notificationProblem: { nil },
+                                              isAppActive: { active },
                                               resumePatience: patience),
                           capture: capture)
     }
@@ -80,6 +82,87 @@ final class CaptureRecoveryTests: XCTestCase {
         capture.canResume = true
         monitor.openedByDriver()
         XCTAssertEqual(capture.resumes, 0)
+    }
+
+    /// Encerrada pelo controle do sistema com o Uber na frente: para, não religa e avisa depois de limpar.
+    func testStopFromSystemInBackgroundWarnsOnce() {
+        let capture = FakeCapture()
+        var log: [String] = []
+        let monitor = make(capture, active: false, onClear: { log.append("limpa") },
+                           onWarning: { log.append($0 == nil ? "avisa" : "agenda") })
+        capture.finishResume()
+        log = []
+        capture.drop(byUser: true)
+        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertEqual(log, ["limpa", "avisa"])
+        capture.canResume = true
+        monitor.openedByDriver()
+        XCTAssertEqual(capture.resumes, 0, "pedido de parar não religa sozinho")
+    }
+
+    // MARK: Vigia de silêncio
+
+    func testSilenceWarningIsPushedWhileFramesArriveAndNotAfterDrop() {
+        let capture = FakeCapture()
+        var warnings: [TimeInterval?] = []
+        let monitor = make(capture, onWarning: { warnings.append($0) })
+        monitor.framesArrived(at: .now)
+        XCTAssertTrue(warnings.isEmpty, "sem captura ligada não há o que vigiar")
+        capture.finishResume()
+        XCTAssertEqual(warnings, [MonitorController.silenceLimit], "subiu: o aviso já fica agendado")
+        let start = Date.now
+        monitor.framesArrived(at: start.addingTimeInterval(10))
+        XCTAssertEqual(warnings.count, 1, "lote perto do anterior não reagenda")
+        monitor.framesArrived(at: start.addingTimeInterval(40))
+        XCTAssertEqual(warnings.count, 2)
+        capture.drop()
+        let afterDrop = warnings.count
+        monitor.framesArrived(at: start.addingTimeInterval(80))
+        XCTAssertEqual(warnings.count, afterDrop, "lote que fecha o stream não adia o aviso da queda")
+        XCTAssertEqual(warnings.last, .some(15))
+    }
+
+    func testFramesAfterSilenceRemoveTheWarning() {
+        let capture = FakeCapture()
+        var clears = 0
+        let monitor = make(capture, onClear: { clears += 1 })
+        capture.finishResume()
+        let start = Date.now
+        clears = 0
+        monitor.framesArrived(at: start.addingTimeInterval(60))
+        XCTAssertEqual(clears, 0)
+        monitor.framesArrived(at: start.addingTimeInterval(60 + MonitorController.silenceLimit))
+        XCTAssertEqual(clears, 1)
+    }
+
+    /// O estado diz "ligada" e o stream morreu calado: o toque abre o seletor. Com quadro recente, não.
+    func testTapOnWarningRestartsOnlySilentCapture() async {
+        for silent in [true, false] {
+            let capture = FakeCapture()
+            let monitor = make(capture)
+            capture.finishResume()
+            monitor.framesArrived(at: Date.now.addingTimeInterval(silent ? -MonitorController.silenceLimit - 5 : 0))
+            let picker = expectation(description: "seletor, silêncio \(silent)")
+            picker.isInverted = !silent
+            capture.onStart = { picker.fulfill() }
+            monitor.restartFromNotification()
+            await fulfillment(of: [picker], timeout: silent ? 10 : 3)
+            XCTAssertEqual(capture.starts, silent ? 1 : 0)
+        }
+    }
+
+    func testNotificationProblemIsShownAndClears() async {
+        var answer: NotificationProblem? = .denied
+        let monitor = MonitorController(dependencies: .init(clearCaptureStopped: {}, notificationProblem: { answer }),
+                                        capture: FakeCapture())
+        XCTAssertNil(monitor.notificationProblem)
+        monitor.refreshNotificationProblem()
+        await settle()
+        XCTAssertEqual(monitor.notificationProblem, .denied)
+        answer = nil
+        monitor.refreshNotificationProblem()
+        await settle()
+        XCTAssertNil(monitor.notificationProblem)
     }
 
     func testOpeningAppAfterStopDoesNothing() {

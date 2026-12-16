@@ -42,6 +42,7 @@ struct RootView: View {
         }
         .onAppear {
             monitor.attach(context)
+            monitor.refreshNotificationProblem()
             monitor.appBecameActive(scenePhase != .background)
         }
         // Pausa o OCR sempre que a tela do app pode estar visível. `.inactive` também conta: alternador de apps,
@@ -49,7 +50,10 @@ struct RootView: View {
         // Só em `.background` (o Uber ou a 99 na frente) a leitura roda.
         .onChange(of: scenePhase) { _, phase in
             monitor.appBecameActive(phase != .background)
-            if phase == .active { monitor.openedByDriver() }
+            if phase == .active {
+                monitor.openedByDriver()
+                monitor.refreshNotificationProblem()
+            }
         }
     }
 }
