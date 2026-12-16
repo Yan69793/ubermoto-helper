@@ -48,7 +48,8 @@ enum HistoryExport {
 }
 
 /// Cópia do que o motorista digitou ou importou: viagens, turnos, custos e tempos medidos, mais os números das
-/// ofertas. Viagem leva só bairro, como no banco. Endereço, texto lido e nome do passageiro não entram.
+/// ofertas. Viagem e tempo medido levam bairro e horário, como no banco, senão a cópia não serviria de cópia. Por isso
+/// a tela avisa para guardar o arquivo em lugar próprio. Endereço, texto lido, nome e nota do passageiro não entram.
 enum FullExport {
 
     struct Trip: Codable, Equatable, Sendable {
@@ -72,6 +73,8 @@ enum FullExport {
         let shiftsUnreadable: Bool
         let costs: [String: Double]
         let serviceLog: String
+        let avoidedBairros: [String]
+        let preferredBairros: [String]
         let rideTimings: [RideTiming]
         let offers: [HistoryExport.Row]
     }
@@ -98,6 +101,8 @@ enum FullExport {
                     },
                     shifts: shifts ?? [], shiftsUnreadable: shifts == nil, costs: costs,
                     serviceLog: defaults.string(forKey: serviceLogKey) ?? "",
+                    avoidedBairros: defaults.stringArray(forKey: SettingsKeys.avoidedBairros) ?? [],
+                    preferredBairros: defaults.stringArray(forKey: SettingsKeys.preferredBairros) ?? [],
                     rideTimings: RideTiming.load(defaults), offers: HistoryExport.rows(from: offers))
     }
 

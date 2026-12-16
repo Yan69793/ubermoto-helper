@@ -36,6 +36,12 @@ jobs:
           fi
           sudo xcode-select -s "$XCODE/Contents/Developer"
 
+      - name: Ferramentas
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
       - name: Escolher simulador de iPhone com iOS 27
         id: sim
         run: |
@@ -51,36 +57,14 @@ jobs:
             exit 1
           fi
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          # Sobe enquanto o app compila. No run 49727018280 a espera entre compilar e testar passou de 8 min.
-          xcrun simctl boot "$UDID"
-
-      - name: Ferramentas
-        run: |
-          xcodebuild -version
-          brew install xcodegen
-          xcodegen generate
-
-      - name: Compilar app e testes
-        run: |
-          set -o pipefail
-          xcodebuild build-for-testing \
-            -project UberMotoHelper.xcodeproj \
-            -scheme UberMotoHelper \
-            -destination "id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath build/dd-test \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Esperar o simulador
-        run: xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}"
 
       - name: Testes (XCTest no simulador)
         run: |
           set -o pipefail
-          xcodebuild test-without-building \
+          xcodebuild test \
             -project UberMotoHelper.xcodeproj \
             -scheme UberMotoHelper \
             -destination "id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath build/dd-test \
             -resultBundlePath build/Tests.xcresult \
             CODE_SIGNING_ALLOWED=NO
 

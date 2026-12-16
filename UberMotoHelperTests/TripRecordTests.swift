@@ -58,9 +58,31 @@ final class TripRecordTests: XCTestCase {
         }
         let locked = try ModelContainer(for: OfferRecord.self, TripRecord.self,
                                         configurations: ModelConfiguration(url: url, allowsSave: false))
+        // Oferta lida que ainda não conseguiu gravar, no mesmo contexto: a importação recusada não pode levá-la junto.
+        let offer = ParsedOffer(fare: 7.02, pickupKm: 1.1, tripKm: 3.2)
+        locked.mainContext.insert(OfferRecord(analysis: OfferCalculator.analyze(offer, settings: CostSettings()),
+                                              costPerKm: 0.4, rawText: ""))
         let result = TripRecord.save([resolved(fare: 24.85, minute: 2)], in: locked.mainContext)
         XCTAssertFalse(result.saved)
+        XCTAssertEqual(locked.mainContext.insertedModelsArray.count, 1, "a oferta pendente continua esperando")
         XCTAssertEqual(result.added, 0)
+        XCTAssertEqual(try locked.mainContext.fetch(FetchDescriptor<TripRecord>()).map(\.fare), [9.55])
+    }
+
+    /// A mesma recusa sem nada pendente: aqui é o `rollback` que desfaz, e só a importação.
+    func testRefusedImportAloneIsUndone() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("teste.store")
+        do {
+            let writable = try ModelContainer(for: OfferRecord.self, TripRecord.self, configurations: ModelConfiguration(url: url))
+            XCTAssertTrue(TripRecord.save([resolved(fare: 9.55, minute: 36)], in: writable.mainContext).saved)
+        }
+        let locked = try ModelContainer(for: OfferRecord.self, TripRecord.self,
+                                        configurations: ModelConfiguration(url: url, allowsSave: false))
+        XCTAssertFalse(TripRecord.save([resolved(fare: 24.85, minute: 2)], in: locked.mainContext).saved)
+        XCTAssertFalse(locked.mainContext.hasChanges)
         XCTAssertEqual(try locked.mainContext.fetch(FetchDescriptor<TripRecord>()).map(\.fare), [9.55])
     }
 

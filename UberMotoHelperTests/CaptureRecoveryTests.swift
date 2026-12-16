@@ -122,17 +122,24 @@ final class CaptureRecoveryTests: XCTestCase {
         XCTAssertEqual(warnings.last, .some(15))
     }
 
+    /// O aviso agendado sai `silenceLimit` depois de armado, mesmo que o último quadro seja mais novo. Voltou quadro
+    /// depois disso, ele some da Central, e antes disso não é tocado. Os lotes vêm a cada 10 s, como na captura.
     func testFramesAfterSilenceRemoveTheWarning() {
-        let capture = FakeCapture()
-        var clears = 0
-        let monitor = make(capture, onClear: { clears += 1 })
-        capture.finishResume()
-        let start = Date.now
-        clears = 0
-        monitor.framesArrived(at: start.addingTimeInterval(60))
-        XCTAssertEqual(clears, 0)
-        monitor.framesArrived(at: start.addingTimeInterval(60 + MonitorController.silenceLimit))
-        XCTAssertEqual(clears, 1)
+        let limit = MonitorController.silenceLimit
+        for (gap, fired) in [(57.0, false), (limit - 25, false), (limit - 15, true), (limit + 20, true)] {
+            let capture = FakeCapture()
+            var clears = 0
+            var arms = 0
+            let monitor = make(capture, onClear: { clears += 1 }, onWarning: { _ in arms += 1 })
+            capture.finishResume()
+            let start = Date.now
+            for batch in [10.0, 20] { monitor.framesArrived(at: start.addingTimeInterval(batch)) }   // ainda não renovam
+            clears = 0
+            arms = 0
+            monitor.framesArrived(at: start.addingTimeInterval(20 + gap))
+            XCTAssertEqual(clears, fired ? 1 : 0, "pausa de \(gap) s")
+            XCTAssertEqual(arms, 1, "o vigia é rearmado depois da pausa")
+        }
     }
 
     /// O estado diz "ligada" e o stream morreu calado: o toque abre o seletor. Com quadro recente, não.
@@ -141,7 +148,8 @@ final class CaptureRecoveryTests: XCTestCase {
             let capture = FakeCapture()
             let monitor = make(capture)
             capture.finishResume()
-            monitor.framesArrived(at: Date.now.addingTimeInterval(silent ? -MonitorController.silenceLimit - 5 : 0))
+            // O aviso pode sair com menos que o limite desde o último quadro, e o toque tem de valer já nessa hora.
+            monitor.framesArrived(at: Date.now.addingTimeInterval(silent ? -(MonitorController.silenceLimit - 40) : 0))
             let picker = expectation(description: "seletor, silêncio \(silent)")
             picker.isInverted = !silent
             capture.onStart = { picker.fulfill() }

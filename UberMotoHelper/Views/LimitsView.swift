@@ -79,7 +79,7 @@ private struct BairroList: View {
 
     /// Só bairro da lista da Prefeitura, para erro de digitação não virar filtro que nunca dispara.
     private func add() {
-        guard let name = ShiftStats.centers[ShiftStats.key(typed)]?.name else {
+        guard let name = DriverLimits.officialBairro(typed) else {
             error = "Nenhum bairro do Rio com esse nome."
             return
         }

@@ -55,6 +55,15 @@ final class TripRecord {
     @discardableResult
     static func save(_ trips: [ResolvedTrip], in context: ModelContext, now: Date = .now) -> (added: Int, updated: Int, saved: Bool) {
         var added = 0, updated = 0
+        let saved = context.saveOrUndo("viagens importadas") {
+            (added, updated) = merge(trips, in: context, now: now)
+        }
+        return saved ? (added, updated, true) : (0, 0, false)
+    }
+
+    @MainActor
+    private static func merge(_ trips: [ResolvedTrip], in context: ModelContext, now: Date) -> (added: Int, updated: Int) {
+        var added = 0, updated = 0
         var batch: [String: TripRecord] = [:]
         for trip in trips {
             let key = TripKey.make(date: trip.date, fare: trip.trip.fare)
@@ -79,11 +88,7 @@ final class TripRecord {
                 added += 1
             }
         }
-        guard context.saveReporting("viagens importadas") else {
-            context.rollback()
-            return (0, 0, false)
-        }
-        return (added, updated, true)
+        return (added, updated)
     }
 
     /// Registro com a mesma tarifa e o mesmo minuto do dia, até 7 dias de distância, quando um dos dois lados

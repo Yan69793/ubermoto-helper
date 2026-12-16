@@ -42,11 +42,33 @@ struct DriverLimits: Equatable {
         if tooFar || tooLong { out.append(.longPickup) }
         if minFare > 0, offer.fare < minFare - 0.001 { out.append(.lowFare) }
         if minPassengerRating > 0, let rating = offer.passengerRating, rating < minPassengerRating - 0.001 { out.append(.lowRating) }
-        if let bairro = RideTiming.bairro(in: offer.destinationAddress).map(ShiftStats.key) {
-            if avoidedBairros.contains(where: { ShiftStats.key($0) == bairro }) { out.append(.avoidedDestination) }
-            else if preferredBairros.contains(where: { ShiftStats.key($0) == bairro }) { out.append(.preferredDestination) }
+        if let bairro = RideTiming.bairro(in: offer.destinationAddress) {
+            if avoidedBairros.contains(where: { Self.sameBairro($0, bairro) }) { out.append(.avoidedDestination) }
+            else if preferredBairros.contains(where: { Self.sameBairro($0, bairro) }) { out.append(.preferredDestination) }
         }
         return out
+    }
+
+    /// Há duas Freguesias, e a Prefeitura as separa com parênteses. Quando um dos lados não diz qual é, vale o nome:
+    /// melhor avisar a mais do que um filtro que nunca dispara.
+    static func sameBairro(_ a: String, _ b: String) -> Bool {
+        let x = ShiftStats.key(a), y = ShiftStats.key(b)
+        if x == y { return true }
+        guard !x.contains("(") || !y.contains("(") else { return false }
+        return baseName(x) == baseName(y)
+    }
+
+    private static func baseName(_ key: String) -> String {
+        String(key.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Nome como a Prefeitura escreve. Digitado sem dizer qual das duas, fica só o nome comum. nil = não existe.
+    static func officialBairro(_ typed: String) -> String? {
+        let wanted = ShiftStats.key(typed)
+        guard !wanted.isEmpty else { return nil }
+        if let exact = ShiftStats.centers[wanted] { return exact.name }
+        guard let shared = ShiftStats.centers.first(where: { $0.key.contains("(") && baseName($0.key) == wanted }) else { return nil }
+        return String(shared.value.name.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
     }
 
     static func apply(_ reasons: [Reason], to verdict: Verdict) -> Verdict {

@@ -68,6 +68,19 @@ final class DriverLimitsTests: XCTestCase {
         XCTAssertTrue(analyze(try offer(destination: nil)) { $0.avoidedBairros = ["Bangu"] }.reasons.isEmpty)
     }
 
+    /// Duas Freguesias: sem dizer qual, vale para as duas. Dizendo, não confunde uma com a outra.
+    func testBairroWithTwoPlaces() {
+        XCTAssertEqual(DriverLimits.officialBairro("freguesia"), "Freguesia")
+        XCTAssertEqual(DriverLimits.officialBairro("Freguesia (ilha)"), "Freguesia (Ilha)")
+        XCTAssertEqual(DriverLimits.officialBairro("bangu"), "Bangu")
+        XCTAssertNil(DriverLimits.officialBairro("Bangú do Norte"))
+        XCTAssertNil(DriverLimits.officialBairro("  "))
+        XCTAssertTrue(DriverLimits.sameBairro("Freguesia", "Freguesia (Jacarepaguá)"))
+        XCTAssertTrue(DriverLimits.sameBairro("Freguesia (Ilha)", "FREGUESIA"))
+        XCTAssertFalse(DriverLimits.sameBairro("Freguesia (Ilha)", "Freguesia (Jacarepaguá)"))
+        XCTAssertFalse(DriverLimits.sameBairro("Penha", "Penha Circular"))
+    }
+
     /// Limite não melhora oferta ruim.
     func testLimitNeverImprovesTheColor() {
         XCTAssertEqual(DriverLimits.apply([.preferredDestination], to: .red), .red)

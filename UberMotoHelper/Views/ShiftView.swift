@@ -117,9 +117,11 @@ struct ShiftView: View {
         switch afterSave {
         case .opened where !monitor.isRunning: offerCapture = true
         // Captura esquecida ligada gasta bateria e lê a tela fora do trabalho.
-        case .closed where monitor.isRunning:
+        // Captura caída também conta: sem o Parar, um desbloqueio logo depois a religaria fora do turno.
+        case .closed where monitor.state != .idle:
+            let wasRunning = monitor.isRunning
             monitor.stop()
-            message = "Turno encerrado e leitura das ofertas desligada."
+            if wasRunning { message = "Turno encerrado e leitura das ofertas desligada." }
         default: break
         }
         afterSave = nil

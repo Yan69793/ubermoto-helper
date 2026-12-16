@@ -289,6 +289,58 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(reader.calls, 2, "sem quadro novo não há leitura a mais")
     }
 
+    /// Quadro quase igual que chega durante uma leitura que o preciso não fez: a oferta ainda sai.
+    func testHeldFrameDuringShadowReadStillDelivers() {
+        let reader = FakeReader()
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        reader.push {
+            entered.signal()
+            gate.wait()
+            var shadow = self.card(.fast); shadow.fallback = .accurateStuck
+            return shadow
+        }
+        reader.push { self.card(.accurate) }
+        let (processor, collector) = pipeline(reader)
+        processor.forceInterval = 1.0
+        processor.ingest(frame())
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)
+        processor.ingest(frame())
+        reader.unavailable = false
+        gate.signal()
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+    }
+
+    /// A cópia tem os mesmos pixels e não muda quando o sistema reaproveita o original. Largura ímpar, como a captura.
+    func testOwnCopyIsEqualAndIndependent() throws {
+        for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange] {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 589, 1277, format, nil, &made)
+            let source = try XCTUnwrap(made)
+            func fill(_ offset: Int) {
+                CVPixelBufferLockBaseAddress(source, [])
+                for plane in 0..<max(1, CVPixelBufferGetPlaneCount(source)) {
+                    let planar = CVPixelBufferIsPlanar(source)
+                    let base = (planar ? CVPixelBufferGetBaseAddressOfPlane(source, plane) : CVPixelBufferGetBaseAddress(source))!
+                    let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(source, plane) : CVPixelBufferGetBytesPerRow(source)
+                    let rows = planar ? CVPixelBufferGetHeightOfPlane(source, plane) : CVPixelBufferGetHeight(source)
+                    for row in 0..<rows { memset(base + row * stride, Int32((row + offset) % 251), stride) }
+                }
+                CVPixelBufferUnlockBaseAddress(source, [])
+            }
+            fill(0)
+            let expected = FrameProcessor.lumaSignature(source)
+            let copy = FrameProcessor.ownCopy(source)
+            XCTAssertFalse(copy === source, "tem de ser outro buffer")
+            XCTAssertEqual(CVPixelBufferGetPixelFormatType(copy), format)
+            XCTAssertEqual(CVPixelBufferGetWidth(copy), 589)
+            XCTAssertEqual(FrameProcessor.lumaSignature(copy), expected)
+            fill(90)
+            XCTAssertNotEqual(FrameProcessor.lumaSignature(source), expected)
+            XCTAssertEqual(FrameProcessor.lumaSignature(copy), expected, "o original mudou e a cópia não")
+        }
+    }
+
     /// Quadro que mudou de verdade não espera a vez do quase igual.
     func testChangedFrameDoesNotWaitForHeldOne() {
         let reader = FakeReader()

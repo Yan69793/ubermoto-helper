@@ -329,7 +329,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             // "por km", e não "/km": sem a barra, o OCR leria "1,63 km" como distância.
             title = "\(marker) \(a.verdict.label) · \(a.revenuePerKm.plainBRL) por km"
             if let h = a.profitPerHour {
-                lines.append("Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL)")
+                // O custo da busca é o número que a plataforma não mostra: muda de lugar, mas não some.
+                lines.append("Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL), \(pickup)")
             } else {
                 title = "\(marker) Parcial por km, \(a.verdict.label) · \(a.revenuePerKm.plainBRL) por km"
                 lines.append("Lucro \(a.profit.plainBRL), \(pickup)")

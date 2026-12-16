@@ -15,6 +15,8 @@ struct HistoryView: View {
     @State private var review: ImportReview?
     @State private var message: String?
     /// O texto vai pronto: o alerta ainda desenha enquanto some, e ler um registro já apagado derruba o app.
+    /// Cruzar viagens e ofertas a cada desenho da tela pesaria com meses de uso.
+    @State private var coverage: OfferCoverage.Result?
     private struct PendingDelete { let trip: TripRecord; let text: String }
     @State private var deleting: PendingDelete?
 
@@ -50,12 +52,15 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle("Histórico")
+            .task(id: [trips.count, offers.count]) {
+                coverage = OfferCoverage.evaluate(trips: trips.map { .init(date: $0.date, fare: $0.fare) },
+                                                  offers: offers.map { .init(date: $0.date, fare: $0.fare) })
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     ShareLink(item: FullExportFile(container: context.container), preview: SharePreview("Histórico do UberMoto")) {
                         Label("Exportar", systemImage: "square.and.arrow.up")
                     }
-                    .disabled(trips.isEmpty)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
@@ -88,9 +93,7 @@ struct HistoryView: View {
     }
 
     private func delete(_ trip: TripRecord) {
-        context.delete(trip)
-        if !context.saveReporting("apagar viagem") {
-            context.rollback()
+        if !context.saveOrUndo("apagar viagem", { context.delete(trip) }) {
             message = "O iPhone não conseguiu apagar. A viagem continua no histórico."
         }
     }
@@ -104,8 +107,7 @@ struct HistoryView: View {
             LabeledContent("Km com passageiro", value: "\(s.kmTotal.br()) km")
             if let perKm = s.revenuePerKm { LabeledContent("R$/km com passageiro", value: perKm.brl) }
             if let perHour = s.grossPerPaidHour { LabeledContent("R$/h com passageiro", value: perHour.brl) }
-            if let coverage = OfferCoverage.evaluate(trips: trips.map { .init(date: $0.date, fare: $0.fare) },
-                                                     offers: offers.map { .init(date: $0.date, fare: $0.fare) }) {
+            if let coverage {
                 LabeledContent("Com oferta lida pelo app", value: "\(coverage.matched) de \(coverage.trips)")
             }
             ForEach(TripParser.byDay(trips.map(\.figure), calendar: .current), id: \.start) { day in
@@ -115,7 +117,7 @@ struct HistoryView: View {
         } header: {
             Text("Resumo")
         } footer: {
-            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram. “Com oferta lida” conta as viagens, desde o começo do uso, com tarifa parecida lida até 45 min antes. Sem par pode ser oferta que o app não leu, captura desligada ou tarifa final diferente.")
+            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram. “Com oferta lida” conta as viagens, desde o começo do uso, com tarifa parecida lida até 45 min antes. Sem par pode ser oferta que o app não leu, captura desligada ou tarifa final diferente. Exportar gera um arquivo com data, valor e bairro de cada viagem, sem endereço nem nome. Mesmo assim, ele mostra por onde você roda: guarde só em lugar seu.")
         }
     }
 

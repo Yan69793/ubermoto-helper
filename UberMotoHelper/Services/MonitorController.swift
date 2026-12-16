@@ -161,10 +161,14 @@ final class MonitorController {
 
     // Vigia de silêncio. O stream pode morrer sem erro e o iOS pode encerrar o app: nos dois casos nenhum código
     // nosso roda. Por isso "Captura parou" fica sempre agendado no sistema, e cada lote de quadros o empurra.
-    /// Sem quadro por este tempo, o aviso sai. A maior pausa normal medida foi de 57 s (10 a 15/12/2026).
-    static let silenceLimit: TimeInterval = 120
-    /// Reagendar a cada lote (10 s) seria trabalho à toa.
+    /// Espera do aviso, contada do último agendamento. Como ele é renovado a cada `silenceRenewal` e os quadros vêm em
+    /// lotes de 10 s, o aviso sai com 110 a 150 s de silêncio. A maior pausa normal medida foi de 57 s (10 a 15/12/2026).
+    static let silenceLimit: TimeInterval = 150
+    /// Reagendar a cada lote seria trabalho à toa.
     private static let silenceRenewal: TimeInterval = 30
+    /// Captura viva manda lote a cada 10 s, e trazer o app para a frente muda a tela. Mais que isto sem lote, depois
+    /// do toque no aviso, é stream morto.
+    private static let silenceDead: TimeInterval = 20
     /// Quadro que chega logo depois do toque prova que a captura está viva.
     private static let silenceRecheck: TimeInterval = 1.5
     @ObservationIgnored private var lastFramesAt: Date?
@@ -260,10 +264,11 @@ final class MonitorController {
     /// senão ele adiaria o aviso da própria queda.
     func framesArrived(at now: Date) {
         guard state == .running else { return }
-        let wasSilent = lastFramesAt.map { now.timeIntervalSince($0) >= Self.silenceLimit } ?? false
         lastFramesAt = now
-        if wasSilent { dependencies.clearCaptureStopped() }       // o aviso já saiu e a captura voltou sozinha
-        guard wasSilent || silenceArmedAt.map({ now.timeIntervalSince($0) >= Self.silenceRenewal }) ?? true else { return }
+        let armedFor = silenceArmedAt.map { now.timeIntervalSince($0) }
+        // Vale a idade do agendamento, e não a do último quadro: é ela que diz se o aviso já saiu.
+        if let armedFor, armedFor >= Self.silenceLimit { dependencies.clearCaptureStopped() }
+        guard armedFor.map({ $0 >= Self.silenceRenewal }) ?? true else { return }
         silenceArmedAt = now
         dependencies.notifyCaptureStopped(Self.silenceLimit)
     }
@@ -503,7 +508,7 @@ final class MonitorController {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.silenceRecheck))
             guard let self, self.state == .running, let last = self.lastFramesAt,
-                  Date.now.timeIntervalSince(last) >= Self.silenceLimit, self.dependencies.isAppActive() else { return }
+                  Date.now.timeIntervalSince(last) >= Self.silenceDead, self.dependencies.isAppActive() else { return }
             await self.start()
         }
     }

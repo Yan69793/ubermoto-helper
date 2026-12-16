@@ -14,4 +14,17 @@ extension ModelContext {
             return false
         }
     }
+
+    /// Aplica `change` e grava. Se o banco recusar, desfaz só `change`: o que já estava pendente é gravado antes, e se
+    /// nem isso passar, nada novo é tocado. O contexto é o mesmo das ofertas, e um `rollback` solto as levaria junto.
+    @discardableResult
+    func saveOrUndo(_ what: String, _ change: () -> Void) -> Bool {
+        if hasChanges, !saveReporting(what + ", pendência anterior") { return false }
+        change()
+        guard saveReporting(what) else {
+            rollback()
+            return false
+        }
+        return true
+    }
 }

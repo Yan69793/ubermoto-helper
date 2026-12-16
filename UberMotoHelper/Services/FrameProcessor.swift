@@ -138,7 +138,7 @@ final class FrameProcessor: @unchecked Sendable {
             // Dígito trocado no mesmo layout pode não chegar ao limiar. Se nenhum outro quadro vier, este é o último
             // estado da tela. Não toma o lugar de quadro que mudou nem do que espera o modo preciso.
             guard pending == nil || pendingIsHeld else { return }
-            pending = pixelBuffer
+            pending = Self.ownCopy(pixelBuffer)
             pendingSignature = signature
             pendingAt = now
             pendingIsHeld = true
@@ -147,7 +147,7 @@ final class FrameProcessor: @unchecked Sendable {
         }
 
         if busy || now.timeIntervalSince(lastOCR) < minInterval {
-            pending = pixelBuffer                 // guarda só o mais recente; o SCStream recicla os outros
+            pending = Self.ownCopy(pixelBuffer)   // guarda só o mais recente
             pendingSignature = signature
             pendingAt = now
             pendingIsRetry = false
@@ -157,7 +157,7 @@ final class FrameProcessor: @unchecked Sendable {
         }
         // Quadro novo lido na hora: um quadro antigo em espera perde o sentido (a tela mudou).
         clearPendingLocked()
-        startLocked(pixelBuffer, signature: signature, at: now, frameAt: now)
+        startLocked(Self.ownCopy(pixelBuffer), signature: signature, at: now, frameAt: now)
     }
 
     func reset() {
@@ -466,6 +466,47 @@ final class FrameProcessor: @unchecked Sendable {
     private func announceStuck() {
         onMetric?(.ocrFallback("leitor travado, motorista avisado"))
         onOCRStuck?()
+    }
+
+    // MARK: - Cópia do quadro
+
+    /// O SCStream reaproveita poucos buffers (a documentação do macOS fala em três por padrão, a do iOS não diz).
+    /// Quadro em espera ou em leitura fica conosco por segundos, então guardamos uma cópia e devolvemos o dele na hora.
+    /// São no máximo dois por segundo. Se a cópia falhar, usa o original: ler vale mais que poupar buffer.
+    static func ownCopy(_ source: CVPixelBuffer) -> CVPixelBuffer {
+        var made: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        CVPixelBufferCreate(kCFAllocatorDefault, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
+                            CVPixelBufferGetPixelFormatType(source), attributes, &made)
+        guard let copy = made, CVPixelBufferGetPlaneCount(copy) == CVPixelBufferGetPlaneCount(source) else { return source }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(copy, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(copy, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        func rows(_ from: UnsafeMutableRawPointer?, _ fromStride: Int, _ to: UnsafeMutableRawPointer?, _ toStride: Int,
+                  _ count: Int) -> Bool {
+            guard let from, let to else { return false }
+            let bytes = min(fromStride, toStride)
+            for row in 0..<count { memcpy(to + row * toStride, from + row * fromStride, bytes) }
+            return true
+        }
+        if CVPixelBufferIsPlanar(source) {
+            for plane in 0..<CVPixelBufferGetPlaneCount(source) {
+                guard CVPixelBufferGetHeightOfPlane(copy, plane) == CVPixelBufferGetHeightOfPlane(source, plane),
+                      CVPixelBufferGetWidthOfPlane(copy, plane) == CVPixelBufferGetWidthOfPlane(source, plane),
+                      rows(CVPixelBufferGetBaseAddressOfPlane(source, plane), CVPixelBufferGetBytesPerRowOfPlane(source, plane),
+                           CVPixelBufferGetBaseAddressOfPlane(copy, plane), CVPixelBufferGetBytesPerRowOfPlane(copy, plane),
+                           CVPixelBufferGetHeightOfPlane(source, plane)) else { return source }
+            }
+        } else {
+            guard rows(CVPixelBufferGetBaseAddress(source), CVPixelBufferGetBytesPerRow(source),
+                       CVPixelBufferGetBaseAddress(copy), CVPixelBufferGetBytesPerRow(copy),
+                       CVPixelBufferGetHeight(source)) else { return source }
+        }
+        CVBufferPropagateAttachments(source, copy)          // matriz de cor do YUV
+        return copy
     }
 
     // MARK: - Detecção de mudança
