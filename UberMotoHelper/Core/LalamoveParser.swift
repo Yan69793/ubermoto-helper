@@ -37,7 +37,10 @@ enum LalamoveParser {
     private static let away = try! NSRegularExpression(
         pattern: #"aprox\.?[\s~≈∼˜–—-]{0,4}(?<!\.)(\d{1,3}(?:[.,]\d)?)\s*(km|m)\s+de\s+voc"#, options: [.caseInsensitive])
     private static let cardHeader = try! NSRegularExpression(
-        pattern: #"^[\s(~≈∼˜–—-]{0,4}(\d{1,3}(?:[.,]\d)?)\s*(km|m)\W{0,4}colete\s+agora"#, options: [.caseInsensitive])
+        pattern: #"^[\s(~≈∼˜–—=-]{0,4}(\d{1,3}(?:[.,]\d)?)\s*(km|m)\W{0,4}colete\s+agora"#, options: [.caseInsensitive])
+    // Cabeçalho quebrado em duas linhas pelo OCR: "(~3 km)" numa e "Colete agora" na seguinte.
+    private static let cardKm = try! NSRegularExpression(
+        pattern: #"^[\s(~≈∼˜–—=-]{0,4}(\d{1,3}(?:[.,]\d)?)\s*(km|m)\s*[)）]?\s*$"#, options: [.caseInsensitive])
     // "M" maiúsculo fica de fora, como no OfferParser: é de endereço, não de metro.
     private static let onlyKm = try! NSRegularExpression(
         pattern: #"^(\d{1,3}(?:[.,]\d)?)\s*(km|Km|KM|m)$"#)
@@ -63,15 +66,30 @@ enum LalamoveParser {
            lower.contains(where: { $0.contains("colete agora") }) {
             return detail(lines, lower, awayAt: index)
         }
-        let headers = lines.indices.filter { groups(cardHeader, lines[$0]) != nil }
+        let headers = headerIndices(lines)
         if !headers.isEmpty { return .list(cards(lines, headers: headers)) }
         return .other("tela da Lalamove sem oferta")
+    }
+
+    /// "LalaGo" com espaço é o mesmo serviço: o OCR às vezes separa as duas palavras.
+    private static func isLalaGo(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        return lower.contains("lalago") || lower.contains("lala go")
+    }
+
+    /// Cabeçalho inteiro numa linha, ou o km entre parênteses e "Colete agora" na linha de baixo.
+    private static func headerIndices(_ lines: [String]) -> [Int] {
+        lines.indices.filter { i in
+            groups(cardHeader, lines[i]) != nil
+                || (groups(cardKm, lines[i]) != nil && i + 1 < lines.count
+                    && lines[i + 1].lowercased().hasPrefix("colete"))
+        }
     }
 
     /// Um sinal basta: a aba é texto miúdo e pode não ser lida. Tela da Lalamove que sobrasse para a regra da Uber
     /// juntaria o valor de um pedido com a distância de outros. O botão de deslizar fica fora: outra plataforma pode ter um.
     private static func isSignal(_ line: String, _ lower: String) -> Bool {
-        ["lalago", "fazer pedidos", "colete agora"].contains(where: lower.contains)
+        isLalaGo(line) || ["fazer pedidos", "colete agora"].contains(where: lower.contains)
             || lower == "em andamento" || groups(orderNumber, line) != nil
     }
 
@@ -169,16 +187,15 @@ enum LalamoveParser {
         }
         let end = below.firstIndex { line in
             let text = line.lowercased()
-            return text.contains("completo fornecido") || text.contains("lalago") || isFareLine(line)
+            return text.contains("completo fornecido") || isLalaGo(line) || isFareLine(line)
         }
         let stops = addresses(Array(below[..<(end ?? below.count)]))
-        guard stops.count <= 2 else { return .other("pedido da Lalamove com mais de duas paradas") }
-
         var offer = ParsedOffer(fare: fare, pickupKm: pickupKm, tripKm: tripKm)
         offer.isLalamove = true
-        if stops.count == 2 {
-            offer.pickupAddress = stops[0]
-            offer.destinationAddress = stops[1]
+        // Pedido agrupado com três ou mais paradas: a primeira é a coleta e a última o destino final.
+        if stops.count >= 2 {
+            offer.pickupAddress = stops.first
+            offer.destinationAddress = stops.last
         }
         return .offer(offer)
     }
@@ -222,21 +239,23 @@ enum LalamoveParser {
     private static func cards(_ lines: [String], headers: [Int]) -> [Card] {
         headers.enumerated().compactMap { (position, start) -> Card? in
             let end = position + 1 < headers.count ? headers[position + 1] : lines.count
-            let body = Array(lines[(start + 1)..<end])
-            let services = body.indices.filter { body[$0].lowercased().contains("lalago") }
+            let body = Array(lines[(start + 1)..<end]).filter { !$0.lowercased().hasPrefix("colete agora") }
+            let services = body.indices.filter { isLalaGo(body[$0]) }
             guard let values = fares(in: body), values.count == 1, services.count == 1,
                   let fareAt = body.firstIndex(where: isFareLine), fareAt > services[0],
-                  let header = groups(cardHeader, lines[start]), let away = km(header[1], header[2]) else { return nil }
+                  let header = groups(cardHeader, lines[start]) ?? groups(cardKm, lines[start]),
+                  let away = km(header[1], header[2]) else { return nil }
             let names = body[..<services[0]].filter { line in
                 line.filter(\.isLetter).count >= 3 && !line.contains(where: \.isNumber)
                     && !["normal", "agrupado"].contains(line.lowercased())
             }
             // Entre o serviço e o valor cabe só o recado do cliente. Mais que isso é outro cartão sem cabeçalho.
             let between = body[(services[0] + 1)..<fareAt].filter { $0.filter(\.isLetter).count >= 3 }
-            guard names.count <= 2, between.count <= 1 else { return nil }
-            let known = names.count == 2
-            return Card(pickupKm: away, fare: values[0], pickupBairro: known ? names[0] : nil,
-                        destinationBairro: known ? names[1] : nil)
+            guard between.count <= 1 else { return nil }
+            // Agrupado com três ou mais paradas: o primeiro bairro é a coleta e o último o destino.
+            let known = names.count >= 2
+            return Card(pickupKm: away, fare: values[0], pickupBairro: known ? names.first : nil,
+                        destinationBairro: known ? names.last : nil)
         }
     }
 

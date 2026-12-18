@@ -138,10 +138,14 @@ final class LalamoveParserTests: XCTestCase {
         XCTAssertEqual(rejection(without("6.7 km")), "pedido da Lalamove sem o km da entrega")
         XCTAssertEqual(rejection(without("R$11,74")), "pedido da Lalamove sem valor único")
         XCTAssertEqual(rejection(Self.detail + ["R$5,00"]), "pedido da Lalamove sem valor único")
+        // Agrupado com três paradas: a primeira é a coleta e a última o destino.
         var three = Self.detail
         three.insert(contentsOf: ["Lapa", "Rua Exemplo Delta, *** - Lapa, Rio de Janeiro - RJ, Brasil"],
                      at: three.firstIndex(of: "Centro")!)
-        XCTAssertEqual(rejection(three), "pedido da Lalamove com mais de duas paradas")
+        let grouped = try? XCTUnwrap(OfferParser.parse(lines: three))
+        XCTAssertEqual(grouped?.pickupAddress, "R. Exemplo Alfa, Botafogo, Rio de Janeiro, RJ, Brasil")
+        XCTAssertEqual(grouped?.destinationAddress, "Rua Exemplo Beta, Centro, Rio de Janeiro, RJ, Brasil")
+        XCTAssertEqual(grouped?.tripKm ?? 0, 6.7, accuracy: 0.001)
     }
 
     /// Algarismo lido como letra não pode encolher a distância: 16,7 km viraria 6,7 e a corrida ficaria verde.
@@ -173,6 +177,27 @@ final class LalamoveParserTests: XCTestCase {
             .init(pickupKm: 10, fare: 10.73, pickupBairro: "Centro", destinationBairro: "Santa Teresa"),
         ]))
         XCTAssertEqual(rejection(Self.list), "lista da Lalamove")
+    }
+
+    /// Cabeçalho quebrado em duas linhas, "=" no lugar do til e "Lala Go" com espaço continuam sendo a lista.
+    func testBrokenHeaderAndSpacedService() {
+        let broken = ["(~3 km)", "Colete agora", "Agrupado", "Botafogo", "Centro", "Lala Go", "R$11,74",
+                      "(~10 km)", "Colete agora", "Normal", "Centro", "Santa Teresa", "LalaGo", "R$10,73"] + Self.tabs
+        let expected: LalamoveParser.Screen = .list([
+            .init(pickupKm: 3, fare: 11.74, pickupBairro: "Botafogo", destinationBairro: "Centro"),
+            .init(pickupKm: 10, fare: 10.73, pickupBairro: "Centro", destinationBairro: "Santa Teresa"),
+        ])
+        XCTAssertEqual(LalamoveParser.read(broken), expected)
+        let equal = Self.list.map { $0.replacingOccurrences(of: "(~3 km)", with: "(=3 km)") }
+        XCTAssertEqual(LalamoveParser.read(equal), expected)
+    }
+
+    /// Agrupado com três paradas na lista: o primeiro bairro é a coleta e o último o destino.
+    func testGroupedCardWithThreeStops() {
+        let grouped = ["(~3 km) Colete agora", "Agrupado", "Botafogo", "Lapa", "Centro", "LalaGo", "R$11,74"] + Self.tabs
+        XCTAssertEqual(LalamoveParser.read(grouped), .list([
+            .init(pickupKm: 3, fare: 11.74, pickupBairro: "Botafogo", destinationBairro: "Centro"),
+        ]))
     }
 
     /// Cartão cortado na borda, ou com cabeçalho não lido, não empresta valor nem distância a outro.
