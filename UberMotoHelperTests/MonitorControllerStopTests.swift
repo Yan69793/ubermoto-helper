@@ -62,6 +62,49 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertFalse(monitor.lastRiskUnverified)
     }
 
+    /// Destino sem número vai para a consulta que nunca diz "livre". Com número, segue a consulta de sempre.
+    func testLalamoveStreetWithoutNumberUsesApproximateCheck() async {
+        let saved = configure(home: "", risk: true, route: false)
+        defer { restore(saved) }
+        for (lalamove, destination, expected) in [(true, "Rua Exemplo, Bairro, Rio de Janeiro", "rua"),
+                                                  (true, "Rua Exemplo, 10, Bairro, Rio de Janeiro", "porta"),
+                                                  (false, "Rua Exemplo, Bairro, Rio de Janeiro", "porta")] {
+            let asked = expectation(description: "consulta \(expected)")
+            let used = Used()
+            let monitor = MonitorController(dependencies: .init(
+                notifyOffer: { _, _, _ in },
+                assessDestination: { _ in used.items.append("porta"); asked.fulfill(); return nil },
+                assessStreet: { _ in used.items.append("rua"); asked.fulfill(); return nil },
+                clearCaptureStopped: {}))
+            var offer = ParsedOffer(fare: 11.74, pickupKm: 3, tripKm: 6.7)
+            offer.isLalamove = lalamove
+            offer.destinationAddress = destination
+            monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
+            await fulfillment(of: [asked], timeout: 1)
+            XCTAssertEqual(used.items, [expected])
+        }
+    }
+
+    @MainActor private final class Used { var items: [String] = [] }
+
+    func testStreetPointNeverProvesClear() {
+        XCTAssertNil(RiskCheckService.streetLevel(.clear))
+        XCTAssertNil(RiskCheckService.streetLevel(nil))
+        XCTAssertEqual(RiskCheckService.streetLevel(.inside(name: "A", bairro: "B")), .inside(name: "A", bairro: "B"))
+    }
+
+    func testLalamoveListShowsOnMonitorAndClearsOnStop() {
+        let monitor = MonitorController(dependencies: .init(clearCaptureStopped: {}))
+        let card = LalamoveParser.Card(pickupKm: 3, fare: 11.74, pickupBairro: "Botafogo", destinationBairro: "Centro")
+        var screen = FrameProcessor.Screen(navigation: nil, acceptedOffer: nil, phrases: [], at: .now)
+        screen.lalamoveCards = [card]
+        monitor.handleScreen(screen)
+        XCTAssertEqual(monitor.lalamoveCards, [card])
+        XCTAssertNil(monitor.lastAnalysis, "a lista não vira oferta")
+        monitor.stop()
+        XCTAssertTrue(monitor.lalamoveCards.isEmpty)
+    }
+
     /// Oferta que saiu do processador antes do Parar e chega à main depois dele.
     func testOfferFromEndedSessionIsIgnored() {
         var notified = 0

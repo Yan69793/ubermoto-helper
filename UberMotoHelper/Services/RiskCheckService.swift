@@ -79,6 +79,9 @@ final class RiskCheckService {
         func confirms(_ address: String) -> Bool {
             !approximate && WazeLink.matches(address, street: street, number: door, city: city)
         }
+        func unnumbered(_ address: String) -> Bool {
+            !approximate && WazeLink.matchesUnnumbered(address, street: street, city: city)
+        }
         func streetOnly(_ address: String) -> Bool {
             !approximate && WazeLink.matchesStreetOnly(address, street: street, city: city)
         }
@@ -176,6 +179,23 @@ final class RiskCheckService {
         guard let level = Self.destinationLevel(point: point, locality: g.locality, index: index,
                                                 ignoring: SettingsStore.ignoredZoneKeys) else { return nil }
         return RiskAssessment(level: level, approximate: g.approximate)
+    }
+
+    /// Rua sem número, como a Lalamove mostra antes do aceite. O ponto é um lugar qualquer da rua: serve para
+    /// avisar de área mapeada, nunca para dizer que o destino está livre. Sem área no ponto, nil.
+    func assess(street address: String) async -> RiskAssessment? {
+        guard let index = RiskZoneIndex.bundled, let g = await geocode(address), g.unnumbered(address) else { return nil }
+        let point = GeoPoint(lat: g.coordinate.latitude, lon: g.coordinate.longitude)
+        let level = Self.destinationLevel(point: point, locality: g.locality, index: index,
+                                          ignoring: SettingsStore.ignoredZoneKeys)
+        return Self.streetLevel(level).map { RiskAssessment(level: $0, approximate: true) }
+    }
+
+    nonisolated static func streetLevel(_ level: RiskLevel?) -> RiskLevel? {
+        switch level {
+        case .inside?, .near?, .outsideCoverage?: return level
+        case .clear?, nil: return nil
+        }
     }
 
     // MARK: Coordenada para abrir a navegação

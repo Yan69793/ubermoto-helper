@@ -16,12 +16,15 @@ struct ParsedOffer: Equatable {
     var isFoodDelivery = false
     /// Nota do passageiro no cartão ("4,89 (1478)"). Só entra na cor. Não vira campo do banco nem da exportação.
     var passengerRating: Double? = nil
+    /// Pedido da Lalamove (`LalamoveParser`). A busca vem arredondada ("~3 km") e o endereço sem número.
+    var isLalamove = false
 
     /// Assinatura para não notificar a mesma oferta várias vezes enquanto o cartão fica na tela.
     /// Tarifa + km TOTAL, sem separar as pernas: um quadro mal lido que troca busca e viagem
     /// (teste real de 07/12, busca 5,4 em vez de 1,6) cai na mesma assinatura e não vira segunda oferta.
     var signature: String {
-        String(format: "%.2f|%.1f", fare, pickupKm + tripKm)
+        // Na Lalamove a busca muda enquanto a moto anda, com o mesmo pedido aberto: fica fora da assinatura.
+        isLalamove ? String(format: "lalamove %.2f|%.1f", fare, tripKm) : String(format: "%.2f|%.1f", fare, pickupKm + tripKm)
     }
 
     /// Mesma tarifa, busca e viagem. Serve para reconhecer o mesmo cartão relido, inclusive com a rua mal lida.
@@ -138,7 +141,7 @@ enum OfferParser {
     /// Defesa em profundidade: a notificação já não leva "R$" nem distância em km (ver NotificationService),
     /// então pedaço de banner quebrado pelo OCR não vira tarifa nem perna. Estes marcadores pegam o resto.
     /// "km total" sem a barra: se o OCR perder o "/" de "1,63/km total", a linha ainda é reconhecida.
-    static let ownLineMarkers = ["ubermoto helper", "parcial por km", "mediana food", "área mapeada", "area mapeada", "líquido/h", "liquido/h", "tempo de carro", "km total", "lucro", "custo até o passageiro",
+    static let ownLineMarkers = ["ubermoto helper", "parcial por km", "mediana food", "área mapeada", "area mapeada", "líquido/h", "liquido/h", "tempo de carro", "km total", "lucro", "custo até o passageiro", "custo até a coleta",
                                  "· até o passageiro", "km sem receber", "+ viagem",
                                  "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
                                  "destino final:", "área de risco", "area de risco", "endereço aproximado",
@@ -165,6 +168,14 @@ enum OfferParser {
 
     /// Mesma coisa, com o motivo da rejeição para o texto de depuração do app.
     static func parse(lines rawLines: [String], rejection: inout String?) -> ParsedOffer? {
+        // Na Lalamove o valor fica embaixo da distância. Pelas regras da Uber, uma lista com três pedidos juntava o
+        // valor do primeiro com a distância dos outros dois.
+        switch LalamoveParser.read(rawLines) {
+        case .offer(let offer)?: return offer
+        case .list?: rejection = "lista da Lalamove"; return nil
+        case .other(let reason)?: rejection = reason; return nil
+        case nil: break
+        }
         // Painel de navegação do Uber: tem duas distâncias, e um valor solto em outra parte da tela (aviso de outro
         // app) virava tarifa. 17 registros falsos no iPhone entre 07/12 e 14/12/2026, nenhum virou viagem.
         guard NavigationParser.read(rawLines) == nil else { rejection = "tela de navegação"; return nil }
@@ -435,7 +446,7 @@ enum OfferParser {
     // OCR lê o cifrão como "S": "RS 7,02", "RS7,02", "Est. de RS1,63/km".
     private static let misreadCurrency = try! NSRegularExpression(pattern: #"\bRS\s?(?=\d)"#)
 
-    private static func normalize(_ s: String) -> String {
+    static func normalize(_ s: String) -> String {
         let t = s.replacingOccurrences(of: "\u{00A0}", with: " ")
         return misreadCurrency
             .stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "R\\$ ")

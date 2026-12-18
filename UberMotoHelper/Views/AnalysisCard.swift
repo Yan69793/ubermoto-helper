@@ -47,10 +47,10 @@ struct AnalysisCard: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Custo até o passageiro").font(.caption).foregroundStyle(.secondary)
+                    Text(analysis.offer.isLalamove ? "Custo até a coleta" : "Custo até o passageiro").font(.caption).foregroundStyle(.secondary)
                     Text(analysis.pickupCost.brl)
                         .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text("\(analysis.offer.pickupKm.br()) km sem receber"
+                    Text((analysis.offer.isLalamove ? "Aprox. " : "") + "\(analysis.offer.pickupKm.br()) km sem receber"
                          + (analysis.offer.pickupMin.map { " · \(Int($0)) min" } ?? ""))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -137,7 +137,7 @@ struct AnalysisCard: View {
     }
 
     @ViewBuilder private var riskRow: some View {
-        let approx = risk?.approximate == true ? " Endereço aproximado: a Apple só achou o bairro." : ""
+        let approx = risk?.approximate == true ? " Endereço aproximado, sem número confirmado." : ""
         switch risk?.level {
         case .inside(let name, let bairro)?:
             Label("Destino dentro de área mapeada: \(place(name, bairro)).\(approx)",

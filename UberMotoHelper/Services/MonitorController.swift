@@ -34,6 +34,10 @@ final class MonitorController {
         var assessDestination: @MainActor (String) async -> RiskAssessment? = { destination in
             await RiskCheckService.shared.assess(destination: destination)
         }
+        /// Destino sem número (Lalamove). Só aponta área mapeada, nunca diz que está livre.
+        var assessStreet: @MainActor (String) async -> RiskAssessment? = { destination in
+            await RiskCheckService.shared.assess(street: destination)
+        }
         var assessRoute: @MainActor (_ pickup: String, _ destination: String) async -> RouteAssessment? = { pickup, destination in
             await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
         }
@@ -109,6 +113,9 @@ final class MonitorController {
     private(set) var returnStatus: ReturnStatus = .idle
     @ObservationIgnored private var returnTask: Task<Void, Never>?
     private(set) var offersSeen = 0
+    /// Última lista da Lalamove lida, com a hora. Só aparece no Monitor, sem aviso e sem histórico.
+    private(set) var lalamoveCards: [LalamoveParser.Card] = []
+    private(set) var lalamoveCardsAt: Date?
     /// Por que o aviso de oferta não chegaria agora. nil = nada errado, ou ainda não conferido.
     private(set) var notificationProblem: NotificationProblem?
     private(set) var lastOCRText = ""          // para depurar o parser na tela
@@ -347,6 +354,8 @@ final class MonitorController {
         navigationAt = nil
         stageFilter = StageFilter()
         acceptedCard = nil
+        lalamoveCards = []
+        lalamoveCardsAt = nil
     }
 
     // MARK: Religamento
@@ -530,7 +539,8 @@ final class MonitorController {
         guard processor.isCurrentSession(output.epoch) else { return }      // Parar entrou antes deste aviso
         let settings = SettingsStore.current()
         var analysis = OfferCalculator.analyze(output.offer, settings: settings)
-        if !simulated { analysis.chained = chainedRide(with: analysis) }
+        // A conta da encadeada parte do painel do Uber. Não vale para pedido da Lalamove.
+        if !simulated, !output.offer.isLalamove { analysis.chained = chainedRide(with: analysis) }
         lastAnalysis = analysis
         lastAnalysisDate = .now
         if !simulated { offersSeen += 1 }
@@ -551,7 +561,8 @@ final class MonitorController {
         checkRisk(of: output.offer, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
         // Por último: o cartão de aceite pode completar o destino desta oferta e refazer a checagem de risco.
-        if let uid = record?.uid { remember(output.offer, id: uid, at: record?.date ?? .now) }
+        // Pedido da Lalamove fica fora: "Encontro com" e o cartão de aceite são do Uber e não podem casar com ele.
+        if let uid = record?.uid, !output.offer.isLalamove { remember(output.offer, id: uid, at: record?.date ?? .now) }
     }
 
     /// Única limpeza por prazo. Corrida que vence leva junto o endereço que estava na Central.
@@ -636,6 +647,10 @@ final class MonitorController {
         if let reading = screen.navigation {
             navigation = reading
             navigationAt = screen.at
+        }
+        if !screen.lalamoveCards.isEmpty {
+            lalamoveCards = screen.lalamoveCards
+            lalamoveCardsAt = screen.at
         }
         guard SettingsStore.followRide else { return }
         // Corrida esquecida de horas atrás não pode ocupar espaço nem receber evidência de outra.
@@ -926,7 +941,8 @@ final class MonitorController {
         if onCard { riskPending = true }
         let task = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
-            let risk = await dependencies.assessDestination(destination)
+            let streetOnly = offer.isLalamove && !LalamoveParser.hasDoor(destination)
+            let risk = await (streetOnly ? dependencies.assessStreet : dependencies.assessDestination)(destination)
             guard let self, !Task.isCancelled else { return }
             // O resultado pertence a ESTA oferta: grava no histórico mesmo que outra já tenha chegado.
             self.saveToHistory(recordUID) { $0.setRisk(risk) }

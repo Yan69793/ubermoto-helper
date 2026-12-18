@@ -17,7 +17,8 @@ enum WazeLink {
         return compare(address, street: street, number: number, city: city)
     }
 
-    private static func compare(_ address: String, street: String?, number: String?, city: String?) -> Bool {
+    private static func compare(_ address: String, street: String?, number: String?, city: String?,
+                                numberedStreet: Bool = false) -> Bool {
         guard let street, let city else { return false }
         func words(_ value: String) -> String {
             value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "pt_BR"))
@@ -47,7 +48,7 @@ enum WazeLink {
             else { return false }
             suffix = address[tail]
         } else {
-            guard !address.contains(where: \.isNumber), let comma = address.firstIndex(of: ","),
+            guard numberedStreet || !address.contains(where: \.isNumber), let comma = address.firstIndex(of: ","),
                   !road(street).isEmpty, road(String(address[..<comma])) == road(street) else { return false }
             suffix = address[comma...]
         }
@@ -63,6 +64,11 @@ enum WazeLink {
     /// Uma rua sem número permite apenas visualizar o trajeto aproximado, nunca iniciar a navegação.
     static func matchesStreetOnly(_ address: String, street: String?, city: String?) -> Bool {
         compare(address, street: street, number: nil, city: city)
+    }
+
+    /// Como `matchesStreetOnly`, aceitando algarismo no nome da rua ("Rua 24 de Maio"). Número de porta continua recusado.
+    static func matchesUnnumbered(_ address: String, street: String?, city: String?) -> Bool {
+        compare(address, street: street, number: nil, city: city, numberedStreet: true)
     }
 
     private static let base = "https://waze.com/ul"

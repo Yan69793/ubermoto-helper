@@ -26,7 +26,7 @@ targets:
         # Sem ele o SCStream para com SCStreamError.missingBackgroundMode (-3824).
         UIBackgroundModes: [screen-capture]
         NSLocationWhenInUseUsageDescription: "Mostra a sua posição no mapa das corridas guardadas, só quando você toca no botão. A posição não é gravada."
-        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela para analisar ofertas do Uber ou da 99. Se o alerta de área de risco estiver ligado, endereços são consultados no serviço de mapas da Apple."
+        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela para analisar ofertas do Uber, da 99 ou da Lalamove. Se o alerta de área de risco estiver ligado, endereços são consultados no serviço de mapas da Apple."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.szuchmacher.ubermotohelper

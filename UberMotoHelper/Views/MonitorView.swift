@@ -25,8 +25,9 @@ struct MonitorView: View {
                     } else {
                         ContentUnavailableView("Nenhuma oferta ainda",
                                                systemImage: "text.viewfinder",
-                                               description: Text("Inicie o monitoramento e abra o Uber ou a 99."))
+                                               description: Text("Inicie o monitoramento e abra o Uber, a 99 ou a Lalamove."))
                     }
+                    if !monitor.lalamoveCards.isEmpty { lalamoveList }
 
                     missedOffer
                     manualTest
@@ -66,6 +67,36 @@ struct MonitorView: View {
         .padding()
         .background(.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(.red, lineWidth: 2))
+    }
+
+    /// A lista não traz o km da entrega: mostra só o custo de chegar à coleta, sem cor.
+    private var lalamoveList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Lista da Lalamove").font(.headline)
+            ForEach(Array(monitor.lalamoveCards.enumerated()), id: \.offset) { _, card in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        if let from = card.pickupBairro, let to = card.destinationBairro {
+                            Text("\(from) até \(to)").font(.subheadline.weight(.semibold))
+                        } else {
+                            Text("Bairros não lidos").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(card.fare.brl).monospacedDigit()
+                    }
+                    Text("Custo até a coleta, cerca de \(card.pickupCost(perKm: SettingsStore.current().costPerKm).brl) (aprox. \(card.pickupKm.br()) km)")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            Text("A lista não mostra a distância da entrega. Abra o pedido na Lalamove para a conta completa.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let at = monitor.lalamoveCardsAt {
+                Text(at.formatted(date: .omitted, time: .standard)).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
     }
 
     /// Fora do diagnóstico recolhido: lá ninguém achava, e o contador ficou em zero por seis dias.

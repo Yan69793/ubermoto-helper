@@ -121,7 +121,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.title = title
         // "Área mapeada:" na frente marca a linha como do próprio app se o banner for capturado.
         var body = "Área mapeada: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
-        if risk.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
+        if risk.approximate { body += "\nEndereço aproximado, sem número confirmado." }
         content.body = body
         content.sound = sound ? .default : nil
         content.interruptionLevel = .active
@@ -314,7 +314,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.interruptionLevel = a.verdict == .red ? .passive : .active
         content.threadIdentifier = "ofertas"
         if let recordUID {
-            content.categoryIdentifier = a.offer.destinationAddress == nil ? Self.category : Self.destinationCategory
+            // Sem "Fixar" na Lalamove: a fila acompanha o painel do Uber, que encerraria a corrida errada.
+            content.categoryIdentifier = a.offer.destinationAddress == nil || a.offer.isLalamove ? Self.category : Self.destinationCategory
             content.userInfo = ["recordUID": recordUID.uuidString, "created": Date.now.timeIntervalSince1970]
         } else {
             content.categoryIdentifier = "oferta-teste"   // sem categoria registrada: sem botão "Aceitei"
@@ -336,7 +337,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         case .yellow: "🟡"
         case .red: "🔴"
         }
-        let pickup = a.offer.pickupUnknown ? "busca não informada" : "busca custa \(a.pickupCost.plainBRL)"
+        let pickup = a.offer.pickupUnknown ? "busca não informada"
+            : "busca custa \(a.offer.isLalamove ? "cerca de " : "")\(a.pickupCost.plainBRL)"
         var lines: [String] = []
         var title: String
         if decisionFirst {

@@ -109,7 +109,8 @@ final class NotificationServiceTests: XCTestCase {
         let partial = ParsedOffer(fare: 9.09, pickupKm: 0, tripKm: 5.8, pickupUnknown: true)
         var settings = CostSettings()
         settings.limits.minFare = 50
-        for offer in [timed, partial] {
+        let lalamove = try XCTUnwrap(OfferParser.parse(lines: LalamoveParserTests.detail))
+        for offer in [timed, partial, lalamove] {
             let analysis = OfferCalculator.analyze(offer, settings: settings)
             for (compact, decisionFirst) in [(true, false), (false, false), (true, true), (false, true)] {
                 let banner = NotificationService.offerBanner(analysis, compact: compact, decisionFirst: decisionFirst)

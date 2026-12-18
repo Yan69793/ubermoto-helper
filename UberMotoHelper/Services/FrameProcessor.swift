@@ -28,6 +28,8 @@ final class FrameProcessor: @unchecked Sendable {
         let phrases: Set<String>
         let at: Date
         var epoch: Int? = nil
+        /// Pedidos da lista da Lalamove, só os lidos por inteiro.
+        var lalamoveCards: [LalamoveParser.Card] = []
     }
 
     var onOffer: (@Sendable (Output) -> Void)?
@@ -385,7 +387,7 @@ final class FrameProcessor: @unchecked Sendable {
     /// compartilhado (consenso e deduplicação) é tocado só com `lock`.
     /// `epoch` nil = não confere (teste). Com valor, leitura de sessão encerrada ou com o app pausado não
     /// entra no consenso nem avisa, conferido no mesmo bloco que decide (o Parar pode chegar a qualquer hora).
-    func process(_ reading: OCRService.Reading, frameAt: Date, epoch: Int? = nil) {
+    func process(_ reading: OCRService.Reading, frameAt: Date, epoch: Int? = nil, now: Date = Date()) {
         if let seconds = reading.visionSeconds { onMetric?(.ocrDuration(seconds: seconds, level: reading.level.rawValue)) }
         let (lines, replaced) = Homoglyphs.fold(reading.lines)
         if replaced > 0 { onMetric?(.homoglyphs(replaced)) }
@@ -398,10 +400,12 @@ final class FrameProcessor: @unchecked Sendable {
         onDebugText?(prefix + (rejection.map { "[descartado: \($0)]\n" + text } ?? text))
         // Antes da deduplicação: o cartão de aceite repete tarifa e distância da oferta já avisada.
         if !fast, isCurrentAndNewest(frameAt, epoch: epoch) {
-            let screen = Screen(navigation: NavigationParser.read(lines),
+            var screen = Screen(navigation: NavigationParser.read(lines),
                                 acceptedOffer: NavigationParser.isAcceptedCard(lines) ? parsed : nil,
                                 phrases: ScreenVocabulary.phrases(in: lines), at: frameAt, epoch: epoch)
-            if screen.navigation != nil || screen.acceptedOffer != nil || !screen.phrases.isEmpty { onScreen?(screen) }
+            if case .list(let cards)? = LalamoveParser.read(lines) { screen.lalamoveCards = cards }
+            if screen.navigation != nil || screen.acceptedOffer != nil || !screen.phrases.isEmpty
+                || !screen.lalamoveCards.isEmpty { onScreen?(screen) }
         }
         guard let offer = parsed else { onMetric?(.rejection(rejection)); return }
         // Leitura do modo rápido fica em sombra: ele troca 1 por 7 e vírgula, e número errado no aviso é
@@ -421,9 +425,12 @@ final class FrameProcessor: @unchecked Sendable {
         let verdict: Verdict = lock.withLock {
             if !isLiveLocked(epoch) { return .dead }
             if frameAt < newestDeliveredFrameAt { return .stale }
-            let now = Date()
             recentOffers = recentOffers.filter { now.timeIntervalSince($0.value) < dedupeWindow }
-            if recentOffers[offer.signature] != nil { return .repeated }
+            if recentOffers[offer.signature] != nil {
+                // O pedido da Lalamove fica aberto o tempo que o motorista quiser. Enquanto está na tela, é o mesmo aviso.
+                if offer.isLalamove { recentOffers[offer.signature] = now }
+                return .repeated
+            }
             recentOffers[offer.signature] = now
             newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
             return .deliver

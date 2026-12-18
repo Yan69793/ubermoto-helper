@@ -68,6 +68,45 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertTrue(collector.events.contains(.offerRepeated))
     }
 
+    /// Lalamove: a lista só alimenta o Monitor. O pedido aberto avisa uma vez, mesmo com a busca encolhendo na rua.
+    func testLalamoveListNeverAlertsAndDetailAlertsOnce() {
+        let (processor, collector) = makeProcessor()
+        let lists = Screens()
+        processor.onScreen = { lists.add($0) }
+        func read(_ lines: [String]) {
+            processor.process(OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate), frameAt: Date())
+        }
+        read(LalamoveParserTests.list)
+        XCTAssertTrue(collector.offers.isEmpty)
+        XCTAssertTrue(collector.events.contains(.rejection("lista da Lalamove")))
+        XCTAssertEqual(lists.all.last?.lalamoveCards.map(\.fare), [11.74, 10.73])
+
+        read(LalamoveParserTests.detail)
+        read(LalamoveParserTests.detail.map { $0.replacingOccurrences(of: "~3 km", with: "~2 km") })
+        XCTAssertEqual(collector.offers.count, 1)
+        XCTAssertEqual(collector.offers.first?.offer.isLalamove, true)
+    }
+
+    /// Pedido aberto por minutos é um aviso só. Na Uber, a janela de 60 s continua contada da primeira leitura.
+    func testOpenLalamoveOrderKeepsOneAlert() {
+        for (lines, expected) in [(LalamoveParserTests.detail, 1), (OfferParserTests.realUberMotoCard, 2)] {
+            let (processor, collector) = makeProcessor()
+            let start = Date()
+            for seconds in [0.0, 40, 80, 100] {
+                let at = start.addingTimeInterval(seconds)
+                processor.process(OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate), frameAt: at, now: at)
+            }
+            XCTAssertEqual(collector.offers.count, expected)
+        }
+    }
+
+    private final class Screens: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [FrameProcessor.Screen] = []
+        func add(_ s: FrameProcessor.Screen) { lock.withLock { items.append(s) } }
+        var all: [FrameProcessor.Screen] { lock.withLock { items } }
+    }
+
     /// Preciso que estourou o prazo e voltou com o quadro ainda recente: avisa (era a regressão do 5a0b3be).
     func testLateAccurateStillAlertsWhileFrameIsFresh() {
         let (processor, collector) = makeProcessor()
