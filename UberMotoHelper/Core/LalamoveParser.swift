@@ -38,8 +38,9 @@ enum LalamoveParser {
         pattern: #"aprox\.?[\s~≈∼˜–—-]{0,4}(?<!\.)(\d{1,3}(?:[.,]\d)?)\s*(km|m)\s+de\s+voc"#, options: [.caseInsensitive])
     private static let cardHeader = try! NSRegularExpression(
         pattern: #"^[\s(~≈∼˜–—-]{0,4}(\d{1,3}(?:[.,]\d)?)\s*(km|m)\W{0,4}colete\s+agora"#, options: [.caseInsensitive])
+    // "M" maiúsculo fica de fora, como no OfferParser: é de endereço, não de metro.
     private static let onlyKm = try! NSRegularExpression(
-        pattern: #"^(\d{1,3}(?:[.,]\d)?)\s*(km|m)$"#, options: [.caseInsensitive])
+        pattern: #"^(\d{1,3}(?:[.,]\d)?)\s*(km|Km|KM|m)$"#)
     private static let currency = try! NSRegularExpression(pattern: #"R\s?\$\s*\d"#, options: [.caseInsensitive])
     // Com centavos. Sem eles, "R$990" pode ser 9,90.
     private static let money = try! NSRegularExpression(
@@ -87,10 +88,15 @@ enum LalamoveParser {
         return WazeLink.hasHouseNumber(String(address[comma...]))
     }
 
-    /// Valor sem "R$" sozinho na linha: pedaço de "R$7,00 + 6,00" que o OCR separou.
-    private static let loose = try! NSRegularExpression(pattern: #"\d[.,]\d{2}$"#)
+    /// Valor sem "R$" em qualquer posição da linha, inclusive com dígito lido como letra ("6,OO"): pedaço de
+    /// "R$7,00 + 6,00" que o OCR separou, ou acréscimo mal lido.
+    private static let loose = try! NSRegularExpression(pattern: #"[0-9OoIl|]{1,4}[.,][0-9OoIl|]{2}"#)
 
     private static func hasMoney(_ line: String) -> Bool { groups(currency, line) != nil }
+
+    private static func isFareLine(_ line: String) -> Bool {
+        hasMoney(line) && !OfferParser.isIgnoredFareLine(line, allowingExtra: true)
+    }
 
     /// Valores em reais, com o acréscimo somado ("R$7,00 + 6,00" são 13,00), na mesma linha ou na de baixo.
     /// nil = há um valor ou acréscimo que não deu para ler por inteiro, e então nenhum é confiável.
@@ -98,18 +104,26 @@ enum LalamoveParser {
         var out: [Double] = []
         var afterValue = false
         for line in lines {
+            if OfferParser.isIgnoredFareLine(line, allowingExtra: true) {
+                afterValue = false
+                continue
+            }
             var rest = line
-            if hasMoney(line) {
+            if afterValue && line.hasPrefix("+") {
+                // Acréscimo na linha de baixo, com ou sem "R$".
+            } else if hasMoney(line) {
                 guard let value = take(money, from: &rest) else { return nil }
                 out.append(value)
-            } else if !afterValue || !line.hasPrefix("+") {
-                guard groups(loose, line) == nil else { return nil }
+            } else {
+                // Linha sem letra e com algarismo ("6 00", "6,0") é valor quebrado, não endereço nem texto da tela.
+                let broken = !line.contains(where: { $0.isLetter }) && line.contains(where: { $0.isNumber })
+                guard groups(loose, line) == nil, !broken else { return nil }
                 afterValue = false
                 continue
             }
             while let more = take(extra, from: &rest) { out[out.count - 1] += more }
-            // Sobrou algarismo ou "+": é um acréscimo mal lido, e o total sairia menor.
-            guard !rest.contains(where: { $0.isNumber || $0 == "+" }) else { return nil }
+            // Sobrou algarismo, "+" ou valor solto: é um acréscimo mal lido, e o total sairia menor.
+            guard !rest.contains(where: { $0.isNumber || $0 == "+" }), groups(loose, rest) == nil else { return nil }
             afterValue = true
         }
         return out.allSatisfy(OfferParser.fareRange.contains) ? out : nil
@@ -129,18 +143,25 @@ enum LalamoveParser {
     private static func detail(_ lines: [String], _ lower: [String], awayAt: Int) -> Screen {
         // O botão fica fixo embaixo. Sem ele, o pedido já foi aceito ou a tela está em transição.
         let screen = lower.joined(separator: " ").replacingOccurrences(of: "ç", with: "c")
-        guard ["deslize para aceitar", "comecar agora", "vamos comecar"].contains(where: screen.contains) else {
+        guard ["deslize para aceitar", "comecar agora"].contains(where: screen.contains) else {
             return .other("pedido da Lalamove sem o botão de aceite")
         }
         guard let near = groups(away, lines[awayAt]), let pickupKm = km(near[1], near[2]) else {
             return .other("pedido da Lalamove sem a distância da coleta")
         }
         // Um valor só, e abaixo do km da entrega. Dois valores diferentes: melhor não ler do que ler errado.
-        let trips = lines.indices.filter { $0 > awayAt && groups(onlyKm, lines[$0]) != nil }
-        guard trips.count == 1, let tripAt = trips.first, let trip = groups(onlyKm, lines[tripAt]),
-              let tripKm = km(trip[1], trip[2]), tripKm > 0 else {
+        let trips = lines.indices.compactMap { i -> (Int, [String])? in
+            guard i > awayAt, let g = groups(onlyKm, lines[i]) else { return nil }
+            return (i, g)
+        }
+        // Escala de mapa em metros ("200 m") não derruba um km de entrega lido; dois km, ou dois metros, derrubam.
+        let kmTrips = trips.filter { $0.1[2].lowercased() == "km" }
+        let chosen = kmTrips.isEmpty ? trips : kmTrips
+        guard chosen.count == 1, let trip = chosen.first,
+              let tripKm = km(trip.1[1], trip.1[2]), tripKm > 0 else {
             return .other("pedido da Lalamove sem o km da entrega")
         }
+        let tripAt = trip.0
         let below = Array(lines[(tripAt + 1)...])
         guard let values = fares(in: below), let fare = values.first,
               values.allSatisfy({ abs($0 - fare) < 0.005 }) else {
@@ -148,7 +169,7 @@ enum LalamoveParser {
         }
         let end = below.firstIndex { line in
             let text = line.lowercased()
-            return text.contains("completo fornecido") || text.contains("lalago") || hasMoney(line)
+            return text.contains("completo fornecido") || text.contains("lalago") || isFareLine(line)
         }
         let stops = addresses(Array(below[..<(end ?? below.count)]))
         guard stops.count <= 2 else { return .other("pedido da Lalamove com mais de duas paradas") }
@@ -204,7 +225,7 @@ enum LalamoveParser {
             let body = Array(lines[(start + 1)..<end])
             let services = body.indices.filter { body[$0].lowercased().contains("lalago") }
             guard let values = fares(in: body), values.count == 1, services.count == 1,
-                  let fareAt = body.firstIndex(where: hasMoney), fareAt > services[0],
+                  let fareAt = body.firstIndex(where: isFareLine), fareAt > services[0],
                   let header = groups(cardHeader, lines[start]), let away = km(header[1], header[2]) else { return nil }
             let names = body[..<services[0]].filter { line in
                 line.filter(\.isLetter).count >= 3 && !line.contains(where: \.isNumber)

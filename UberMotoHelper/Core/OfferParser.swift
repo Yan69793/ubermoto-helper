@@ -128,6 +128,15 @@ enum OfferParser {
                                               "ganhos", "hoje", "semana", "saldo", "/km", "/h", "por km", "por hora",
                                               "est."]   // "Est. de R$1,63/km" quebrado de linha não vira tarifa
 
+    /// Linha com palavra que não é tarifa ("Taxa", "Gorjeta", "Est. de R$/km"...). Na Lalamove, "+R$" pode ser
+    /// acréscimo da própria tarifa ("R$7,00 +R$6,00"), e aí não invalida a linha.
+    static func isIgnoredFareLine(_ line: String, allowingExtra: Bool = false) -> Bool {
+        let lower = line.lowercased()
+        return ignoredFareKeywords.contains { keyword in
+            !(allowingExtra && keyword == "+r$") && lower.contains(keyword)
+        }
+    }
+
     // R$ 12,50 | R$12.50 | R$ 1.234,50 | R$ 15
     private static let fareRegex = try! NSRegularExpression(
         pattern: #"R\s?\$\s*(\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+[.,]\d{1,2}|\d+)"#, options: [.caseInsensitive])

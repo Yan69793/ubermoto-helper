@@ -67,27 +67,38 @@ final class LalamoveParserTests: XCTestCase {
         XCTAssertEqual(offer.destinationAddress, "Rua Exemplo Gama, Leblon, Rio de Janeiro, RJ, Brasil")
         let gone = Self.startNow.filter { !["Vamos começar!", "Começar agora"].contains($0) }
         XCTAssertEqual(rejection(gone), "pedido da Lalamove sem o botão de aceite")
+        // O título "Vamos começar!" não é o botão: sem "Começar agora" a tela está em transição.
+        XCTAssertEqual(rejection(Self.startNow.filter { $0 != "Começar agora" }), "pedido da Lalamove sem o botão de aceite")
+        XCTAssertNotNil(OfferParser.parse(lines: Self.startNow.filter { $0 != "Vamos começar!" }))
     }
 
     /// Acréscimo soma, em uma ou duas linhas. Mal lido, derruba a leitura: o total sairia menor.
     func testExtraIsAddedOrTheReadingIsDropped() throws {
         func with(_ value: [String]) -> [String] { Self.startNow.flatMap { $0 == "R$7,00 + 6,00" ? value : [$0] } }
-        for value in [["R$7,00 + R$6,00"], ["R$7,00 +R$6,00"], ["R$7,00", "+ 6,00"], ["R$ 7,00+6,00"], ["R$5,00 + 6,00 + 2,00"]] {
+        for value in [["R$7,00 + R$6,00"], ["R$7,00 +R$6,00"], ["R$7,00", "+ 6,00"], ["R$7,00", "+ R$6,00"],
+                      ["R$ 7,00+6,00"], ["R$5,00 + 6,00 + 2,00"]] {
             XCTAssertEqual(try XCTUnwrap(OfferParser.parse(lines: with(value))).fare, 13, accuracy: 0.001, "\(value)")
         }
         for value in [["R$7,00 +"], ["R$7,00 + 6"], ["R$7,00 4 6,00"], ["R$7,00", "+ 6"], ["R$7,00 + 600"],
                       ["+ 6,00", "R$7,00"], ["R$7,00", "6,00"], ["R$7,00", "t 6,00"],
-                      ["R$7,00", "Recebido via crédito", "+ 6,00"]] {
+                      ["R$7,00", "Recebido via crédito", "+ 6,00"],
+                      ["R$7,00", "6,00."], ["R$7,00", "6,00,"], ["R$7,00", "6,OO"], ["R$7,00", "O,OO"],
+                      ["R$7,00", "6,00s"], ["R$7,00", "6,00 •"], ["R$7,00", "t 6,00."], ["R$7,00", "6,00)"],
+                      ["R$7,00", "6 00"], ["R$7,00", "6,0"], ["R$7,00", "600"],
+                      ["R$7,00 O,OO"], ["R$7,00 t O,OO"],
+                      ["Taxa R$ 5,00"], ["Gorjeta R$ 5,00"], ["Est. de R$2,50/km"], ["Ganhos hoje R$ 50,00"],
+                      ["Saldo R$ 50,00"], ["Promoção R$ 5,00"], ["Bônus R$ 5,00"]] {
             XCTAssertEqual(rejection(with(value)), "pedido da Lalamove sem valor único", "\(value)")
         }
     }
 
-    /// "6.7 km" sem o "k" não vira sete metros.
+    /// "6.7 km" sem o "k" não vira sete metros. Escala de mapa em metros não derruba o km da entrega.
     func testMetersNeedThreeDigits() {
-        for bad in ["6.7 m", "67 m", "9 m", "0900 m"] {
+        for bad in ["6.7 m", "67 m", "9 m", "0900 m", "900 M"] {
             XCTAssertEqual(rejection(Self.startNow.map { $0 == "900 m" ? bad : $0 }), "pedido da Lalamove sem o km da entrega", bad)
         }
         XCTAssertNotNil(rejection(Self.startNow.map { $0.replacingOccurrences(of: "~4.7 km", with: "~4.7 m") }))
+        XCTAssertEqual(try? XCTUnwrap(OfferParser.parse(lines: Self.detail + ["200 m"])).tripKm, 6.7)
     }
 
     func testListWithExtraAndNote() {
@@ -97,6 +108,10 @@ final class LalamoveParserTests: XCTestCase {
             .init(pickupKm: 4.7, fare: 13, pickupBairro: "Leblon", destinationBairro: "Leblon"),
             .init(pickupKm: 5.6, fare: 15.75, pickupBairro: "Ipanema", destinationBairro: "Laranjeiras"),
         ]))
+        let broken = ["(~4.7 km) Colete agora", "Normal", "Leblon", "Leblon", "LalaGo", "R$7,00", "6,00."] + Self.tabs
+        XCTAssertEqual(LalamoveParser.read(broken), .list([]))
+        let fee = ["(~4.7 km) Colete agora", "Normal", "Leblon", "Leblon", "LalaGo", "Taxa R$ 5,00"] + Self.tabs
+        XCTAssertEqual(LalamoveParser.read(fee), .list([]))
     }
 
     func testDetailMath() throws {
