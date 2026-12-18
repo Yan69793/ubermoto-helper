@@ -4,6 +4,8 @@ import Foundation
 ///   detalhe:   "Colete agora" / "Aprox. ~3 km de você" / "Agrupado" / "6.7 km" / bairro e rua da coleta
 ///              / bairro e rua da entrega / "Endereço completo fornecido após a partida" / "LalaGo" / "R$11,74"
 ///              / "Recebido via crédito" / "Deslize para aceitar o pedido"
+///              Outra forma, do mesmo dia: "900 m" no lugar do km, "R$7,00 + 6,00" e, no lugar do botão de deslizar,
+///              "8s" / "Vamos começar!" / "Seja o primeiro a começar" / "Começar agora"
 ///   lista:     "(~3 km) Colete agora" / "Agrupado" / bairro / bairro / "LalaGo" / "R$11,74", um cartão sob o outro
 ///   registros: "Em andamento" / "1.6 km" / "# <número>" / bairro / bairro / "R$10,80"
 /// Ao contrário da Uber, o valor fica EMBAIXO da distância, e nenhuma dessas telas mostra o tempo da entrega.
@@ -37,10 +39,13 @@ enum LalamoveParser {
     private static let cardHeader = try! NSRegularExpression(
         pattern: #"^[\s(~≈∼˜–—-]{0,4}(\d{1,3}(?:[.,]\d)?)\s*(km|m)\W{0,4}colete\s+agora"#, options: [.caseInsensitive])
     private static let onlyKm = try! NSRegularExpression(
-        pattern: #"^(\d{1,3}(?:[.,]\d)?)\s*km$"#, options: [.caseInsensitive])
+        pattern: #"^(\d{1,3}(?:[.,]\d)?)\s*(km|m)$"#, options: [.caseInsensitive])
+    private static let currency = try! NSRegularExpression(pattern: #"R\s?\$\s*\d"#, options: [.caseInsensitive])
     // Com centavos. Sem eles, "R$990" pode ser 9,90.
     private static let money = try! NSRegularExpression(
-        pattern: #"R\s?\$\s*(?:\d{1,3}(?:\.\d{3})+,|\d+[.,])\d{2}(?!\d)"#, options: [.caseInsensitive])
+        pattern: #"R\s?\$\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+[.,]\d{2})(?!\d)"#, options: [.caseInsensitive])
+    private static let extra = try! NSRegularExpression(
+        pattern: #"^\s*\+\s*(?:R\s?\$\s*)?(\d{1,3}(?:\.\d{3})+,\d{2}|\d+[.,]\d{2})(?!\d)"#, options: [.caseInsensitive])
     private static let orderNumber = try! NSRegularExpression(pattern: #"#\s*\d{12,}"#)
     private static let country = try! NSRegularExpression(pattern: #"Bras\S{0,3}$"#, options: [.caseInsensitive])
     private static let postalCode = try! NSRegularExpression(pattern: #"^\d{5}-?\d{3}$"#)
@@ -82,22 +87,49 @@ enum LalamoveParser {
         return WazeLink.hasHouseNumber(String(address[comma...]))
     }
 
-    /// Valores em reais. nil = há um valor sem centavos legíveis, e então nenhum é confiável.
+    /// Valor sem "R$" sozinho na linha: pedaço de "R$7,00 + 6,00" que o OCR separou.
+    private static let loose = try! NSRegularExpression(pattern: #"\d[.,]\d{2}$"#)
+
+    private static func hasMoney(_ line: String) -> Bool { groups(currency, line) != nil }
+
+    /// Valores em reais, com o acréscimo somado ("R$7,00 + 6,00" são 13,00), na mesma linha ou na de baixo.
+    /// nil = há um valor ou acréscimo que não deu para ler por inteiro, e então nenhum é confiável.
     private static func fares(in lines: [String]) -> [Double]? {
         var out: [Double] = []
+        var afterValue = false
         for line in lines {
-            guard let value = OfferParser.extractFare([line]) else { continue }
-            guard groups(money, line) != nil else { return nil }
-            out.append(value)
+            var rest = line
+            if hasMoney(line) {
+                guard let value = take(money, from: &rest) else { return nil }
+                out.append(value)
+            } else if !afterValue || !line.hasPrefix("+") {
+                guard groups(loose, line) == nil else { return nil }
+                afterValue = false
+                continue
+            }
+            while let more = take(extra, from: &rest) { out[out.count - 1] += more }
+            // Sobrou algarismo ou "+": é um acréscimo mal lido, e o total sairia menor.
+            guard !rest.contains(where: { $0.isNumber || $0 == "+" }) else { return nil }
+            afterValue = true
         }
-        return out
+        return out.allSatisfy(OfferParser.fareRange.contains) ? out : nil
+    }
+
+    /// Primeiro valor que casa. `text` fica só com o que vem depois dele.
+    private static func take(_ regex: NSRegularExpression, from text: inout String) -> Double? {
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let full = Range(match.range, in: text), let digits = Range(match.range(at: 1), in: text),
+              let value = OfferParser.number(String(text[digits])) else { return nil }
+        text = String(text[full.upperBound...])
+        return value
     }
 
     // MARK: - Detalhe
 
     private static func detail(_ lines: [String], _ lower: [String], awayAt: Int) -> Screen {
         // O botão fica fixo embaixo. Sem ele, o pedido já foi aceito ou a tela está em transição.
-        guard lower.joined(separator: " ").contains("deslize para aceitar") else {
+        let screen = lower.joined(separator: " ").replacingOccurrences(of: "ç", with: "c")
+        guard ["deslize para aceitar", "comecar agora", "vamos comecar"].contains(where: screen.contains) else {
             return .other("pedido da Lalamove sem o botão de aceite")
         }
         guard let near = groups(away, lines[awayAt]), let pickupKm = km(near[1], near[2]) else {
@@ -106,7 +138,7 @@ enum LalamoveParser {
         // Um valor só, e abaixo do km da entrega. Dois valores diferentes: melhor não ler do que ler errado.
         let trips = lines.indices.filter { $0 > awayAt && groups(onlyKm, lines[$0]) != nil }
         guard trips.count == 1, let tripAt = trips.first, let trip = groups(onlyKm, lines[tripAt]),
-              let tripKm = km(trip[1], "km"), tripKm > 0 else {
+              let tripKm = km(trip[1], trip[2]), tripKm > 0 else {
             return .other("pedido da Lalamove sem o km da entrega")
         }
         let below = Array(lines[(tripAt + 1)...])
@@ -116,7 +148,7 @@ enum LalamoveParser {
         }
         let end = below.firstIndex { line in
             let text = line.lowercased()
-            return text.contains("completo fornecido") || text.contains("lalago") || OfferParser.extractFare([line]) != nil
+            return text.contains("completo fornecido") || text.contains("lalago") || hasMoney(line)
         }
         let stops = addresses(Array(below[..<(end ?? below.count)]))
         guard stops.count <= 2 else { return .other("pedido da Lalamove com mais de duas paradas") }
@@ -172,7 +204,7 @@ enum LalamoveParser {
             let body = Array(lines[(start + 1)..<end])
             let services = body.indices.filter { body[$0].lowercased().contains("lalago") }
             guard let values = fares(in: body), values.count == 1, services.count == 1,
-                  let fareAt = body.firstIndex(where: { OfferParser.extractFare([$0]) != nil }), fareAt > services[0],
+                  let fareAt = body.firstIndex(where: hasMoney), fareAt > services[0],
                   let header = groups(cardHeader, lines[start]), let away = km(header[1], header[2]) else { return nil }
             let names = body[..<services[0]].filter { line in
                 line.filter(\.isLetter).count >= 3 && !line.contains(where: \.isNumber)
@@ -189,9 +221,13 @@ enum LalamoveParser {
 
     // MARK: - Apoio
 
+    /// Em metros só com três algarismos inteiros ("900 m"). "6.7 m" e "67 m" são "6.7 km" mal lido, e "10 m" pode ser
+    /// "10 km": coleta a menos de 100 m fica sem leitura, porque a conta errada seria pior.
     private static func km(_ value: String, _ unit: String) -> Double? {
         guard let n = OfferParser.number(value) else { return nil }
-        let result = unit.lowercased() == "m" ? n / 1_000 : n
+        let meters = unit.lowercased() == "m"
+        if meters, value.count != 3 || n < 100 || !value.allSatisfy(\.isNumber) { return nil }
+        let result = meters ? n / 1_000 : n
         return OfferParser.kmRange.contains(result) ? result : nil
     }
 

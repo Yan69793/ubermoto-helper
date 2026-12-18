@@ -15,6 +15,14 @@ final class LalamoveParserTests: XCTestCase {
                          "Endereço completo fornecido após a partida", "LalaGo", "R$11,74", "Recebido via crédito",
                          "Este pedido parece suspeito?", "Reportar pedido", "Deslize para aceitar o pedido"]
 
+    /// Segunda forma real, 18/12/2026 às 11:11: metros, valor com acréscimo e botão "Começar agora".
+    static let startNow = ["11:11", "64", "Colete agora", "Aprox. ~4.7 km de você", "Normal", "900 m",
+                           "Leblon", "Loja Exemplo Do Leblon, Rio De", "Janeiro, Brasil",
+                           "Leblon", "Rua Exemplo Gama, *** , Leblon, Rio de", "Janeiro , RJ, *****,***, Brasil",
+                           "Endereço completo fornecido após a partida", "LalaGo", "MOTO COM BAU OU BAG", "R$7,00 + 6,00",
+                           "Recebido via crédito", "Este pedido parece suspeito?", "8s", "Vamos começar!",
+                           "Seja o primeiro a começar", "Começar agora"]
+
     static let tabs = ["Fazer pedidos", "Registros", "Carteira", "Missão", "Meu perfil"]
 
     static let list = ["08:18", "89", "Entregando", "Início", "Em rota", "Acima de 50 km", "Outro", "Coleta em 10 km",
@@ -47,6 +55,48 @@ final class LalamoveParserTests: XCTestCase {
         XCTAssertEqual(offer.destinationAddress, "Rua Exemplo Beta, Centro, Rio de Janeiro, RJ, Brasil")
         XCTAssertEqual(RideTiming.bairro(in: offer.destinationAddress), "Centro")
         XCTAssertTrue(WazeLink.matchesStreetOnly(offer.destinationAddress ?? "", street: "Rua Exemplo Beta", city: "Rio de Janeiro"))
+    }
+
+    func testStartNowDetail() throws {
+        let offer = try XCTUnwrap(OfferParser.parse(lines: Self.startNow))
+        XCTAssertTrue(offer.isLalamove)
+        XCTAssertEqual(offer.fare, 13, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupKm, 4.7, accuracy: 0.001)
+        XCTAssertEqual(offer.tripKm, 0.9, accuracy: 0.001)
+        XCTAssertEqual(offer.pickupAddress, "Loja Exemplo Do Leblon, Rio De Janeiro, Brasil")
+        XCTAssertEqual(offer.destinationAddress, "Rua Exemplo Gama, Leblon, Rio de Janeiro, RJ, Brasil")
+        let gone = Self.startNow.filter { !["Vamos começar!", "Começar agora"].contains($0) }
+        XCTAssertEqual(rejection(gone), "pedido da Lalamove sem o botão de aceite")
+    }
+
+    /// Acréscimo soma, em uma ou duas linhas. Mal lido, derruba a leitura: o total sairia menor.
+    func testExtraIsAddedOrTheReadingIsDropped() throws {
+        func with(_ value: [String]) -> [String] { Self.startNow.flatMap { $0 == "R$7,00 + 6,00" ? value : [$0] } }
+        for value in [["R$7,00 + R$6,00"], ["R$7,00 +R$6,00"], ["R$7,00", "+ 6,00"], ["R$ 7,00+6,00"], ["R$5,00 + 6,00 + 2,00"]] {
+            XCTAssertEqual(try XCTUnwrap(OfferParser.parse(lines: with(value))).fare, 13, accuracy: 0.001, "\(value)")
+        }
+        for value in [["R$7,00 +"], ["R$7,00 + 6"], ["R$7,00 4 6,00"], ["R$7,00", "+ 6"], ["R$7,00 + 600"],
+                      ["+ 6,00", "R$7,00"], ["R$7,00", "6,00"], ["R$7,00", "t 6,00"],
+                      ["R$7,00", "Recebido via crédito", "+ 6,00"]] {
+            XCTAssertEqual(rejection(with(value)), "pedido da Lalamove sem valor único", "\(value)")
+        }
+    }
+
+    /// "6.7 km" sem o "k" não vira sete metros.
+    func testMetersNeedThreeDigits() {
+        for bad in ["6.7 m", "67 m", "9 m", "0900 m"] {
+            XCTAssertEqual(rejection(Self.startNow.map { $0 == "900 m" ? bad : $0 }), "pedido da Lalamove sem o km da entrega", bad)
+        }
+        XCTAssertNotNil(rejection(Self.startNow.map { $0.replacingOccurrences(of: "~4.7 km", with: "~4.7 m") }))
+    }
+
+    func testListWithExtraAndNote() {
+        let list = ["Coleta em 10 km", "(~4.7 km) Colete agora", "Normal", "Leblon", "Leblon", "LalaGo", "MOTO COM BAU OU BAG",
+                    "R$7,00 + 6,00", "(~5.6 km) Colete agora", "Normal", "Ipanema", "Laranjeiras", "LalaGo", "R$15,75"] + Self.tabs
+        XCTAssertEqual(LalamoveParser.read(list), .list([
+            .init(pickupKm: 4.7, fare: 13, pickupBairro: "Leblon", destinationBairro: "Leblon"),
+            .init(pickupKm: 5.6, fare: 15.75, pickupBairro: "Ipanema", destinationBairro: "Laranjeiras"),
+        ]))
     }
 
     func testDetailMath() throws {
