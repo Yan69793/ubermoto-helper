@@ -154,6 +154,7 @@ jobs:
           test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "$BUILD_NUMBER"
           plutil -extract UIBackgroundModes json -o - "$APP/Info.plist" | grep -q 'screen-capture'
           plutil -extract ITSAppUsesNonExemptEncryption raw "$APP/Info.plist" | grep -qx 'false'
+          test "$(plutil -extract UIDeviceFamily json -o - "$APP/Info.plist" | tr -d ' \n')" = "[1]"
           test -f "$APP/PrivacyInfo.xcprivacy"
           plutil -lint "$APP/PrivacyInfo.xcprivacy"
           tar -czf build/archive.tgz -C build UberMotoHelper.xcarchive
