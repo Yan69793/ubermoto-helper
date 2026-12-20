@@ -9,13 +9,19 @@ on:
   pull_request:
     paths-ignore: ["**.md"]
   workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Depois dos testes, enviar ao TestFlight (exige a conta paga e os segredos do ambiente testflight)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  # O envio ao TestFlight tem grupo próprio: um disparo comum na mesma branch não o interrompe.
+  group: ios-${{ github.ref }}${{ inputs.testflight && '-testflight' || '' }}
+  cancel-in-progress: ${{ !inputs.testflight }}
 
 jobs:
   build-test:
@@ -97,3 +103,122 @@ jobs:
           path: build/Tests.xcresult
           retention-days: 7
           if-no-files-found: ignore
+
+  # Envio ao TestFlight. Só roda por disparo manual com testflight=true e depois dos testes verdes.
+  # O repositório é público: o pacote é montado aqui, numa máquina sem segredo nenhum (é onde roda o
+  # Homebrew), e enviado por outra, que só usa o xcodebuild da Apple.
+  arquivar:
+    needs: build-test
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Selecionar Xcode 27
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            echo "::error::Xcode 27 não está instalado nesta imagem."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      # Sem assinatura aqui: a assinatura de desenvolvimento pediria um aparelho registrado na conta.
+      # Quem assina é o passo de envio, com o certificado de distribuição gerenciado pela Apple.
+      - name: Arquivar
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project UberMotoHelper.xcodeproj \
+            -scheme UberMotoHelper \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/UberMotoHelper.xcarchive \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Conferir o pacote antes de enviar
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          APP=build/UberMotoHelper.xcarchive/Products/Applications/UberMotoHelper.app
+          plutil -p "$APP/Info.plist" | grep -E 'CFBundleVersion|CFBundleShortVersionString|CFBundleIdentifier'
+          test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "$BUILD_NUMBER"
+          plutil -extract UIBackgroundModes json -o - "$APP/Info.plist" | grep -q 'screen-capture'
+          plutil -extract ITSAppUsesNonExemptEncryption raw "$APP/Info.plist" | grep -qx 'false'
+          test -f "$APP/PrivacyInfo.xcprivacy"
+          plutil -lint "$APP/PrivacyInfo.xcprivacy"
+          tar -czf build/archive.tgz -C build UberMotoHelper.xcarchive
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-testflight
+          path: build/archive.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  # O ambiente "testflight" precisa existir antes, restrito à branch de envio e com aprovação do dono.
+  # Se não existir, o GitHub o cria sem proteção.
+  testflight:
+    needs: arquivar
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    runs-on: xcode-27
+    timeout-minutes: 30
+    environment: testflight
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: archive-testflight
+          path: build
+
+      - name: Preparar
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then
+            echo "::error::Xcode 27 não está instalado nesta imagem."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          tar -xzf build/archive.tgz -C build
+
+      - name: Assinar e enviar ao TestFlight
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for NOME in ASC_KEY_P8 ASC_KEY_ID ASC_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!NOME:-}" ]; then
+              echo "::error::Falta o segredo $NOME no ambiente testflight."
+              exit 1
+            fi
+          done
+          KEY="$RUNNER_TEMP/asc_key.p8"
+          trap 'rm -f "$KEY"' EXIT
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$KEY")
+          OPT="$RUNNER_TEMP/export.plist"
+          plutil -create xml1 "$OPT"
+          plutil -insert method -string app-store-connect "$OPT"
+          plutil -insert destination -string upload "$OPT"
+          plutil -insert signingStyle -string automatic "$OPT"
+          plutil -insert teamID -string "$APPLE_TEAM_ID" "$OPT"
+          plutil -insert testFlightInternalTestingOnly -bool true "$OPT"
+          plutil -insert manageAppVersionAndBuildNumber -bool false "$OPT"
+          xcodebuild -exportArchive \
+            -archivePath build/UberMotoHelper.xcarchive \
+            -exportOptionsPlist "$OPT" \
+            -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$KEY" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
