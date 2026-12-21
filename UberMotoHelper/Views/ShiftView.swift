@@ -81,12 +81,15 @@ struct ShiftView: View {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
                         let today = samples.filter { Calendar.current.isDate($0.trip.date, inSameDayAs: tick.date) }
                         let gross = ShiftStats(today, cost: cost).gross
-                        LabeledContent("Hoje, desde 0h", value: gross.brl)
-                        if target > 0 {
-                            ProgressView(value: min(max(0, gross), target), total: target)
-                            LabeledContent("Faltam", value: max(0, target - gross).brl)
+                        // Uma pilha à esquerda: sem ela a List centraliza as linhas que vêm do DayReference.
+                        VStack(alignment: .leading, spacing: 6) {
+                            LabeledContent("Hoje, desde 0h", value: gross.brl)
+                            if target > 0 {
+                                ProgressView(value: min(max(0, gross), target), total: target)
+                                LabeledContent("Faltam", value: max(0, target - gross).brl)
+                            }
+                            DayReference(sessions: paceSessions, now: tick.date)
                         }
-                        DayReference(sessions: paceSessions, now: tick.date)
                     }
                 }
             }
@@ -416,23 +419,27 @@ private struct DayReference: View {
         let history = WorkPace.todayReference(sessions: sessions, now: now, calendar: cal)
         let otherGroup: WorkPace.DayGroup = history.group == .monToThu ? .friToSun : .monToThu
         let other = WorkPace.todayReference(sessions: sessions, now: now, calendar: cal, group: otherGroup)
-        LabeledContent("Turno de \(dayName), \(history.group.label)",
-                       value: shift.grossPerHour.map { "\($0.brl)/h" } ?? "sem viagem")
-        if shift.hours > 0 {
-            Text("\(shift.gross.brl) em \(shift.hours.br(1)) h de sessão neste turno.").font(.caption)
-        }
-        if let rate = history.grossPerHour {
-            LabeledContent("Histórico de \(history.group.label)", value: "\(rate.brl)/h")
-            if let best = history.best, let bestRate = best.grossPerHour {
-                LabeledContent("Melhor faixa de \(history.group.label)", value: "\(best.label), \(bestRate.brl)/h")
-                    .bold()
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Turno de \(dayName), \(history.group.label)",
+                           value: shift.grossPerHour.map { "\($0.brl)/h" } ?? "sem viagem")
+            if shift.hours > 0 {
+                Text("\(shift.gross.brl) em \(shift.hours.br(1)) h de sessão neste turno.").font(.caption)
             }
-            if let otherRate = other.grossPerHour {
-                LabeledContent("Contra \(otherGroup.label)", value: "\(otherRate.brl)/h")
+            if let rate = history.grossPerHour {
+                LabeledContent("Histórico de \(history.group.label)", value: "\(rate.brl)/h")
+                if let best = history.best, let bestRate = best.grossPerHour {
+                    LabeledContent("Melhor faixa de \(history.group.label)", value: "\(best.label), \(bestRate.brl)/h")
+                        .bold()
+                }
+                if let otherRate = other.grossPerHour {
+                    LabeledContent("Contra \(otherGroup.label)", value: "\(otherRate.brl)/h")
+                }
             }
+            Text("O turno segue o dia de trabalho, que vira às 5h, então viagens entre 0h e 5h contam no dia anterior, diferente da linha Hoje, desde 0h. Em dia forte vale esticar o turno, em dia fraco vale encerrar cedo. Histórico dos \(WorkPace.windowDays) dias antes deste turno.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        Text("O turno segue o dia de trabalho, que vira às 5h, então viagens entre 0h e 5h contam no dia anterior, diferente da linha Hoje, desde 0h. Em dia forte vale esticar o turno, em dia fraco vale encerrar cedo. Histórico dos \(WorkPace.windowDays) dias antes deste turno.")
-            .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
