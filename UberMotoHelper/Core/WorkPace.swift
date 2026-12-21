@@ -36,7 +36,7 @@ enum WorkPace {
             }
         }
 
-        /// `weekday` do calendário gregoriano, 1 = domingo e 7 = sábado.
+        /// `weekday` do Foundation, 1 = domingo e 7 = sábado em qualquer calendário e qualquer `firstWeekday`.
         func contains(weekday: Int) -> Bool {
             switch self {
             case .all: true
@@ -142,24 +142,57 @@ enum WorkPace {
         return calendar.startOfDay(for: shifted)
     }
 
-    /// Mês do dia lógico de `now`, com as sessões cujo início cai nele. Viagens depois de `now` ficam fora.
-    static func month(trips: [TripFigure], now: Date, calendar: Calendar) -> MonthPace {
-        let ref = logicalDay(now, calendar: calendar)
-        let inMonth = sessions(trips.filter { $0.date <= now }).filter {
-            calendar.isDate(logicalDay($0.start, calendar: calendar), equalTo: ref, toGranularity: .month)
+    /// Recorta as sessões em `now` e tira as viagens posteriores. Dá o mesmo que reagrupar só as viagens até
+    /// `now`, porque cada sessão depende só das viagens anteriores. Permite agrupar uma vez e reaproveitar.
+    static func clipped(_ sessions: [Session], at now: Date) -> [Session] {
+        sessions.compactMap { session in
+            guard session.start <= now else { return nil }
+            guard session.lastTripStart > now else { return session }
+            let keep = session.tripStarts.prefix { $0 <= now }.count
+            var cut = session
+            cut.tripStarts = Array(session.tripStarts.prefix(keep))
+            cut.tripFares = Array(session.tripFares.prefix(keep))
+            cut.lastTripStart = cut.tripStarts.last ?? session.start
+            cut.trips = keep
+            cut.gross = cut.tripFares.reduce(0, +)
+            return cut
         }
+    }
+
+    /// Soma das sessões cujo dia lógico de início satisfaz `belongs`.
+    private static func pace(_ sessions: [Session], calendar: Calendar, where belongs: (Date) -> Bool) -> MonthPace {
+        let picked = sessions.filter { belongs(logicalDay($0.start, calendar: calendar)) }
         var pace = MonthPace()
-        pace.days = Set(inMonth.map { logicalDay($0.start, calendar: calendar) }).count
-        pace.hours = inMonth.reduce(0) { $0 + $1.hours }
-        pace.gross = inMonth.reduce(0) { $0 + $1.gross }
-        pace.trips = inMonth.reduce(0) { $0 + $1.trips }
+        pace.days = Set(picked.map { logicalDay($0.start, calendar: calendar) }).count
+        pace.hours = picked.reduce(0) { $0 + $1.hours }
+        pace.gross = picked.reduce(0) { $0 + $1.gross }
+        pace.trips = picked.reduce(0) { $0 + $1.trips }
         return pace
+    }
+
+    /// Mês do dia lógico de `now`, com as sessões cujo início cai nele. Viagens depois de `now` ficam fora.
+    /// `sessions` é a saída de `sessions(_:)`, calculada uma vez.
+    static func month(sessions: [Session], now: Date, calendar: Calendar) -> MonthPace {
+        let ref = logicalDay(now, calendar: calendar)
+        return pace(clipped(sessions, at: now), calendar: calendar) {
+            calendar.isDate($0, equalTo: ref, toGranularity: .month)
+        }
+    }
+
+    static func month(trips: [TripFigure], now: Date, calendar: Calendar) -> MonthPace {
+        month(sessions: sessions(trips), now: now, calendar: calendar)
+    }
+
+    /// O turno do dia lógico de `now` até agora (a madrugada até `dayStartHour` conta no dia anterior).
+    static func today(sessions: [Session], now: Date, calendar: Calendar) -> MonthPace {
+        let ref = logicalDay(now, calendar: calendar)
+        return pace(clipped(sessions, at: now), calendar: calendar) { $0 == ref }
     }
 
     /// Faixas horárias nas sessões que começam nos `windowDays` dias antes de `now`, só as do `group`
     /// pelo dia lógico do início. Horas repartidas pelo relógio, bruto pela hora de início de cada viagem.
     /// Viagens depois de `now` ficam fora.
-    static func bands(trips: [TripFigure], now: Date, calendar: Calendar, group: DayGroup = .all) -> BandReport {
+    static func bands(sessions all: [Session], now: Date, calendar: Calendar, group: DayGroup = .all) -> BandReport {
         let start = calendar.date(byAdding: .day, value: -windowDays, to: now) ?? now
         var report = BandReport(
             window: DateInterval(start: min(start, now), end: now),
@@ -170,7 +203,7 @@ enum WorkPace {
             let hour = calendar.component(.hour, from: date)
             return bandEdges.dropFirst().firstIndex { hour < $0 }.map { $0 - 1 } ?? report.bands.count - 1
         }
-        for session in sessions(trips.filter { $0.date <= now }) where session.start >= start && session.start < now
+        for session in clipped(all, at: now) where session.start >= start && session.start < now
             && group.contains(weekday: calendar.component(.weekday, from: logicalDay(session.start, calendar: calendar))) {
             report.sessions += 1
             for (date, fare) in zip(session.tripStarts, session.tripFares) {
@@ -189,18 +222,34 @@ enum WorkPace {
         return report
     }
 
-    /// R$/h histórico (janela de `windowDays` dias) do grupo do dia lógico de `now`, para comparar com o dia.
-    static func todayReference(trips: [TripFigure], now: Date, calendar: Calendar) -> BandReport {
-        bands(trips: trips, now: now, calendar: calendar, group: DayGroup.of(now, calendar: calendar))
+    static func bands(trips: [TripFigure], now: Date, calendar: Calendar, group: DayGroup = .all) -> BandReport {
+        bands(sessions: sessions(trips), now: now, calendar: calendar, group: group)
     }
 
-    /// Quanto falta para a meta bruta do mês e quantas horas isso pede.
-    /// nil sem meta (0, negativa ou inválida), com a meta batida ou sem histórico na janela.
-    static func plan(goal: Double, trips: [TripFigure], now: Date, calendar: Calendar) -> Plan? {
-        guard goal.isFinite, goal > 0 else { return nil }
-        let remaining = goal - month(trips: trips, now: now, calendar: calendar).gross
+    /// Início do dia lógico de `now` (às `dayStartHour` horas).
+    static func dayStart(_ now: Date, calendar: Calendar) -> Date {
+        calendar.date(byAdding: .hour, value: dayStartHour, to: logicalDay(now, calendar: calendar)) ?? now
+    }
+
+    /// Histórico do grupo do dia lógico de `now`, nos `windowDays` dias antes do início desse dia lógico.
+    /// O turno de hoje fica fora, para comparar o dia com o histórico sem contar ele mesmo.
+    /// `group` do relatório diz qual grupo é o de hoje.
+    static func todayReference(sessions: [Session], now: Date, calendar: Calendar, group: DayGroup? = nil) -> BandReport {
+        bands(sessions: sessions, now: dayStart(now, calendar: calendar), calendar: calendar,
+              group: group ?? DayGroup.of(now, calendar: calendar))
+    }
+
+    static func todayReference(trips: [TripFigure], now: Date, calendar: Calendar) -> BandReport {
+        todayReference(sessions: sessions(trips), now: now, calendar: calendar)
+    }
+
+    /// Quanto falta para a meta bruta do mês e quantas horas isso pede, a partir do mês e da janela inteira
+    /// (`report` sem grupo) já calculados. nil sem meta (0, negativa ou inválida), com a meta batida ou sem
+    /// histórico na janela.
+    static func plan(goal: Double, month: MonthPace, report: BandReport, now: Date, calendar: Calendar) -> Plan? {
+        guard goal.isFinite, goal > 0, report.group == .all else { return nil }
+        let remaining = goal - month.gross
         guard remaining > 0 else { return nil }
-        let report = bands(trips: trips, now: now, calendar: calendar)
         guard let average = report.grossPerHour, average > 0 else { return nil }
         let ref = logicalDay(now, calendar: calendar)
         guard let daysInMonth = calendar.range(of: .day, in: .month, for: ref)?.count else { return nil }
@@ -209,5 +258,11 @@ enum WorkPace {
         let best = report.best
         return Plan(remaining: remaining, daysLeft: daysLeft, hoursAtAverage: remaining / average,
                     best: best, hoursAtBest: best?.grossPerHour.map { remaining / $0 })
+    }
+
+    static func plan(goal: Double, trips: [TripFigure], now: Date, calendar: Calendar) -> Plan? {
+        let all = sessions(trips)
+        return plan(goal: goal, month: month(sessions: all, now: now, calendar: calendar),
+                    report: bands(sessions: all, now: now, calendar: calendar), now: now, calendar: calendar)
     }
 }

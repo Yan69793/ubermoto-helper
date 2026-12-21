@@ -25,6 +25,8 @@ struct ShiftView: View {
     }
 
     var body: some View {
+        // Agrupa as viagens uma vez por atualização do histórico. Os relógios de 60 s só recortam e somam.
+        let paceSessions = WorkPace.sessions(records.map(\.figure))
         NavigationStack {
             List {
                 if let shifts {
@@ -68,7 +70,7 @@ struct ShiftView: View {
                 } footer: {
                     Text("Só entram viagens concluídas importadas no Histórico. Importar depois atualiza os turnos pelo horário de início de cada viagem.")
                 }
-                MonthPaceSection(trips: records.map(\.figure))
+                MonthPaceSection(sessions: paceSessions)
                 MonthSummary(samples: samples)
                 Section("Meta bruta diária") {
                     HStack {
@@ -84,7 +86,7 @@ struct ShiftView: View {
                             ProgressView(value: min(max(0, gross), target), total: target)
                             LabeledContent("Faltam", value: max(0, target - gross).brl)
                         }
-                        DayReference(trips: records.map(\.figure), now: tick.date)
+                        DayReference(sessions: paceSessions, now: tick.date)
                     }
                 }
             }
@@ -312,7 +314,7 @@ private struct NeighborhoodMap: View {
 
 /// Horas, R$/h por faixa e quanto falta para a meta bruta do mês. Regras em Core/WorkPace.swift.
 private struct MonthPaceSection: View {
-    let trips: [TripFigure]
+    let sessions: [WorkPace.Session]
     /// 0 = sem meta, como a meta diária. Vazio, negativo ou inválido volta a 0.
     @AppStorage("monthGrossGoal") private var goal = 0.0
     /// Só filtra a lista de faixas. O plano da meta usa sempre a janela inteira.
@@ -336,9 +338,9 @@ private struct MonthPaceSection: View {
             }
             TimelineView(.periodic(from: .now, by: 60)) { tick in
                 let cal = Calendar.current
-                let month = WorkPace.month(trips: trips, now: tick.date, calendar: cal)
-                let report = WorkPace.bands(trips: trips, now: tick.date, calendar: cal)
-                let filtered = group == .all ? report : WorkPace.bands(trips: trips, now: tick.date, calendar: cal, group: group)
+                let month = WorkPace.month(sessions: sessions, now: tick.date, calendar: cal)
+                let report = WorkPace.bands(sessions: sessions, now: tick.date, calendar: cal)
+                let filtered = group == .all ? report : WorkPace.bands(sessions: sessions, now: tick.date, calendar: cal, group: group)
                 let validGoal = goal.isFinite && goal > 0 ? goal : 0
                 VStack(alignment: .leading, spacing: 6) {
                     LabeledContent("Bruto do mês, por dia de trabalho", value: month.gross.brl)
@@ -350,7 +352,7 @@ private struct MonthPaceSection: View {
                         LabeledContent("Bruto por hora no mês", value: "\(rate.brl)/h")
                     }
                     if validGoal > 0 {
-                        if let plan = WorkPace.plan(goal: validGoal, trips: trips, now: tick.date, calendar: cal) {
+                        if let plan = WorkPace.plan(goal: validGoal, month: month, report: report, now: tick.date, calendar: cal) {
                             ProgressView(value: min(max(0, month.gross), validGoal), total: validGoal)
                             LabeledContent("Faltam", value: plan.remaining.brl)
                             if let average = report.grossPerHour {
@@ -371,7 +373,7 @@ private struct MonthPaceSection: View {
                         ForEach(WorkPace.DayGroup.allCases) { g in Text(g.label).tag(g) }
                     }.pickerStyle(.segmented)
                     if let rate = filtered.grossPerHour {
-                        LabeledContent("\(group.label), \(filtered.sessions) sessões", value: "\(rate.brl)/h em \(filtered.hours.br(1)) h")
+                        LabeledContent("\(group.label), \(filtered.sessions) \(filtered.sessions == 1 ? "sessão" : "sessões")", value: "\(rate.brl)/h em \(filtered.hours.br(1)) h")
                     } else {
                         Text("Sem sessões de \(group.label) na janela.")
                     }
@@ -395,24 +397,42 @@ private struct MonthPaceSection: View {
     }
 }
 
-/// R$/h histórico do grupo do dia lógico de hoje (Seg a Qui ou Sex a Dom) contra o do outro grupo.
+/// Turno do dia lógico de hoje contra o histórico do grupo dele (R$/h e melhor faixa) e o do outro grupo.
 private struct DayReference: View {
-    let trips: [TripFigure]
+    let sessions: [WorkPace.Session]
     let now: Date
 
+    private var calendar: Calendar {
+        var c = Calendar.current
+        c.locale = Locale(identifier: "pt_BR")
+        return c
+    }
+
     var body: some View {
-        let cal = Calendar.current
-        let today = WorkPace.todayReference(trips: trips, now: now, calendar: cal)
-        let otherGroup: WorkPace.DayGroup = today.group == .monToThu ? .friToSun : .monToThu
-        let other = WorkPace.bands(trips: trips, now: now, calendar: cal, group: otherGroup)
-        if let rate = today.grossPerHour {
-            LabeledContent("Histórico de \(today.group.label)", value: "\(rate.brl)/h")
+        let cal = calendar
+        let day = WorkPace.logicalDay(now, calendar: cal)
+        let dayName = cal.weekdaySymbols[cal.component(.weekday, from: day) - 1]
+        let shift = WorkPace.today(sessions: sessions, now: now, calendar: cal)
+        let history = WorkPace.todayReference(sessions: sessions, now: now, calendar: cal)
+        let otherGroup: WorkPace.DayGroup = history.group == .monToThu ? .friToSun : .monToThu
+        let other = WorkPace.todayReference(sessions: sessions, now: now, calendar: cal, group: otherGroup)
+        LabeledContent("Turno de \(dayName), \(history.group.label)",
+                       value: shift.grossPerHour.map { "\($0.brl)/h" } ?? "sem viagem")
+        if shift.hours > 0 {
+            Text("\(shift.gross.brl) em \(shift.hours.br(1)) h de sessão neste turno.").font(.caption)
+        }
+        if let rate = history.grossPerHour {
+            LabeledContent("Histórico de \(history.group.label)", value: "\(rate.brl)/h")
+            if let best = history.best, let bestRate = best.grossPerHour {
+                LabeledContent("Melhor faixa de \(history.group.label)", value: "\(best.label), \(bestRate.brl)/h")
+                    .bold()
+            }
             if let otherRate = other.grossPerHour {
                 LabeledContent("Contra \(otherGroup.label)", value: "\(otherRate.brl)/h")
             }
-            Text("Em dia forte vale esticar o turno, em dia fraco vale encerrar cedo. Bruto por hora em sessão nos últimos \(WorkPace.windowDays) dias, pelo dia de trabalho que vira às 5h.")
-                .font(.caption)
         }
+        Text("O turno segue o dia de trabalho, que vira às 5h, então viagens entre 0h e 5h contam no dia anterior, diferente da linha Hoje, desde 0h. Em dia forte vale esticar o turno, em dia fraco vale encerrar cedo. Histórico dos \(WorkPace.windowDays) dias antes deste turno.")
+            .font(.caption)
     }
 }
 

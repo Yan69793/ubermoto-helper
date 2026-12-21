@@ -166,4 +166,47 @@ final class WorkPaceTests: XCTestCase {
         XCTAssertEqual(saturday.group, .friToSun)
         XCTAssertEqual(saturday.sessions, 2)
     }
+
+    // MARK: v2.1, sessões agrupadas uma vez e turno de hoje
+
+    func testClippedSessionsMatchRegroupingTripsUpToNow() {
+        let trips = base + [trip(at(12, 15, 18), 10), trip(at(12, 15, 18, 40), 12), trip(at(12, 21, 4, 50), 20),
+                            trip(at(12, 21, 5, 20), 20)]
+        let all = WorkPace.sessions(trips)
+        for t in trips.map(\.date) {
+            for now in [t, t.addingTimeInterval(-60), t.addingTimeInterval(7 * 60)] {
+                XCTAssertEqual(WorkPace.clipped(all, at: now), WorkPace.sessions(trips.filter { $0.date <= now }), "\(now)")
+            }
+        }
+        let now = at(12, 21, 12)
+        XCTAssertEqual(WorkPace.month(sessions: all, now: now, calendar: cal), WorkPace.month(trips: trips, now: now, calendar: cal))
+        XCTAssertEqual(WorkPace.bands(sessions: all, now: now, calendar: cal, group: .friToSun),
+                       WorkPace.bands(trips: trips, now: now, calendar: cal, group: .friToSun))
+        let month = WorkPace.month(sessions: all, now: now, calendar: cal)
+        let report = WorkPace.bands(sessions: all, now: now, calendar: cal)
+        XCTAssertEqual(WorkPace.plan(goal: 900, month: month, report: report, now: now, calendar: cal),
+                       WorkPace.plan(goal: 900, trips: trips, now: now, calendar: cal))
+        let grouped = WorkPace.bands(sessions: all, now: now, calendar: cal, group: .monToThu)
+        XCTAssertNil(WorkPace.plan(goal: 900, month: month, report: grouped, now: now, calendar: cal),
+                     "o plano só aceita a janela inteira")
+    }
+
+    func testTodayFollowsLogicalDayAndReferenceExcludesIt() {
+        // Domingo 20/12 tem a sessão de 17h. Segunda 21/12 03h ainda é domingo, e a viagem das 02h entra no turno.
+        let trips = base + [trip(at(12, 21, 2), 25)]
+        let now = at(12, 21, 3)
+        let shift = WorkPace.today(sessions: WorkPace.sessions(trips), now: now, calendar: cal)
+        XCTAssertEqual(shift.trips, 6)
+        XCTAssertEqual(shift.gross, 175, accuracy: 1e-9)
+        XCTAssertEqual(shift.hours, 3.25, accuracy: 1e-9)
+        let ref = WorkPace.todayReference(trips: trips, now: now, calendar: cal)
+        XCTAssertEqual(ref.group, .friToSun)
+        XCTAssertEqual(ref.window.end, at(12, 20, 5), "o histórico termina no início do turno de domingo")
+        XCTAssertEqual(ref.sessions, 1, "só o sábado entra, o domingo é o próprio turno")
+        XCTAssertEqual(ref.best?.startHour, 10)
+        XCTAssertEqual(ref.best?.grossPerHour ?? 0, 30, accuracy: 1e-9)
+        let other = WorkPace.todayReference(sessions: WorkPace.sessions(trips), now: now, calendar: cal, group: .monToThu)
+        XCTAssertEqual(other.sessions, 0)
+        XCTAssertNil(other.grossPerHour)
+    }
 }
