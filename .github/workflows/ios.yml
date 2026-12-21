@@ -72,6 +72,7 @@ jobs:
             -scheme UberMotoHelper \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -resultBundlePath build/Tests.xcresult \
+            -collect-test-diagnostics never \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build para iPhone sem assinatura
