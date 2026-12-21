@@ -39,6 +39,7 @@ let package = Package(
                 "HomoglyphsTests.swift",
                 "DriverLimitsTests.swift",
                 "LalamoveParserTests.swift",
+                "WorkPaceTests.swift",
             ]
         ),
     ]

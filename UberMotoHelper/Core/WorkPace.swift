@@ -1,0 +1,173 @@
+import Foundation
+
+/// Ritmo de trabalho medido só pelas viagens concluídas (v1). Não usa ofertas nem turnos.
+///
+/// Regras, as mesmas de `ferramentas/porte_ritmo.py`, que confere o gabarito com o histórico real:
+/// - Só viagens de `minFare` ou mais. Abaixo disso o portal registra cancelamento e taxa.
+/// - Cada viagem ocupa [início, início + `tail`]. A seguinte entra na mesma sessão se começa até
+///   `joinGap` depois do fim da anterior (início dela + `tail`). Passou disso, abre sessão nova.
+/// - Horas e bruto pertencem ao mês pelo dia lógico do início da sessão (início menos `dayStartHour`),
+///   para a madrugada da virada do mês não pôr as horas num mês e o valor no outro.
+/// - O R$/h é bruto e teto: espera sem corrida fora das sessões não entra.
+///
+/// Toda função que depende de dia, hora ou mês recebe o `Calendar`. `sessions` só usa tempo absoluto.
+enum WorkPace {
+    static let minFare = 5.0
+    static let tail: TimeInterval = 15 * 60
+    static let joinGap: TimeInterval = 45 * 60
+    static let dayStartHour = 5
+    static let windowDays = 56
+    static let minBandHours = 3.0
+    /// Limites das faixas horárias, em horas do relógio local.
+    static let bandEdges = [0, 3, 6, 10, 17, 21, 24]
+
+    struct Session: Equatable, Sendable {
+        var start: Date
+        var lastTripStart: Date
+        var gross: Double
+        var trips: Int
+        var tripStarts: [Date]
+        var tripFares: [Double]
+
+        var end: Date { lastTripStart.addingTimeInterval(WorkPace.tail) }
+        var hours: Double { end.timeIntervalSince(start) / 3600 }
+    }
+
+    struct MonthPace: Equatable, Sendable {
+        var days = 0
+        var hours = 0.0
+        var gross = 0.0
+        var trips = 0
+        var hoursPerDay: Double? { days > 0 ? hours / Double(days) : nil }
+        var grossPerHour: Double? { hours > 0 ? gross / hours : nil }
+    }
+
+    struct Band: Equatable, Sendable, Identifiable {
+        var startHour: Int
+        var endHour: Int
+        var hours = 0.0
+        var gross = 0.0
+        var trips = 0
+        var id: Int { startHour }
+        var width: Double { Double(endHour - startHour) }
+        var grossPerHour: Double? { hours > 0 ? gross / hours : nil }
+        /// Menos de `minBandHours` horas medidas: aparece, mas não pode ser a melhor faixa.
+        var isSmallSample: Bool { hours < WorkPace.minBandHours }
+        var label: String { String(format: "%02dh a %02dh", startHour, endHour) }
+    }
+
+    struct BandReport: Equatable, Sendable {
+        /// Sessões que começam em [start, end). end é o agora.
+        var window: DateInterval
+        var sessions = 0
+        var bands: [Band]
+        var hours: Double { bands.reduce(0) { $0 + $1.hours } }
+        var gross: Double { bands.reduce(0) { $0 + $1.gross } }
+        var grossPerHour: Double? { hours > 0 ? gross / hours : nil }
+        var best: Band? {
+            bands.filter { !$0.isSmallSample && $0.grossPerHour != nil }
+                .max { ($0.grossPerHour ?? 0) < ($1.grossPerHour ?? 0) }
+        }
+    }
+
+    struct Plan: Equatable, Sendable {
+        var remaining: Double
+        var daysLeft: Int
+        var hoursAtAverage: Double
+        var best: Band?
+        var hoursAtBest: Double?
+        var hoursPerDayAtAverage: Double { hoursAtAverage / Double(daysLeft) }
+        var hoursPerDayAtBest: Double? { hoursAtBest.map { $0 / Double(daysLeft) } }
+        /// As horas por dia na melhor faixa cabem na largura dela.
+        var fitsInBestBand: Bool? {
+            guard let perDay = hoursPerDayAtBest, let best else { return nil }
+            return perDay <= best.width
+        }
+    }
+
+    /// Agrupa as viagens em sessões, em ordem de início.
+    static func sessions(_ trips: [TripFigure]) -> [Session] {
+        var out: [Session] = []
+        for trip in trips.filter({ $0.fare >= minFare && $0.fare.isFinite }).sorted(by: { $0.date < $1.date }) {
+            if var last = out.last, trip.date.timeIntervalSince(last.end) <= joinGap {
+                last.lastTripStart = trip.date
+                last.gross += trip.fare
+                last.trips += 1
+                last.tripStarts.append(trip.date)
+                last.tripFares.append(trip.fare)
+                out[out.count - 1] = last
+            } else {
+                out.append(Session(start: trip.date, lastTripStart: trip.date, gross: trip.fare, trips: 1,
+                                   tripStarts: [trip.date], tripFares: [trip.fare]))
+            }
+        }
+        return out
+    }
+
+    /// Dia de trabalho: o que começa antes das `dayStartHour` horas conta para o dia anterior.
+    static func logicalDay(_ date: Date, calendar: Calendar) -> Date {
+        let shifted = calendar.date(byAdding: .hour, value: -dayStartHour, to: date) ?? date
+        return calendar.startOfDay(for: shifted)
+    }
+
+    /// Mês do dia lógico de `now`, com as sessões cujo início cai nele. Viagens depois de `now` ficam fora.
+    static func month(trips: [TripFigure], now: Date, calendar: Calendar) -> MonthPace {
+        let ref = logicalDay(now, calendar: calendar)
+        let inMonth = sessions(trips.filter { $0.date <= now }).filter {
+            calendar.isDate(logicalDay($0.start, calendar: calendar), equalTo: ref, toGranularity: .month)
+        }
+        var pace = MonthPace()
+        pace.days = Set(inMonth.map { logicalDay($0.start, calendar: calendar) }).count
+        pace.hours = inMonth.reduce(0) { $0 + $1.hours }
+        pace.gross = inMonth.reduce(0) { $0 + $1.gross }
+        pace.trips = inMonth.reduce(0) { $0 + $1.trips }
+        return pace
+    }
+
+    /// Faixas horárias nas sessões que começam nos `windowDays` dias antes de `now`.
+    /// Horas repartidas pelo relógio, bruto pela hora de início de cada viagem.
+    static func bands(trips: [TripFigure], now: Date, calendar: Calendar) -> BandReport {
+        let start = calendar.date(byAdding: .day, value: -windowDays, to: now) ?? now
+        var report = BandReport(
+            window: DateInterval(start: min(start, now), end: now),
+            bands: zip(bandEdges, bandEdges.dropFirst()).map { Band(startHour: $0, endHour: $1) }
+        )
+        func index(_ date: Date) -> Int {
+            let hour = calendar.component(.hour, from: date)
+            return bandEdges.dropFirst().firstIndex { hour < $0 }.map { $0 - 1 } ?? report.bands.count - 1
+        }
+        for session in sessions(trips) where session.start >= start && session.start < now {
+            report.sessions += 1
+            for (date, fare) in zip(session.tripStarts, session.tripFares) {
+                report.bands[index(date)].gross += fare
+                report.bands[index(date)].trips += 1
+            }
+            var t = session.start
+            while t < session.end {
+                // Corta no fim da hora do relógio: a faixa só muda em hora cheia.
+                let hourEnd = calendar.dateInterval(of: .hour, for: t)?.end ?? session.end
+                let next = min(max(hourEnd, t.addingTimeInterval(1)), session.end)
+                report.bands[index(t)].hours += next.timeIntervalSince(t) / 3600
+                t = next
+            }
+        }
+        return report
+    }
+
+    /// Quanto falta para a meta bruta do mês e quantas horas isso pede.
+    /// nil sem meta (0, negativa ou inválida), com a meta batida ou sem histórico na janela.
+    static func plan(goal: Double, trips: [TripFigure], now: Date, calendar: Calendar) -> Plan? {
+        guard goal.isFinite, goal > 0 else { return nil }
+        let remaining = goal - month(trips: trips, now: now, calendar: calendar).gross
+        guard remaining > 0 else { return nil }
+        let report = bands(trips: trips, now: now, calendar: calendar)
+        guard let average = report.grossPerHour, average > 0 else { return nil }
+        let ref = logicalDay(now, calendar: calendar)
+        guard let daysInMonth = calendar.range(of: .day, in: .month, for: ref)?.count else { return nil }
+        let daysLeft = daysInMonth - calendar.component(.day, from: ref) + 1
+        guard daysLeft > 0 else { return nil }
+        let best = report.best
+        return Plan(remaining: remaining, daysLeft: daysLeft, hoursAtAverage: remaining / average,
+                    best: best, hoursAtBest: best?.grossPerHour.map { remaining / $0 })
+    }
+}

@@ -68,6 +68,7 @@ struct ShiftView: View {
                 } footer: {
                     Text("Só entram viagens concluídas importadas no Histórico. Importar depois atualiza os turnos pelo horário de início de cada viagem.")
                 }
+                MonthPaceSection(trips: records.map(\.figure))
                 MonthSummary(samples: samples)
                 Section("Meta bruta diária") {
                     HStack {
@@ -304,6 +305,80 @@ private struct NeighborhoodMap: View {
             Text("Margem por hora paga")
         } footer: {
             Text("\(mapped.reduce(0) { $0 + $1.stats.count }) de \(total) viagens no mapa. Pontos médios de bairros da Prefeitura do Rio. Município presumido pelo nome do bairro. A fração mostra viagens completas sobre o total. Poucas observações limitam a comparação.")
+        }
+    }
+}
+
+/// Horas, R$/h por faixa e quanto falta para a meta bruta do mês. Regras em Core/WorkPace.swift.
+private struct MonthPaceSection: View {
+    let trips: [TripFigure]
+    /// 0 = sem meta, como a meta diária. Vazio, negativo ou inválido volta a 0.
+    @AppStorage("monthGrossGoal") private var goal = 0.0
+
+    private var goalField: Binding<Double?> {
+        Binding(
+            get: { goal.isFinite && goal > 0 ? goal : nil },
+            set: { value in
+                if let value, value.isFinite, value > 0 { goal = value } else { goal = 0 }
+            }
+        )
+    }
+
+    var body: some View {
+        Section {
+            HStack {
+                Text("Meta bruta do mês")
+                TextField("Sem meta", value: goalField, format: .number)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+            }
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                let cal = Calendar.current
+                let month = WorkPace.month(trips: trips, now: tick.date, calendar: cal)
+                let report = WorkPace.bands(trips: trips, now: tick.date, calendar: cal)
+                let validGoal = goal.isFinite && goal > 0 ? goal : 0
+                VStack(alignment: .leading, spacing: 6) {
+                    LabeledContent("Bruto do mês, por dia de trabalho", value: month.gross.brl)
+                    LabeledContent("Horas em viagem", value: "\(month.hours.br(1)) h em \(month.days) dias")
+                    if let perDay = month.hoursPerDay {
+                        LabeledContent("Média por dia trabalhado", value: "\(perDay.br(2)) h")
+                    }
+                    if let rate = month.grossPerHour {
+                        LabeledContent("Bruto por hora no mês", value: "\(rate.brl)/h")
+                    }
+                    if validGoal > 0 {
+                        if let plan = WorkPace.plan(goal: validGoal, trips: trips, now: tick.date, calendar: cal) {
+                            ProgressView(value: min(max(0, month.gross), validGoal), total: validGoal)
+                            LabeledContent("Faltam", value: plan.remaining.brl)
+                            if let average = report.grossPerHour {
+                                Text("Na média de \(average.brl)/h, \(plan.hoursAtAverage.br(1)) h, ou \(plan.hoursPerDayAtAverage.br(1)) h por dia nos \(plan.daysLeft) dias que restam.")
+                            }
+                            if let best = plan.best, let rate = best.grossPerHour,
+                               let hours = plan.hoursAtBest, let perDay = plan.hoursPerDayAtBest {
+                                Text("Só na faixa de \(best.label), a \(rate.brl)/h, \(hours.br(1)) h, ou \(perDay.br(1)) h por dia.\(plan.fitsInBestBand == false ? " Não cabe na faixa, que tem \(best.width.br(0)) h." : "")")
+                                    .bold()
+                            }
+                        } else if month.gross >= validGoal {
+                            Text("Meta do mês batida.").bold()
+                        } else {
+                            Text("Sem viagens nos últimos \(WorkPace.windowDays) dias para estimar as horas.")
+                        }
+                    }
+                    ForEach(report.bands) { band in
+                        if let rate = band.grossPerHour {
+                            LabeledContent(band.isSmallSample ? "\(band.label), amostra pequena" : band.label,
+                                           value: "\(rate.brl)/h em \(band.hours.br(1)) h")
+                                .font(.subheadline)
+                                .foregroundStyle(band.isSmallSample ? .secondary : .primary)
+                        }
+                    }
+                    Text("Faixas com as sessões iniciadas de \(report.window.start.formatted(date: .abbreviated, time: .shortened)) até agora (\(WorkPace.windowDays) dias).")
+                        .font(.caption)
+                }
+            }
+        } header: {
+            Text("Ritmo do mês")
+        } footer: {
+            Text("R$/h bruto e teto, sem custo da moto. Conta só o tempo entre a primeira viagem e 15 min depois do início da última de cada sessão, espera sem corrida fica fora. Só viagens de R$ 5 ou mais. O mês segue o dia de trabalho, com a madrugada até 5h no dia anterior, por isso o bruto pode diferir do bruto importado abaixo.")
         }
     }
 }
