@@ -117,4 +117,53 @@ final class WorkPaceTests: XCTestCase {
         XCTAssertNil(WorkPace.plan(goal: 240, trips: base, now: now, calendar: cal), "meta batida")
         XCTAssertNil(WorkPace.plan(goal: 3000, trips: [], now: now, calendar: cal), "sem histórico")
     }
+
+    // MARK: v2, grupos de dia lógico
+
+    func testDayGroupFollowsLogicalDay() {
+        XCTAssertEqual(WorkPace.DayGroup.of(at(12, 17, 23), calendar: cal), .monToThu)   // quinta
+        XCTAssertEqual(WorkPace.DayGroup.of(at(12, 18, 10), calendar: cal), .friToSun)   // sexta
+        XCTAssertEqual(WorkPace.DayGroup.of(at(12, 19, 2), calendar: cal), .friToSun)    // sábado 02h é sexta
+        XCTAssertEqual(WorkPace.DayGroup.of(at(12, 21, 4, 59), calendar: cal), .friToSun) // segunda 04:59 é domingo
+        XCTAssertEqual(WorkPace.DayGroup.of(at(12, 21, 5), calendar: cal), .monToThu)
+        XCTAssertEqual(WorkPace.DayGroup.of(at(12, 18, 4), calendar: cal), .monToThu)    // sexta 04h é quinta
+    }
+
+    func testBandsSplitByDayGroupAndSmallSampleCannotWin() {
+        // base tem sábado 19/12 e domingo 20/12. Terça 15/12 tem 15 min a R$ 40.
+        let trips = base + [trip(at(12, 15, 18), 10)]
+        let now = at(12, 21, 12)
+        let all = WorkPace.bands(trips: trips, now: now, calendar: cal)
+        let weekday = WorkPace.bands(trips: trips, now: now, calendar: cal, group: .monToThu)
+        let weekend = WorkPace.bands(trips: trips, now: now, calendar: cal, group: .friToSun)
+        XCTAssertEqual(all.sessions, 3)
+        XCTAssertEqual(weekday.sessions, 1)
+        XCTAssertEqual(weekend.sessions, 2)
+        XCTAssertEqual(weekday.group, .monToThu)
+        XCTAssertEqual(weekday.hours + weekend.hours, all.hours, accuracy: 1e-9)
+        XCTAssertEqual(weekday.gross + weekend.gross, all.gross, accuracy: 1e-9)
+        XCTAssertEqual(weekday.grossPerHour ?? 0, 40, accuracy: 1e-9)
+        XCTAssertNil(weekday.best, "15 min não bastam para ser a melhor faixa")
+        XCTAssertEqual(weekend.best?.startHour, 17)
+        XCTAssertEqual(weekend.grossPerHour ?? 0, 40, accuracy: 1e-9)   // R$ 240 em 6 h
+    }
+
+    func testSessionStartingBeforeFiveCountsForPreviousDayGroup() {
+        // Começa segunda 04:50 (domingo lógico) e passa das 05h: a sessão inteira é Sex a Dom.
+        let trips = [trip(at(12, 21, 4, 50), 20), trip(at(12, 21, 5, 20), 20)]
+        let now = at(12, 21, 12)
+        XCTAssertEqual(WorkPace.bands(trips: trips, now: now, calendar: cal, group: .friToSun).sessions, 1)
+        XCTAssertEqual(WorkPace.bands(trips: trips, now: now, calendar: cal, group: .monToThu).sessions, 0)
+        XCTAssertNil(WorkPace.bands(trips: trips, now: now, calendar: cal, group: .monToThu).grossPerHour)
+    }
+
+    func testTodayReferenceUsesGroupOfLogicalToday() {
+        let trips = base + [trip(at(12, 15, 18), 10)]
+        let monday = WorkPace.todayReference(trips: trips, now: at(12, 21, 12), calendar: cal)
+        XCTAssertEqual(monday.group, .monToThu)
+        XCTAssertEqual(monday.grossPerHour ?? 0, 40, accuracy: 1e-9)
+        let saturday = WorkPace.todayReference(trips: trips, now: at(12, 26, 1), calendar: cal)  // sexta lógica
+        XCTAssertEqual(saturday.group, .friToSun)
+        XCTAssertEqual(saturday.sessions, 2)
+    }
 }

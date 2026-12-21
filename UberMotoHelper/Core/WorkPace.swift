@@ -10,6 +10,9 @@ import Foundation
 ///   para a madrugada da virada do mês não pôr as horas num mês e o valor no outro.
 /// - O R$/h é bruto e teto: espera sem corrida fora das sessões não entra.
 ///
+/// - v2: as faixas e o resumo da janela podem ser filtrados por grupo do dia lógico do início da sessão
+///   (Seg a Qui, Sex a Dom). A madrugada de sábado até 5h conta como sexta.
+///
 /// Toda função que depende de dia, hora ou mês recebe o `Calendar`. `sessions` só usa tempo absoluto.
 enum WorkPace {
     static let minFare = 5.0
@@ -20,6 +23,34 @@ enum WorkPace {
     static let minBandHours = 3.0
     /// Limites das faixas horárias, em horas do relógio local.
     static let bandEdges = [0, 3, 6, 10, 17, 21, 24]
+
+    enum DayGroup: String, CaseIterable, Identifiable, Sendable {
+        case all, monToThu, friToSun
+
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .all: "Todos"
+            case .monToThu: "Seg a Qui"
+            case .friToSun: "Sex a Dom"
+            }
+        }
+
+        /// `weekday` do calendário gregoriano, 1 = domingo e 7 = sábado.
+        func contains(weekday: Int) -> Bool {
+            switch self {
+            case .all: true
+            case .monToThu: (2...5).contains(weekday)
+            case .friToSun: weekday == 6 || weekday == 7 || weekday == 1
+            }
+        }
+
+        /// Grupo do dia lógico de `date` (Seg a Qui ou Sex a Dom, nunca Todos).
+        static func of(_ date: Date, calendar: Calendar) -> DayGroup {
+            let weekday = calendar.component(.weekday, from: WorkPace.logicalDay(date, calendar: calendar))
+            return DayGroup.monToThu.contains(weekday: weekday) ? .monToThu : .friToSun
+        }
+    }
 
     struct Session: Equatable, Sendable {
         var start: Date
@@ -59,6 +90,7 @@ enum WorkPace {
     struct BandReport: Equatable, Sendable {
         /// Sessões que começam em [start, end). end é o agora.
         var window: DateInterval
+        var group: DayGroup = .all
         var sessions = 0
         var bands: [Band]
         var hours: Double { bands.reduce(0) { $0 + $1.hours } }
@@ -124,19 +156,22 @@ enum WorkPace {
         return pace
     }
 
-    /// Faixas horárias nas sessões que começam nos `windowDays` dias antes de `now`.
-    /// Horas repartidas pelo relógio, bruto pela hora de início de cada viagem. Viagens depois de `now` ficam fora.
-    static func bands(trips: [TripFigure], now: Date, calendar: Calendar) -> BandReport {
+    /// Faixas horárias nas sessões que começam nos `windowDays` dias antes de `now`, só as do `group`
+    /// pelo dia lógico do início. Horas repartidas pelo relógio, bruto pela hora de início de cada viagem.
+    /// Viagens depois de `now` ficam fora.
+    static func bands(trips: [TripFigure], now: Date, calendar: Calendar, group: DayGroup = .all) -> BandReport {
         let start = calendar.date(byAdding: .day, value: -windowDays, to: now) ?? now
         var report = BandReport(
             window: DateInterval(start: min(start, now), end: now),
+            group: group,
             bands: zip(bandEdges, bandEdges.dropFirst()).map { Band(startHour: $0, endHour: $1) }
         )
         func index(_ date: Date) -> Int {
             let hour = calendar.component(.hour, from: date)
             return bandEdges.dropFirst().firstIndex { hour < $0 }.map { $0 - 1 } ?? report.bands.count - 1
         }
-        for session in sessions(trips.filter { $0.date <= now }) where session.start >= start && session.start < now {
+        for session in sessions(trips.filter { $0.date <= now }) where session.start >= start && session.start < now
+            && group.contains(weekday: calendar.component(.weekday, from: logicalDay(session.start, calendar: calendar))) {
             report.sessions += 1
             for (date, fare) in zip(session.tripStarts, session.tripFares) {
                 report.bands[index(date)].gross += fare
@@ -152,6 +187,11 @@ enum WorkPace {
             }
         }
         return report
+    }
+
+    /// R$/h histórico (janela de `windowDays` dias) do grupo do dia lógico de `now`, para comparar com o dia.
+    static func todayReference(trips: [TripFigure], now: Date, calendar: Calendar) -> BandReport {
+        bands(trips: trips, now: now, calendar: calendar, group: DayGroup.of(now, calendar: calendar))
     }
 
     /// Quanto falta para a meta bruta do mês e quantas horas isso pede.

@@ -84,6 +84,7 @@ struct ShiftView: View {
                             ProgressView(value: min(max(0, gross), target), total: target)
                             LabeledContent("Faltam", value: max(0, target - gross).brl)
                         }
+                        DayReference(trips: records.map(\.figure), now: tick.date)
                     }
                 }
             }
@@ -314,6 +315,8 @@ private struct MonthPaceSection: View {
     let trips: [TripFigure]
     /// 0 = sem meta, como a meta diária. Vazio, negativo ou inválido volta a 0.
     @AppStorage("monthGrossGoal") private var goal = 0.0
+    /// Só filtra a lista de faixas. O plano da meta usa sempre a janela inteira.
+    @State private var group = WorkPace.DayGroup.all
 
     private var goalField: Binding<Double?> {
         Binding(
@@ -335,6 +338,7 @@ private struct MonthPaceSection: View {
                 let cal = Calendar.current
                 let month = WorkPace.month(trips: trips, now: tick.date, calendar: cal)
                 let report = WorkPace.bands(trips: trips, now: tick.date, calendar: cal)
+                let filtered = group == .all ? report : WorkPace.bands(trips: trips, now: tick.date, calendar: cal, group: group)
                 let validGoal = goal.isFinite && goal > 0 ? goal : 0
                 VStack(alignment: .leading, spacing: 6) {
                     LabeledContent("Bruto do mês, por dia de trabalho", value: month.gross.brl)
@@ -363,7 +367,15 @@ private struct MonthPaceSection: View {
                             Text("Sem viagens nos últimos \(WorkPace.windowDays) dias para estimar as horas.")
                         }
                     }
-                    ForEach(report.bands) { band in
+                    Picker("Dias", selection: $group) {
+                        ForEach(WorkPace.DayGroup.allCases) { g in Text(g.label).tag(g) }
+                    }.pickerStyle(.segmented)
+                    if let rate = filtered.grossPerHour {
+                        LabeledContent("\(group.label), \(filtered.sessions) sessões", value: "\(rate.brl)/h em \(filtered.hours.br(1)) h")
+                    } else {
+                        Text("Sem sessões de \(group.label) na janela.")
+                    }
+                    ForEach(filtered.bands) { band in
                         if let rate = band.grossPerHour {
                             LabeledContent(band.isSmallSample ? "\(band.label), amostra pequena" : band.label,
                                            value: "\(rate.brl)/h em \(band.hours.br(1)) h")
@@ -379,6 +391,27 @@ private struct MonthPaceSection: View {
             Text("Ritmo do mês")
         } footer: {
             Text("R$/h bruto e teto, sem custo da moto. Conta o tempo de cada sessão, da primeira viagem até 15 min depois do início da última, com a espera de até 45 min entre corridas. A espera fora das sessões fica fora. Só viagens de R$ 5 ou mais. O mês segue o dia de trabalho, com a madrugada até 5h no dia anterior, por isso o bruto pode diferir do bruto importado abaixo.")
+        }
+    }
+}
+
+/// R$/h histórico do grupo do dia lógico de hoje (Seg a Qui ou Sex a Dom) contra o do outro grupo.
+private struct DayReference: View {
+    let trips: [TripFigure]
+    let now: Date
+
+    var body: some View {
+        let cal = Calendar.current
+        let today = WorkPace.todayReference(trips: trips, now: now, calendar: cal)
+        let otherGroup: WorkPace.DayGroup = today.group == .monToThu ? .friToSun : .monToThu
+        let other = WorkPace.bands(trips: trips, now: now, calendar: cal, group: otherGroup)
+        if let rate = today.grossPerHour {
+            LabeledContent("Histórico de \(today.group.label)", value: "\(rate.brl)/h")
+            if let otherRate = other.grossPerHour {
+                LabeledContent("Contra \(otherGroup.label)", value: "\(otherRate.brl)/h")
+            }
+            Text("Em dia forte vale esticar o turno, em dia fraco vale encerrar cedo. Bruto por hora em sessão nos últimos \(WorkPace.windowDays) dias, pelo dia de trabalho que vira às 5h.")
+                .font(.caption)
         }
     }
 }
