@@ -101,9 +101,10 @@ final class WorkPaceTests: XCTestCase {
 
     func testPlanDaysLeftUseLogicalToday() throws {
         // 01/01 às 03h ainda é 31/12: sobra 1 dia de dezembro.
-        let p = try XCTUnwrap(WorkPace.plan(goal: 1000, trips: base, now: at(12, 31, 23), calendar: cal))
-        XCTAssertEqual(p.daysLeft, 1)
         let lateNight = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 3))!
+        let p = try XCTUnwrap(WorkPace.plan(goal: 1000, trips: base, now: lateNight, calendar: cal))
+        XCTAssertEqual(p.daysLeft, 1)
+        XCTAssertEqual(p.remaining, 760, accuracy: 1e-9, "dezembro ainda é o mês corrente")
         XCTAssertEqual(WorkPace.logicalDay(lateNight, calendar: cal), cal.startOfDay(for: at(12, 31, 12)))
     }
 

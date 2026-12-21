@@ -125,7 +125,7 @@ enum WorkPace {
     }
 
     /// Faixas horárias nas sessões que começam nos `windowDays` dias antes de `now`.
-    /// Horas repartidas pelo relógio, bruto pela hora de início de cada viagem.
+    /// Horas repartidas pelo relógio, bruto pela hora de início de cada viagem. Viagens depois de `now` ficam fora.
     static func bands(trips: [TripFigure], now: Date, calendar: Calendar) -> BandReport {
         let start = calendar.date(byAdding: .day, value: -windowDays, to: now) ?? now
         var report = BandReport(
@@ -136,7 +136,7 @@ enum WorkPace {
             let hour = calendar.component(.hour, from: date)
             return bandEdges.dropFirst().firstIndex { hour < $0 }.map { $0 - 1 } ?? report.bands.count - 1
         }
-        for session in sessions(trips) where session.start >= start && session.start < now {
+        for session in sessions(trips.filter { $0.date <= now }) where session.start >= start && session.start < now {
             report.sessions += 1
             for (date, fare) in zip(session.tripStarts, session.tripFares) {
                 report.bands[index(date)].gross += fare

@@ -338,7 +338,7 @@ private struct MonthPaceSection: View {
                 let validGoal = goal.isFinite && goal > 0 ? goal : 0
                 VStack(alignment: .leading, spacing: 6) {
                     LabeledContent("Bruto do mês, por dia de trabalho", value: month.gross.brl)
-                    LabeledContent("Horas em viagem", value: "\(month.hours.br(1)) h em \(month.days) dias")
+                    LabeledContent("Horas em sessão", value: "\(month.hours.br(1)) h em \(month.days) dias")
                     if let perDay = month.hoursPerDay {
                         LabeledContent("Média por dia trabalhado", value: "\(perDay.br(2)) h")
                     }
@@ -350,7 +350,7 @@ private struct MonthPaceSection: View {
                             ProgressView(value: min(max(0, month.gross), validGoal), total: validGoal)
                             LabeledContent("Faltam", value: plan.remaining.brl)
                             if let average = report.grossPerHour {
-                                Text("Na média de \(average.brl)/h, \(plan.hoursAtAverage.br(1)) h, ou \(plan.hoursPerDayAtAverage.br(1)) h por dia nos \(plan.daysLeft) dias que restam.")
+                                Text("Na média dos últimos \(WorkPace.windowDays) dias, \(average.brl)/h, \(plan.hoursAtAverage.br(1)) h, ou \(plan.hoursPerDayAtAverage.br(1)) h por dia nos \(plan.daysLeft) dias que restam.")
                             }
                             if let best = plan.best, let rate = best.grossPerHour,
                                let hours = plan.hoursAtBest, let perDay = plan.hoursPerDayAtBest {
@@ -378,7 +378,7 @@ private struct MonthPaceSection: View {
         } header: {
             Text("Ritmo do mês")
         } footer: {
-            Text("R$/h bruto e teto, sem custo da moto. Conta só o tempo entre a primeira viagem e 15 min depois do início da última de cada sessão, espera sem corrida fica fora. Só viagens de R$ 5 ou mais. O mês segue o dia de trabalho, com a madrugada até 5h no dia anterior, por isso o bruto pode diferir do bruto importado abaixo.")
+            Text("R$/h bruto e teto, sem custo da moto. Conta o tempo de cada sessão, da primeira viagem até 15 min depois do início da última, com a espera de até 45 min entre corridas. A espera fora das sessões fica fora. Só viagens de R$ 5 ou mais. O mês segue o dia de trabalho, com a madrugada até 5h no dia anterior, por isso o bruto pode diferir do bruto importado abaixo.")
         }
     }
 }
