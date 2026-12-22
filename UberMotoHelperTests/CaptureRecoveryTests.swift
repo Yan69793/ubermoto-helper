@@ -37,12 +37,13 @@ final class CaptureRecoveryTests: XCTestCase {
 
     private func make(_ capture: FakeCapture, active: Bool = true, patience: TimeInterval = 60,
                       onClear: @escaping @MainActor () -> Void = {},
-                      onWarning: @escaping @MainActor (TimeInterval?) -> Void = { _ in }) -> MonitorController {
+                      onWarning: @escaping @MainActor (TimeInterval?) -> Void = { _ in },
+                      watch: WatchStore = WatchStore(directory: nil)) -> MonitorController {
         MonitorController(dependencies: .init(clearCaptureStopped: onClear, notifyCaptureStopped: onWarning,
                                               requestAuthorization: {}, notificationProblem: { nil },
                                               isAppActive: { active },
                                               resumePatience: patience),
-                          capture: capture)
+                          capture: capture, watch: watch)
     }
 
     /// Deixa rodar os `Task` que o controlador abriu na main antes de conferir que nada aconteceu.
@@ -98,6 +99,43 @@ final class CaptureRecoveryTests: XCTestCase {
         capture.canResume = true
         monitor.openedByDriver()
         XCTAssertEqual(capture.resumes, 0, "pedido de parar não religa sozinho")
+    }
+
+    // MARK: Trechos de leitura viva
+
+    /// Cada jeito de parar fecha o trecho com o motivo certo, e lote que chega depois não abre outro.
+    func testWatchedTimeIsRecordedOnlyWhileReading() async {
+        let capture = FakeCapture()
+        let store = WatchStore(directory: nil)
+        let monitor = make(capture, active: false, watch: store)
+        func batch() async { capture.onFrameStats?(.init(complete: 1)); await settle() }
+        func reasons() -> [String?] { store.all().segments.map(\.reason) }
+
+        await batch()
+        XCTAssertEqual(reasons(), [], "captura desligada")
+        monitor.appBecameActive(false)
+        capture.finishResume()
+        await batch()
+        XCTAssertEqual(reasons(), [nil])
+        capture.drop()
+        await batch()
+        XCTAssertEqual(reasons(), ["queda"])
+
+        capture.finishResume()
+        await batch()
+        capture.drop(byUser: true)              // chama stop() por dentro
+        XCTAssertEqual(reasons(), ["queda", "queda a pedido"])
+
+        capture.finishResume()
+        await batch()
+        monitor.stop()
+        XCTAssertEqual(reasons().last, "parada")
+
+        capture.finishResume()
+        await batch()
+        monitor.appBecameActive(true)
+        await batch()
+        XCTAssertEqual(reasons(), ["queda", "queda a pedido", "parada", "app na tela"])
     }
 
     // MARK: Vigia de silêncio

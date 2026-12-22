@@ -47,6 +47,11 @@ final class WatchLogTests: XCTestCase {
         log.seen(at: t0)
         log.close(.terminated, at: at(3_600))
         XCTAssertEqual(log.segments, [WatchSegment(start: t0, end: t0, reason: "app encerrado")])
+
+        var quick = WatchLog()
+        quick.seen(at: t0)
+        quick.close(.terminated, at: at(10))
+        XCTAssertEqual(quick.segments.first?.end, t0, "reabrir rápido não conta o tempo com o app morto")
     }
 
     func testClockGoingBackOpensAnotherSegment() {

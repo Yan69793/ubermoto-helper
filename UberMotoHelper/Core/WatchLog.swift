@@ -1,6 +1,7 @@
 import Foundation
 
-/// Um trecho em que a captura esteve viva e lendo, com o Uber na frente. Só horários, sem lugar.
+/// Um trecho com a captura viva e a leitura ligada, com o nosso app em segundo plano. Só horários, sem lugar.
+/// O app não sabe qual aplicativo está na frente: Waze aberto também conta aqui.
 struct WatchSegment: Codable, Equatable, Sendable {
     let start: Date
     var end: Date
@@ -17,6 +18,7 @@ struct WatchLog: Codable, Equatable, Sendable {
         case dropped = "queda"
         case droppedByUser = "queda a pedido"
         case silence = "sem quadros"
+        case readerStuck = "leitor travado"
         case terminated = "app encerrado"
         case dayChanged = "virada do dia"
     }
@@ -47,12 +49,13 @@ struct WatchLog: Codable, Equatable, Sendable {
     mutating func close(_ reason: EndReason, at now: Date) -> Bool {
         guard isOpen else { return false }
         let last = segments.count - 1
-        if alive(at: now) {
+        if reason == .terminated {
+            segments[last].reason = reason.rawValue         // morreu depois do último lote, sem hora conhecida
+        } else if alive(at: now) {
             segments[last].end = now
             segments[last].reason = reason.rawValue
         } else {
-            // O motivo só chegou depois do buraco: quem encerrou o trecho foi o silêncio, salvo app encerrado.
-            segments[last].reason = (reason == .terminated ? reason : .silence).rawValue
+            segments[last].reason = EndReason.silence.rawValue      // o motivo só chegou depois do buraco
         }
         return true
     }

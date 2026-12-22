@@ -146,7 +146,7 @@ final class MonitorController {
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
-    @ObservationIgnored private let watch = WatchStore.shared
+    @ObservationIgnored private let watch: WatchStore
     @ObservationIgnored private var previousSample: (date: Date, charge: Double?)?
     @ObservationIgnored private var enabledBattery = false
     @ObservationIgnored private var readingEnabled = false
@@ -182,8 +182,10 @@ final class MonitorController {
     @ObservationIgnored private var lastFramesAt: Date?
     @ObservationIgnored private var silenceArmedAt: Date?
 
-    init(dependencies: Dependencies = Dependencies(), capture: any CaptureControlling = ScreenCaptureService()) {
+    init(dependencies: Dependencies = Dependencies(), capture: any CaptureControlling = ScreenCaptureService(),
+         watch: WatchStore = .shared) {
         self.dependencies = dependencies
+        self.watch = watch
         self.capture = capture
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
         capture.onStateChange = { [weak self] newState in self?.stateChanged(newState) }
@@ -244,7 +246,8 @@ final class MonitorController {
             previousSample = nil
             return
         }
-        watch.seen(at: date)
+        // Com o leitor travado nenhuma oferta é avisada: não é tempo vigiado.
+        if OCRService.degradedSeconds() == nil { watch.seen(at: date) } else { watch.close(.readerStuck, at: date) }
         let device = UIDevice.current
         let level = Double(device.batteryLevel)
         let charge: Double? = device.batteryState == .unplugged && level >= 0 ? level : nil
@@ -539,6 +542,7 @@ final class MonitorController {
             purgeOldAddresses()
         } else {
             metrics.flush()
+            watch.flush()
         }
     }
 

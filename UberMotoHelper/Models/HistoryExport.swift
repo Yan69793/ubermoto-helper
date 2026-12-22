@@ -81,6 +81,8 @@ enum FullExport {
         let offers: [HistoryExport.Row]
         /// Quando a leitura esteve viva. Só horários. nil = cópia de antes do campo.
         let watch: [WatchSegment]?
+        /// Dias que existem no iPhone e não deram para ler. Sem isto pareceriam dias sem leitura.
+        let watchUnreadableDays: Int?
     }
 
     static let shiftsKey = "workShifts.v1"
@@ -92,7 +94,7 @@ enum FullExport {
                            "nmax.tax", "nmax.depreciation", "nmax.km", "nmax.next"]
 
     static func make(trips: [TripRecord], offers: [OfferRecord], watch: [WatchSegment] = [],
-                     defaults: UserDefaults = .standard, now: Date = .now) -> File {
+                     watchUnreadableDays: Int = 0, defaults: UserDefaults = .standard, now: Date = .now) -> File {
         let raw = defaults.data(forKey: shiftsKey) ?? Data()
         let shifts = raw.isEmpty ? [] : try? JSONDecoder().decode([WorkShift].self, from: raw)
         var costs: [String: Double] = [:]
@@ -107,7 +109,8 @@ enum FullExport {
                     serviceLog: defaults.string(forKey: serviceLogKey) ?? "",
                     avoidedBairros: defaults.stringArray(forKey: SettingsKeys.avoidedBairros) ?? [],
                     preferredBairros: defaults.stringArray(forKey: SettingsKeys.preferredBairros) ?? [],
-                    rideTimings: RideTiming.load(defaults), offers: HistoryExport.rows(from: offers), watch: watch)
+                    rideTimings: RideTiming.load(defaults), offers: HistoryExport.rows(from: offers), watch: watch,
+                    watchUnreadableDays: watchUnreadableDays)
     }
 
     static func data(_ file: File) throws -> Data {
@@ -125,9 +128,10 @@ struct FullExportFile: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .json) { item in
             let context = ModelContext(item.container)
+            let watch = WatchStore.shared.all()
             let file = FullExport.make(trips: try context.fetch(FetchDescriptor<TripRecord>()),
                                        offers: try context.fetch(FetchDescriptor<OfferRecord>()),
-                                       watch: WatchStore.shared.all())
+                                       watch: watch.segments, watchUnreadableDays: watch.unreadable)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("ubermoto-historico.json")
             try FullExport.data(file).write(to: url, options: .atomic)
             return SentTransferredFile(url)
