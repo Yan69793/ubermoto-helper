@@ -236,6 +236,9 @@ final class OfferParserTests: XCTestCase {
     /// Baixo 4: banner sem a barra ("1,63km total") não vira distância.
     func testBannerWithoutSlashIsOwnLine() {
         XCTAssertTrue(OfferParser.isOwnLine("1,63km total · lucro 5,30"))
+        // Textos da volta no cartão do app (AnalysisCard).
+        XCTAssertTrue(OfferParser.isOwnLine("Com a volta: Não vale"))
+        XCTAssertTrue(OfferParser.isOwnLine("Volta para casa: preencha o endereço de casa em Ajustes."))
     }
 
     func testEarningsPillAndPerKmAreNotFare() throws {

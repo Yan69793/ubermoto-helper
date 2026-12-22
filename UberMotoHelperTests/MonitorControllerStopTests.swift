@@ -201,19 +201,21 @@ final class MonitorControllerStopTests: XCTestCase {
     func testReturnStaysOnTheCardAndTheOfferHasOneNotice() async {
         let saved = configure(home: "Casa Teste", risk: false, route: false)
         defer { restore(saved) }
-        for (returnKm, returnMinutes, withReturn) in [(0.5, 1.0, Verdict.green), (20.0, 40.0, Verdict.red)] {
+        let cases: [(fare: Double, km: Double, minutes: Double, offer: Verdict, withReturn: Verdict)] = [
+            (10, 0.5, 1, .green, .green), (10, 20, 40, .green, .red), (2, 0.5, 1, .red, .red)]
+        for item in cases {
             var notices: [Verdict] = []
             let monitor = MonitorController(dependencies: .init(
                 notifyOffer: { analysis, _, _ in notices.append(analysis.verdict) },
-                drive: { _, _ in RiskCheckService.Drive(km: returnKm, minutes: returnMinutes) },
+                drive: { _, _ in RiskCheckService.Drive(km: item.km, minutes: item.minutes) },
                 clearCaptureStopped: {}))
-            var offer = ParsedOffer(fare: 10, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12)
+            var offer = ParsedOffer(fare: item.fare, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12)
             offer.destinationAddress = "Destino Teste"
             monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
             for _ in 0..<100 where monitor.returnStatus == .checking { try? await Task.sleep(for: .milliseconds(20)) }
-            guard case .done(let trip) = monitor.returnStatus else { XCTFail("volta não calculada, \(returnKm)"); continue }
-            XCTAssertEqual(trip.verdict, withReturn, "volta \(returnKm)")
-            XCTAssertEqual(notices, [.green], "volta \(returnKm)")
+            guard case .done(let trip) = monitor.returnStatus else { XCTFail("volta não calculada, \(item)"); continue }
+            XCTAssertEqual(trip.verdict, item.withReturn, "\(item)")
+            XCTAssertEqual(notices, [item.offer], "\(item)")
         }
     }
 
