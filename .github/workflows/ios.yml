@@ -72,7 +72,10 @@ jobs:
             -scheme UberMotoHelper \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -resultBundlePath build/Tests.xcresult \
-            -collect-test-diagnostics never \
+            -collect-test-diagnostics on-failure \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -maximum-test-execution-time-allowance 180 \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build para iPhone sem assinatura
