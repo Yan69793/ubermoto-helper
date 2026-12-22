@@ -54,13 +54,17 @@ struct RideTiming: Codable, Equatable {
     }
 
     /// "R. Exemplo, 1, Bairro, Rio de Janeiro" -> "Bairro". nil na dúvida.
+    /// O OCR às vezes gruda a UF, o CEP ou um texto da tela depois da cidade, repete a cidade ou corta a rua.
+    /// Endereço sem a cidade continua nil: Centro, por exemplo, existe também nos municípios vizinhos.
     static func bairro(in address: String?) -> String? {
         guard let address else { return nil }
         let parts = address.replacingOccurrences(of: " - ", with: ",").components(separatedBy: CharacterSet(charactersIn: ",–"))
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard let city = parts.lastIndex(where: { $0.lowercased() == "rio de janeiro" }), city >= 2 else { return nil }
-        let last = parts[city - 1]
-        guard (3...40).contains(last.count), !last.contains(where: \.isNumber) else { return nil }
+        func isCity(_ part: String) -> Bool { ShiftStats.key(part).hasPrefix("rio de janeiro") }
+        guard let city = parts.lastIndex(where: isCity), let index = parts[..<city].lastIndex(where: { !isCity($0) }) else { return nil }
+        let last = parts[index]
+        if DriverLimits.officialBairro(last) != nil { return last }
+        guard index >= 1, (3...40).contains(last.count), !last.contains(where: \.isNumber) else { return nil }
         return last
     }
 }

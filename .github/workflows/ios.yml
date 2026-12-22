@@ -84,7 +84,9 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/dd \
+            GIT_COMMIT="${GITHUB_SHA::7}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          test "$(plutil -extract GitCommit raw build/dd/Build/Products/Release-iphoneos/UberMotoHelper.app/Info.plist)" = "${GITHUB_SHA::7}"
           mkdir -p build/Payload
           cp -R build/dd/Build/Products/Release-iphoneos/UberMotoHelper.app build/Payload/
           (cd build && zip -qr UberMotoHelper-unsigned.ipa Payload)
@@ -144,6 +146,7 @@ jobs:
             -destination "generic/platform=iOS" \
             -archivePath build/UberMotoHelper.xcarchive \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            GIT_COMMIT="${GITHUB_SHA::7}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 
       - name: Conferir o pacote antes de enviar
@@ -153,6 +156,7 @@ jobs:
           APP=build/UberMotoHelper.xcarchive/Products/Applications/UberMotoHelper.app
           plutil -p "$APP/Info.plist" | grep -E 'CFBundleVersion|CFBundleShortVersionString|CFBundleIdentifier'
           test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "$BUILD_NUMBER"
+          test "$(plutil -extract GitCommit raw "$APP/Info.plist")" = "${GITHUB_SHA::7}"
           plutil -extract UIBackgroundModes json -o - "$APP/Info.plist" | grep -q 'screen-capture'
           plutil -extract ITSAppUsesNonExemptEncryption raw "$APP/Info.plist" | grep -qx 'false'
           test "$(plutil -extract UIDeviceFamily json -o - "$APP/Info.plist" | tr -d ' \n')" = "[1]"

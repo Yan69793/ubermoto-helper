@@ -35,6 +35,8 @@ struct SettingsView: View {
                     LabeledContent("Assinatura do app até", value: SigningReminder.expiration.map {
                         $0.formatted(date: .abbreviated, time: .shortened)
                     } ?? "não encontrada")
+                    // Prova qual versão está no iPhone depois de instalar. Vem do CI, "local" fora dele.
+                    LabeledContent("Versão", value: Bundle.main.object(forInfoDictionaryKey: "GitCommit") as? String ?? "?")
                 }
                 Section("Custo da moto") {
                     Stepper(value: $costPerKm, in: 0.01...10.00, step: 0.01) {

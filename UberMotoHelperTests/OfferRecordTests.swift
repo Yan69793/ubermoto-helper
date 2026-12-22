@@ -6,10 +6,11 @@ import XCTest
 @MainActor
 final class OfferRecordTests: XCTestCase {
 
-    private func makeRecord(hoursAgo: Double, in context: ModelContext, now: Date) -> OfferRecord {
+    private func makeRecord(hoursAgo: Double, in context: ModelContext, now: Date,
+                            pickup: String = "Rua Exemplo A", destination: String = "R. Exemplo B") -> OfferRecord {
         var offer = ParsedOffer(fare: 7.02, pickupKm: 1.1, tripKm: 3.2, pickupMin: 4, tripMin: 9)
-        offer.pickupAddress = "Rua Exemplo A"
-        offer.destinationAddress = "R. Exemplo B"
+        offer.pickupAddress = pickup
+        offer.destinationAddress = destination
         let analysis = OfferCalculator.analyze(offer, settings: CostSettings())
         let record = OfferRecord(analysis: analysis, costPerKm: 0.40, rawText: "texto com endereço",
                                  date: now.addingTimeInterval(-hoursAgo * 3_600))
@@ -32,6 +33,69 @@ final class OfferRecordTests: XCTestCase {
         XCTAssertEqual(old.rawText, "")
         XCTAssertEqual(old.fare, 7.02, accuracy: 0.001)      // valores ficam
         XCTAssertEqual(recent.destinationAddress, "R. Exemplo B")
+    }
+
+    /// Quem guarda o endereço para sempre (prazo 0) não passa pela limpeza, então o bairro já nasce com o registro.
+    func testBairroIsFilledWhenTheRecordIsCreated() throws {
+        let context = try makeContext()
+        let now = Date()
+        let r = makeRecord(hoursAgo: 0, in: context, now: now, pickup: "Rua Sintética, 88, BOTAFOGO, Rio de Janeiro - RJ",
+                           destination: "Av. Sintética, 77 - Maracana, Rio de Janeiro Iniciar")
+        let doubt = makeRecord(hoursAgo: 0, in: context, now: now, pickup: "Rua Sintética, 88, Casa de Fulano, Rio de Janeiro")
+
+        XCTAssertEqual(OfferRecord.purgeAddresses(olderThan: 0, in: context, now: now), [])
+
+        XCTAssertEqual(r.pickupBairro, "Botafogo")
+        XCTAssertEqual(r.destinationBairro, "Maracanã", "grava o nome como a Prefeitura escreve")
+        XCTAssertNotNil(r.destinationAddress)
+        XCTAssertNil(doubt.pickupBairro)
+        XCTAssertNil(doubt.destinationBairro)
+
+        OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now.addingTimeInterval(90_000))
+        XCTAssertNil(r.destinationAddress)
+        XCTAssertEqual(r.destinationBairro, "Maracanã", "a limpeza não apaga o bairro")
+    }
+
+    /// Registro de antes do campo existir: a limpeza preenche o bairro e apaga o endereço.
+    func testPurgeKeepsOnlyTheBairro() throws {
+        let context = try makeContext()
+        let now = Date()
+        let whole = makeRecord(hoursAgo: 30, in: context, now: now)
+        whole.pickupAddress = "Rua Sintética, 88, Botafogo, Rio de Janeiro"
+        whole.destinationAddress = "Av. Sintética, 77 - Tijuca, Rio de Janeiro"
+        let partial = makeRecord(hoursAgo: 30, in: context, now: now)
+
+        OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now)
+
+        XCTAssertEqual(whole.pickupBairro, "Botafogo")
+        XCTAssertEqual(whole.destinationBairro, "Tijuca")
+        XCTAssertNil(whole.pickupAddress)
+        XCTAssertNil(whole.destinationAddress)
+        XCTAssertNil(partial.pickupBairro)
+        XCTAssertNil(partial.destinationBairro)
+    }
+
+    /// O que fica sem prazo não pode ser rua, nome de pessoa nem a cidade repetida.
+    func testPurgeDropsWhatIsNotAnOfficialBairro() throws {
+        let context = try makeContext()
+        let now = Date()
+        let addresses = ["Loja Exemplo, Rua Sintética, Rio de Janeiro",
+                         "Rua Sintética, 88, Casa de Fulano, Rio de Janeiro",
+                         "Rua Sintética, 88, Rio de Janeiro, Rio de Janeiro"]
+        let records = addresses.map { address in
+            let r = makeRecord(hoursAgo: 30, in: context, now: now)
+            r.pickupAddress = address
+            r.destinationAddress = address
+            return r
+        }
+
+        OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now)
+
+        for r in records {
+            XCTAssertNil(r.pickupBairro)
+            XCTAssertNil(r.destinationBairro)
+            XCTAssertNil(r.destinationAddress)
+        }
     }
 
     func testPurgeReturnsOnlyNewlyPurgedUIDs() throws {

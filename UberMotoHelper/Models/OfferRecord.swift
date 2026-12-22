@@ -21,6 +21,11 @@ final class OfferRecord {
     // Opcionais novos: o SwiftData migra sozinho registros antigos (ficam nil).
     var pickupAddress: String?
     var destinationAddress: String?
+    /// Bairro da busca e do destino, lidos ao criar o registro. Nos registros de antes, ao apagar o endereço.
+    /// Ficam depois da limpeza: bairro não identifica o passageiro
+    /// (mesma regra do `TripRecord`), e sem ele não dá para medir quanto vale terminar em cada região.
+    var pickupBairro: String?
+    var destinationBairro: String?
     var pickupUnknown: Bool?     // true = cartão só com distância total (99 Entrega)
     /// true = o motorista marcou que aceitou (botão "Aceitei" na notificação, no cartão ou no histórico).
     /// nil = só passou pela tela. Registro de antes de 07/12 fica nil e não entra nas contas de "Aceitas".
@@ -58,6 +63,8 @@ final class OfferRecord {
         self.rawText = rawText
         pickupAddress = a.offer.pickupAddress
         destinationAddress = a.offer.destinationAddress
+        pickupBairro = Self.officialBairro(in: a.offer.pickupAddress)
+        destinationBairro = Self.officialBairro(in: a.offer.destinationAddress)
         pickupUnknown = a.offer.pickupUnknown ? true : nil
         uid = UUID()
     }
@@ -224,8 +231,14 @@ final class OfferRecord {
         return d
     }
 
+    /// Só nome que está na lista da Prefeitura. Isto fica guardado sem prazo, e o pedaço antes da cidade às vezes é
+    /// rua, nome de pessoa ou a cidade repetida.
+    private static func officialBairro(in address: String?) -> String? {
+        RideTiming.bairro(in: address).flatMap(DriverLimits.officialBairro)
+    }
+
     /// Apaga endereços e texto bruto (que também contém endereço) de ofertas mais velhas que `hours`.
-    /// Mantém tarifa, km e cálculo. `hours <= 0` = guardar sempre.
+    /// Mantém tarifa, km, cálculo e só o bairro. `hours <= 0` = guardar sempre.
     @MainActor
     @discardableResult
     static func purgeAddresses(olderThan hours: Double, in context: ModelContext, now: Date = .now) -> [UUID] {
@@ -236,6 +249,8 @@ final class OfferRecord {
         var purged: [UUID] = []
         var changed = false
         for r in records where r.pickupAddress != nil || r.destinationAddress != nil || !r.rawText.isEmpty {
+            r.pickupBairro = r.pickupBairro ?? officialBairro(in: r.pickupAddress)
+            r.destinationBairro = r.destinationBairro ?? officialBairro(in: r.destinationAddress)
             r.pickupAddress = nil
             r.destinationAddress = nil
             r.rawText = ""

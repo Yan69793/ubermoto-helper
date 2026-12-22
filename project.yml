@@ -12,6 +12,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"   # só iPhone
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"   # o envio ao TestFlight troca pelo número da execução do CI
+    GIT_COMMIT: local              # o CI troca pelo commit, que aparece em Ajustes
 targets:
   UberMotoHelper:
     type: application
@@ -24,6 +25,7 @@ targets:
         CFBundleDisplayName: UberMoto Helper
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        GitCommit: $(GIT_COMMIT)
         # Só usa a criptografia do próprio iOS (HTTPS da Apple). Evita a pergunta de exportação a cada build.
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}

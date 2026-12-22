@@ -34,6 +34,7 @@ let package = Package(
                 "NavigationParserTests.swift",
                 "DestinationQueueTests.swift",
                 "ChainedRideTests.swift",
+                "RideTimingTests.swift",
                 "SigningExpiryTests.swift",
                 "OfferCoverageTests.swift",
                 "HomoglyphsTests.swift",
