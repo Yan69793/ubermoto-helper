@@ -84,6 +84,9 @@ struct MonitorView: View {
                         Spacer()
                         Text(card.fare.brl).monospacedDigit()
                     }
+                    let limit = card.maxTripKm(goalPerKm: SettingsStore.current().minRevenuePerKm)
+                    Text(limit < 0.5 ? "Não vale, a coleta é longe demais" : "Vale se a entrega tiver até \(limit.br()) km")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(limit < 0.5 ? Color.red : Color.primary)
                     Text("Custo até a coleta, cerca de \(card.pickupCost(perKm: SettingsStore.current().costPerKm).brl) (aprox. \(card.pickupKm.br()) km)")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }

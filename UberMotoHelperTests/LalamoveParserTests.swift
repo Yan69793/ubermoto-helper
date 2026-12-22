@@ -171,6 +171,44 @@ final class LalamoveParserTests: XCTestCase {
         XCTAssertEqual(offer.tripKm, 6.7, accuracy: 0.001)
     }
 
+    /// Texto do OCR do iPhone em 18/12/2026, com o recado do cliente trocado: a bolinha vem junto do bairro, e
+    /// "Prioridade" é o tipo do pedido, não a coleta.
+    func testRealPriorityListReadsTheRightBairros() {
+        let lines = ["Entregando", "Início Em rota Acima de 50 km Outro", "Coleta em 10 km X", "(~4.9 km) Colete agora",
+                     "Prioridade", "• Cosme Velho", "Centro", "LalaGo", "• RECADO DO CLIENTE", "$ R$20,64",
+                     "(~5.1 km) Colete agora", "Normal", "O Copacabana", "Leblon", "LalaGo", "R$9,80",
+                     "Fazer pedidos Registros Carteira Missão Meu perfil"]
+        XCTAssertEqual(LalamoveParser.read(lines), .list([
+            .init(pickupKm: 4.9, fare: 20.64, pickupBairro: "Cosme Velho", destinationBairro: "Centro"),
+            .init(pickupKm: 5.1, fare: 9.80, pickupBairro: "Copacabana", destinationBairro: "Leblon")]))
+    }
+
+    /// Ícone ao lado do valor lido como "1" ou "①" (tela de 22/12/2026). Outro algarismo solto continua derrubando.
+    func testIconBesideTheFareDoesNotDropTheOrder() throws {
+        let at = try XCTUnwrap(Self.detail.firstIndex(of: "R$11,74"))
+        let clean = LalamoveParser.read(Self.detail)
+        for icon in ["1", "①"] {
+            for position in [at, at + 1] {
+                var lines = Self.detail
+                lines.insert(icon, at: position)
+                XCTAssertEqual(LalamoveParser.read(lines), clean, "\(icon) em \(position)")
+            }
+        }
+        for broken in ["6", "11", "6 00"] {
+            var lines = Self.detail
+            lines.insert(broken, at: at + 1)
+            XCTAssertEqual(LalamoveParser.read(lines), .other("pedido da Lalamove sem valor único"), broken)
+        }
+    }
+
+    func testLongestDeliveryThatStillPaysTheGoal() {
+        func card(_ fare: Double, _ km: Double) -> LalamoveParser.Card {
+            .init(pickupKm: km, fare: fare, pickupBairro: nil, destinationBairro: nil)
+        }
+        XCTAssertEqual(card(16.16, 3.3).maxTripKm(goalPerKm: 1.6), 6.8, accuracy: 0.001)
+        XCTAssertLessThan(card(7.35, 5.3).maxTripKm(goalPerKm: 1.6), 0)
+    }
+
     func testList() {
         XCTAssertEqual(LalamoveParser.read(Self.list), .list([
             .init(pickupKm: 3, fare: 11.74, pickupBairro: "Botafogo", destinationBairro: "Centro"),

@@ -21,6 +21,10 @@ enum LalamoveParser {
         let destinationBairro: String?
 
         func pickupCost(perKm cost: Double) -> Double { pickupKm * cost }
+
+        /// Até quantos km de entrega o pedido ainda paga a meta de R$/km, contando a ida até a coleta. A lista não
+        /// mostra essa distância. Zero ou menos: a coleta sozinha já derruba o pedido.
+        func maxTripKm(goalPerKm goal: Double) -> Double { fare / max(goal, 0.01) - pickupKm }
     }
 
     enum Screen: Equatable {
@@ -121,7 +125,7 @@ enum LalamoveParser {
     private static func fares(in lines: [String]) -> [Double]? {
         var out: [Double] = []
         var afterValue = false
-        for line in lines {
+        for line in lines where !isPriceIcon(line) {
             if OfferParser.isIgnoredFareLine(line, allowingExtra: true) {
                 afterValue = false
                 continue
@@ -146,6 +150,10 @@ enum LalamoveParser {
         }
         return out.allSatisfy(OfferParser.fareRange.contains) ? out : nil
     }
+
+    /// O "i" de informação e a seta de tarifa alta, ao lado do valor, saem do OCR como "1" sozinho (22/12/2026).
+    /// Só o 1: outro algarismo solto pode ser pedaço de valor.
+    private static func isPriceIcon(_ line: String) -> Bool { ["1", "①"].contains(line) }
 
     /// Primeiro valor que casa. `text` fica só com o que vem depois dele.
     private static func take(_ regex: NSRegularExpression, from text: inout String) -> Double? {
@@ -245,9 +253,9 @@ enum LalamoveParser {
                   let fareAt = body.firstIndex(where: isFareLine), fareAt > services[0],
                   let header = groups(cardHeader, lines[start]) ?? groups(cardKm, lines[start]),
                   let away = km(header[1], header[2]) else { return nil }
-            let names = body[..<services[0]].filter { line in
+            let names = body[..<services[0]].map(withoutBullet).filter { line in
                 line.filter(\.isLetter).count >= 3 && !line.contains(where: \.isNumber)
-                    && !["normal", "agrupado"].contains(line.lowercased())
+                    && !["normal", "agrupado", "prioridade"].contains(line.lowercased())
             }
             // Entre o serviço e o valor cabe só o recado do cliente. Mais que isso é outro cartão sem cabeçalho.
             let between = body[(services[0] + 1)..<fareAt].filter { $0.filter(\.isLetter).count >= 3 }
@@ -257,6 +265,12 @@ enum LalamoveParser {
             return Card(pickupKm: away, fare: values[0], pickupBairro: known ? names.first : nil,
                         destinationBairro: known ? names.last : nil)
         }
+    }
+
+    /// A bolinha da parada vem na frente do bairro como "•" ou "O" ("• Lagoa", "O Copacabana").
+    private static func withoutBullet(_ line: String) -> String {
+        let name = line.drop { !$0.isLetter && !$0.isNumber }
+        return String(name.hasPrefix("O ") ? name.dropFirst(2) : name)
     }
 
     // MARK: - Apoio
