@@ -64,7 +64,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Volta para casa")
                 } footer: {
-                    Text("Inclua rua, número e município para a confirmação. Com o endereço preenchido, o cartão mostra a oferta contando a volta vazia do destino até aqui. O endereço fica só neste iPhone e vai para o serviço de mapas da Apple para calcular a rota. Vazio desliga.")
+                    Text("Inclua rua, número e município para a confirmação. Com o endereço preenchido, o cartão mostra a oferta contando a volta vazia do destino até aqui, sem aviso separado. O endereço fica só neste iPhone e vai para o serviço de mapas da Apple para calcular a rota. Vazio desliga.")
                 }
 
                 Section {

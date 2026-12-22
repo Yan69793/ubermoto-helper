@@ -170,13 +170,11 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertEqual(monitor.routeStatus, .unverified)
     }
 
-    func testReturnFinishedAfterStopDoesNotNotify() async {
+    func testReturnFinishedAfterStopIsNotShown() async {
         let saved = configure(home: "Casa Teste", risk: false, route: false)
         defer { restore(saved) }
         let gate = AsyncGate()
         let started = expectation(description: "consulta de volta iniciada")
-        let unexpected = expectation(description: "nenhum aviso de volta depois de Parar")
-        unexpected.isInverted = true
         let dependencies = MonitorController.Dependencies(
             notifyOffer: { _, _, _ in },
             drive: { _, _ in
@@ -184,7 +182,6 @@ final class MonitorControllerStopTests: XCTestCase {
                 await gate.wait()
                 return RiskCheckService.Drive(km: 4.2, minutes: 12)
             },
-            notifyReturn: { _, _ in unexpected.fulfill() },
             clearCaptureStopped: {}
         )
         let monitor = MonitorController(dependencies: dependencies)
@@ -195,28 +192,28 @@ final class MonitorControllerStopTests: XCTestCase {
 
         monitor.stop()
         await gate.open()
-        await fulfillment(of: [unexpected], timeout: 0.2)
+        try? await Task.sleep(for: .milliseconds(200))
 
         XCTAssertEqual(monitor.returnStatus, .unverified)
     }
 
-    /// A volta vazia só avisa se a oferta já não era vermelha, e só toca se continuar valendo.
-    func testReturnNoticeSoundsOnlyWhenItStillPays() async {
+    /// A volta vazia fica só no cartão. A oferta tem um aviso, com a cor dela, mesmo quando a volta não compensa.
+    func testReturnStaysOnTheCardAndTheOfferHasOneNotice() async {
         let saved = configure(home: "Casa Teste", risk: false, route: false)
         defer { restore(saved) }
-        for (fare, returnKm, returnMinutes, expected) in [(10.0, 0.5, 1.0, [true]), (10.0, 20.0, 40.0, [false]), (2.0, 0.5, 1.0, [])] {
-            var sounds: [Bool] = []
+        for (returnKm, returnMinutes, withReturn) in [(0.5, 1.0, Verdict.green), (20.0, 40.0, Verdict.red)] {
+            var notices: [Verdict] = []
             let monitor = MonitorController(dependencies: .init(
-                notifyOffer: { _, _, _ in },
+                notifyOffer: { analysis, _, _ in notices.append(analysis.verdict) },
                 drive: { _, _ in RiskCheckService.Drive(km: returnKm, minutes: returnMinutes) },
-                notifyReturn: { _, sound in sounds.append(sound) },
                 clearCaptureStopped: {}))
-            var offer = ParsedOffer(fare: fare, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12)
+            var offer = ParsedOffer(fare: 10, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12)
             offer.destinationAddress = "Destino Teste"
             monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
             for _ in 0..<100 where monitor.returnStatus == .checking { try? await Task.sleep(for: .milliseconds(20)) }
-            guard case .done = monitor.returnStatus else { XCTFail("volta não calculada, tarifa \(fare)"); continue }
-            XCTAssertEqual(sounds, expected, "tarifa \(fare), volta \(returnKm)")
+            guard case .done(let trip) = monitor.returnStatus else { XCTFail("volta não calculada, \(returnKm)"); continue }
+            XCTAssertEqual(trip.verdict, withReturn, "volta \(returnKm)")
+            XCTAssertEqual(notices, [.green], "volta \(returnKm)")
         }
     }
 

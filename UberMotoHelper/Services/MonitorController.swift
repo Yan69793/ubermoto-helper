@@ -57,9 +57,6 @@ final class MonitorController {
         var notifyAcceptedRoute: @MainActor (RouteAssessment, (name: String, bairro: String)?, Bool) -> Void = { route, zone, sound in
             NotificationService.shared.notifyRoute(route, excluding: zone, sound: sound, accepted: true)
         }
-        var notifyReturn: @MainActor (ReturnTrip, Bool) -> Void = { trip, sound in
-            NotificationService.shared.notifyReturn(trip, sound: sound)
-        }
         /// Aviso silencioso com os destinos guardados (atual, próxima). Os dois nil = tirar o aviso.
         var showPinned: @MainActor (_ current: String?, _ next: String?) -> Void = { current, next in
             NotificationService.shared.showPinned(current: current, next: next)
@@ -602,6 +599,7 @@ final class MonitorController {
     }
 
     /// Distância do destino até casa, para mostrar a oferta com a volta vazia. Não depende do alerta de risco.
+    /// Só no cartão, sem aviso: um segundo banner, segundos depois, podia tomar o lugar do VALE (pedido de 22/12).
     private func checkReturn(of analysis: OfferAnalysis, settings: CostSettings) {
         returnTask?.cancel()
         let home = SettingsStore.homeAddress
@@ -616,10 +614,6 @@ final class MonitorController {
             guard let drive else { self.returnStatus = .unverified; return }
             let trip = ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes, settings: settings)
             self.returnStatus = .done(trip)
-            // Oferta que já não vale sem a volta não precisa de segundo aviso. Som só se continua valendo.
-            if analysis.verdict != .red {
-                dependencies.notifyReturn(trip, SettingsStore.soundEnabled && trip.verdict == .green)
-            }
         }
     }
 
