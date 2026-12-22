@@ -25,6 +25,7 @@ enum HistoryExport {
         let readingLabel: String?
         let destinationRiskLevel: String?
         let routeRiskLevel: String?
+        let platformPerKm: Double?
     }
 
     static func rows(from records: [OfferRecord]) -> [Row] {
@@ -35,7 +36,8 @@ enum HistoryExport {
                     pickupMin: r.pickupMin, tripMin: r.tripMin, pickupUnknown: r.pickupUnknown == true,
                     costPerKm: r.costPerKm, revenuePerKm: r.revenuePerKm, profit: r.profit,
                     grossPerHour: r.grossPerHour, verdict: r.verdictRaw, accepted: r.isAccepted,
-                    readingLabel: r.readingLabel, destinationRiskLevel: r.riskLevel, routeRiskLevel: r.routeLevel)
+                    readingLabel: r.readingLabel, destinationRiskLevel: r.riskLevel, routeRiskLevel: r.routeLevel,
+                    platformPerKm: r.platformPerKm)
             }
     }
 
@@ -77,6 +79,8 @@ enum FullExport {
         let preferredBairros: [String]
         let rideTimings: [RideTiming]
         let offers: [HistoryExport.Row]
+        /// Quando a leitura esteve viva. Só horários. nil = cópia de antes do campo.
+        let watch: [WatchSegment]?
     }
 
     static let shiftsKey = "workShifts.v1"
@@ -87,8 +91,8 @@ enum FullExport {
                            "nmax.gas", "nmax.efficiency", "nmax.service", "nmax.rubber", "nmax.parts", "nmax.insurance",
                            "nmax.tax", "nmax.depreciation", "nmax.km", "nmax.next"]
 
-    static func make(trips: [TripRecord], offers: [OfferRecord], defaults: UserDefaults = .standard,
-                     now: Date = .now) -> File {
+    static func make(trips: [TripRecord], offers: [OfferRecord], watch: [WatchSegment] = [],
+                     defaults: UserDefaults = .standard, now: Date = .now) -> File {
         let raw = defaults.data(forKey: shiftsKey) ?? Data()
         let shifts = raw.isEmpty ? [] : try? JSONDecoder().decode([WorkShift].self, from: raw)
         var costs: [String: Double] = [:]
@@ -103,7 +107,7 @@ enum FullExport {
                     serviceLog: defaults.string(forKey: serviceLogKey) ?? "",
                     avoidedBairros: defaults.stringArray(forKey: SettingsKeys.avoidedBairros) ?? [],
                     preferredBairros: defaults.stringArray(forKey: SettingsKeys.preferredBairros) ?? [],
-                    rideTimings: RideTiming.load(defaults), offers: HistoryExport.rows(from: offers))
+                    rideTimings: RideTiming.load(defaults), offers: HistoryExport.rows(from: offers), watch: watch)
     }
 
     static func data(_ file: File) throws -> Data {
@@ -122,7 +126,8 @@ struct FullExportFile: Transferable {
         FileRepresentation(exportedContentType: .json) { item in
             let context = ModelContext(item.container)
             let file = FullExport.make(trips: try context.fetch(FetchDescriptor<TripRecord>()),
-                                       offers: try context.fetch(FetchDescriptor<OfferRecord>()))
+                                       offers: try context.fetch(FetchDescriptor<OfferRecord>()),
+                                       watch: WatchStore.shared.all())
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("ubermoto-historico.json")
             try FullExport.data(file).write(to: url, options: .atomic)
             return SentTransferredFile(url)

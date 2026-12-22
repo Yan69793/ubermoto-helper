@@ -35,6 +35,19 @@ final class OfferRecordTests: XCTestCase {
         XCTAssertEqual(recent.destinationAddress, "R. Exemplo B")
     }
 
+    /// O R$/km da Uber fica no registro mesmo depois de o texto lido ser apagado.
+    func testPlatformPerKmOutlivesTheRawText() throws {
+        let context = try makeContext()
+        let offer = try XCTUnwrap(OfferParser.parse(lines: OfferParserTests.realUberMotoCard))
+        let now = Date()
+        let record = OfferRecord(analysis: OfferCalculator.analyze(offer, settings: CostSettings()), costPerKm: 0.4,
+                                 rawText: "texto", date: now.addingTimeInterval(-30 * 3_600))
+        context.insert(record)
+        OfferRecord.purgeAddresses(olderThan: 24, in: context, now: now)
+        XCTAssertEqual(record.rawText, "")
+        XCTAssertEqual(try XCTUnwrap(record.platformPerKm), 1.63, accuracy: 0.001)
+    }
+
     /// Quem guarda o endereço para sempre (prazo 0) não passa pela limpeza, então o bairro já nasce com o registro.
     func testBairroIsFilledWhenTheRecordIsCreated() throws {
         let context = try makeContext()

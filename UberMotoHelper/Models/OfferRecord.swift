@@ -35,6 +35,9 @@ final class OfferRecord {
     /// Conferência manual da leitura (pesquisa de 10/12/2026): "certa", "errada" ou nil (não conferida).
     /// É a verdade de campo para medir quantas ofertas o OCR leu errado.
     var readingLabel: String?
+    /// "Est. de R$ x/km" impresso pela própria Uber. nil = não lido, ou registro de antes do campo.
+    /// Fica depois da limpeza do texto: serve para medir se a cor do app diz algo que o cartão já não diz.
+    var platformPerKm: Double?
 
     // Alerta de área de risco (fases 1 e 2). Nome de comunidade é dado público do IPP, não do passageiro,
     // então estes campos não entram na limpeza de endereços. Opcionais: registro antigo fica nil.
@@ -66,6 +69,7 @@ final class OfferRecord {
         pickupBairro = Self.officialBairro(in: a.offer.pickupAddress)
         destinationBairro = Self.officialBairro(in: a.offer.destinationAddress)
         pickupUnknown = a.offer.pickupUnknown ? true : nil
+        platformPerKm = a.offer.platformPerKm
         uid = UUID()
     }
 

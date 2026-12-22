@@ -146,6 +146,7 @@ final class MonitorController {
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
+    @ObservationIgnored private let watch = WatchStore.shared
     @ObservationIgnored private var previousSample: (date: Date, charge: Double?)?
     @ObservationIgnored private var enabledBattery = false
     @ObservationIgnored private var readingEnabled = false
@@ -243,6 +244,7 @@ final class MonitorController {
             previousSample = nil
             return
         }
+        watch.seen(at: date)
         let device = UIDevice.current
         let level = Double(device.batteryLevel)
         let charge: Double? = device.batteryState == .unplugged && level >= 0 ? level : nil
@@ -345,6 +347,7 @@ final class MonitorController {
         resetRecovery()
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
+        watch.close(.stopped)            // depois de uma queda já está fechado, com o motivo dela
         metrics.flush()
     }
 
@@ -399,6 +402,7 @@ final class MonitorController {
     /// Falhou, ou caiu de novo logo depois de religar: avisa por notificação e ainda espera o próximo desbloqueio.
     private func captureLost(afterResume: Bool, byUser: Bool) {
         if !afterResume {
+            watch.close(byUser ? .droppedByUser : .dropped)
             lastDropAt = .now
             lastDropByUser = byUser
             pickerIfResumeFails = false
@@ -530,7 +534,12 @@ final class MonitorController {
         readingEnabled = !visible
         previousSample = nil
         processor.setPaused(visible)
-        if visible { purgeOldAddresses() } else { metrics.flush() }
+        if visible {
+            watch.close(.onScreen)
+            purgeOldAddresses()
+        } else {
+            metrics.flush()
+        }
     }
 
     /// Entrada única para uma oferta lida, venha da captura ou do teste manual.

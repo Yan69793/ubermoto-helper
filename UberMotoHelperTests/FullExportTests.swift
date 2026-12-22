@@ -39,8 +39,10 @@ final class FullExportTests: XCTestCase {
         defaults.set(0.47, forKey: SettingsKeys.costPerKm)
         defaults.set("troca de óleo", forKey: FullExport.serviceLogKey)
 
+        let segment = WatchSegment(start: Date(timeIntervalSince1970: 1_797_000_000),
+                                   end: Date(timeIntervalSince1970: 1_797_000_600), reason: "parada")
         let data = try FullExport.data(FullExport.make(trips: context.fetch(FetchDescriptor<TripRecord>()),
-                                                       offers: [], defaults: defaults))
+                                                       offers: [], watch: [segment], defaults: defaults))
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let back = try decoder.decode(FullExport.File.self, from: data)
@@ -51,6 +53,7 @@ final class FullExportTests: XCTestCase {
         XCTAssertEqual(back.costs[SettingsKeys.costPerKm], 0.47)
         XCTAssertNil(back.costs["nmax.km"], "custo não preenchido não vira zero")
         XCTAssertEqual(back.serviceLog, "troca de óleo")
+        XCTAssertEqual(back.watch, [segment])
     }
 
     func testUnreadableShiftsAreReportedInsteadOfLookingEmpty() throws {
@@ -76,6 +79,7 @@ final class FullExportTests: XCTestCase {
         for secret in ["Sintética", "Passageira", "4,89", "4.89", "1478"] {
             XCTAssertFalse(text.contains(secret), secret)
         }
+        XCTAssertTrue(text.contains("\"platformPerKm\" : 1.63"))
         XCTAssertTrue(text.contains("7.02"), "a oferta tem de estar no arquivo, senão o teste não prova nada")
     }
 }

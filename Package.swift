@@ -41,6 +41,7 @@ let package = Package(
                 "DriverLimitsTests.swift",
                 "LalamoveParserTests.swift",
                 "WorkPaceTests.swift",
+                "WatchLogTests.swift",
             ]
         ),
     ]
