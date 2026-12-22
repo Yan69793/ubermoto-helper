@@ -13,7 +13,7 @@ import Foundation
 /// paradas ainda não foram vistos: não são lidos.
 enum LalamoveParser {
 
-    /// Um pedido da lista. Sem o km da entrega não há lucro nem cor, só o custo de chegar à coleta.
+    /// Um pedido da lista. Sem o km da entrega não há lucro nem cor: só o custo da coleta e o limite de `hint`.
     struct Card: Equatable, Sendable {
         let pickupKm: Double
         let fare: Double
@@ -25,6 +25,18 @@ enum LalamoveParser {
         /// Até quantos km de entrega o pedido ainda paga a meta de R$/km, contando a ida até a coleta. A lista não
         /// mostra essa distância. Zero ou menos: a coleta sozinha já derruba o pedido.
         func maxTripKm(goalPerKm goal: Double) -> Double { fare / max(goal, 0.01) - pickupKm }
+
+        enum Hint: Equatable { case upTo(Double), borderline, tooFar, overLimit }
+
+        /// O que dá para dizer sem o km da entrega, com as mesmas regras de cor da oferta: "tooFar" e "overLimit" só
+        /// quando o pedido aberto sairia vermelho com qualquer entrega de 0,5 km ou mais.
+        func hint(settings: CostSettings) -> Hint {
+            let reasons = settings.limits.reasons(for: ParsedOffer(fare: fare, pickupKm: pickupKm, tripKm: 0))
+            if reasons.contains(where: { $0.ceiling == .red }) { return .overLimit }
+            if maxTripKm(goalPerKm: settings.minRevenuePerKm * settings.yellowTolerance) < 0.5 { return .tooFar }
+            let limit = maxTripKm(goalPerKm: settings.minRevenuePerKm)
+            return limit < 0.5 ? .borderline : .upTo((limit * 10 + 0.000_1).rounded(.down) / 10)   // para baixo: não prometer
+        }
     }
 
     enum Screen: Equatable {
@@ -125,7 +137,10 @@ enum LalamoveParser {
     private static func fares(in lines: [String]) -> [Double]? {
         var out: [Double] = []
         var afterValue = false
-        for line in lines where !isPriceIcon(line) {
+        for (index, line) in lines.enumerated() {
+            if isPriceIcon(line), [index - 1, index + 1].contains(where: { lines.indices.contains($0) && hasMoney(lines[$0]) }) {
+                continue
+            }
             if OfferParser.isIgnoredFareLine(line, allowingExtra: true) {
                 afterValue = false
                 continue
@@ -152,7 +167,7 @@ enum LalamoveParser {
     }
 
     /// O "i" de informação e a seta de tarifa alta, ao lado do valor, saem do OCR como "1" sozinho (22/12/2026).
-    /// Só o 1: outro algarismo solto pode ser pedaço de valor.
+    /// Só encostado no valor, e só o 1: outro algarismo solto pode ser pedaço de valor.
     private static func isPriceIcon(_ line: String) -> Bool { ["1", "①"].contains(line) }
 
     /// Primeiro valor que casa. `text` fica só com o que vem depois dele.

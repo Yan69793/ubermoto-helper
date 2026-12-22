@@ -207,6 +207,28 @@ final class LalamoveParserTests: XCTestCase {
         }
         XCTAssertEqual(card(16.16, 3.3).maxTripKm(goalPerKm: 1.6), 6.8, accuracy: 0.001)
         XCTAssertLessThan(card(7.35, 5.3).maxTripKm(goalPerKm: 1.6), 0)
+
+        var settings = CostSettings(costPerKm: 0.44, minRevenuePerKm: 1.6)
+        XCTAssertEqual(card(16.10, 3.3).hint(settings: settings), .upTo(6.7), "6,76 não pode virar 6,8")
+        XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .upTo(6.8))
+        XCTAssertEqual(card(7.35, 5.3).hint(settings: settings), .tooFar)
+        // A lista não pode dizer "não vale" para o que, aberto, sairia "No limite".
+        XCTAssertEqual(card(7.35, 4.3).hint(settings: settings), .borderline)
+        let opened = OfferCalculator.analyze(ParsedOffer(fare: 7.35, pickupKm: 4.3, tripKm: 0.9), settings: settings)
+        XCTAssertEqual(opened.verdict, .yellow)
+        settings.limits.maxPickupKm = 3
+        XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .overLimit)
+        settings.limits = DriverLimits(minFare: 20)
+        XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .overLimit)
+    }
+
+    func testIconOnlyCountsBesideTheFare() throws {
+        let list = ["(~4.5 km) Colete agora", "Normal", "Leblon", "Copacabana", "LalaGo", "1", "R$12,27"] + Self.tabs
+        XCTAssertEqual(LalamoveParser.read(list), .list([
+            .init(pickupKm: 4.5, fare: 12.27, pickupBairro: "Leblon", destinationBairro: "Copacabana")]))
+        var lines = Self.detail
+        lines.insert("①", at: try XCTUnwrap(lines.firstIndex(of: "Centro")) + 1)
+        XCTAssertEqual(LalamoveParser.read(lines), .other("pedido da Lalamove sem valor único"))
     }
 
     func testList() {

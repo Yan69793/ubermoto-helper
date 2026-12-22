@@ -69,7 +69,7 @@ struct MonitorView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(.red, lineWidth: 2))
     }
 
-    /// A lista não traz o km da entrega: mostra só o custo de chegar à coleta, sem cor.
+    /// A lista não traz o km da entrega: mostra o custo de chegar à coleta e até que distância o pedido ainda vale.
     private var lalamoveList: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Lista da Lalamove").font(.headline)
@@ -84,9 +84,7 @@ struct MonitorView: View {
                         Spacer()
                         Text(card.fare.brl).monospacedDigit()
                     }
-                    let limit = card.maxTripKm(goalPerKm: SettingsStore.current().minRevenuePerKm)
-                    Text(limit < 0.5 ? "Não vale, a coleta é longe demais" : "Vale se a entrega tiver até \(limit.br()) km")
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(limit < 0.5 ? Color.red : Color.primary)
+                    lalamoveHint(card.hint(settings: SettingsStore.current())).font(.subheadline.weight(.semibold))
                     Text("Custo até a coleta, cerca de \(card.pickupCost(perKm: SettingsStore.current().costPerKm).brl) (aprox. \(card.pickupKm.br()) km)")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -100,6 +98,15 @@ struct MonitorView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func lalamoveHint(_ hint: LalamoveParser.Card.Hint) -> Text {
+        switch hint {
+        case .upTo(let km): return Text("Vale se a entrega tiver até \(km.br()) km")
+        case .borderline: return Text("No limite, só com entrega bem curta")
+        case .tooFar: return Text("Não vale, a coleta é longe demais").foregroundColor(.red)
+        case .overLimit: return Text("Não vale, fora dos seus limites").foregroundColor(.red)
+        }
     }
 
     /// Fora do diagnóstico recolhido: lá ninguém achava, e o contador ficou em zero por seis dias.
