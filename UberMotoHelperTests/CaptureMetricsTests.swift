@@ -245,6 +245,32 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertTrue(m.summaryLines.contains { $0.hasPrefix("Falhas ao gravar no histórico: oferta") })
     }
 
+    func testDropTimesKeepClockAndLabel() throws {
+        var m = CaptureMetrics(day: "2026-12-22")
+        XCTAssertNil(m.dropTimes)
+        let at = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 7, minute: 5, second: 9)))
+        m.record(.captureError(moment: .start, label: "SCStream -3802", background: false), now: at)
+        XCTAssertNil(m.dropTimes)
+        m.record(.captureError(moment: .drop, label: "SCStream -3817 encerrada pelo sistema a pedido", background: true), now: at)
+        XCTAssertEqual(m.dropTimes, ["07:05:09 SCStream -3817 encerrada pelo sistema a pedido (fundo)"])
+        XCTAssertTrue(m.summaryLines.contains("Hora das quedas: 07:05:09 SCStream -3817 encerrada pelo sistema a pedido (fundo)"))
+        XCTAssertEqual(try JSONDecoder().decode(CaptureMetrics.self, from: JSONEncoder().encode(m)), m)
+        for i in 0..<60 { m.record(.captureError(moment: .drop, label: "erro \(i)", background: true), now: at) }
+        XCTAssertEqual(m.dropTimes?.count, CaptureMetrics.maxDropTimes)
+        XCTAssertEqual(m.dropTimes?.last, "07:05:09 erro 59 (fundo)")
+        XCTAssertEqual(m.merging(m).dropTimes?.count, CaptureMetrics.maxDropTimes)
+        let empty = CaptureMetrics(day: "2026-12-22")
+        XCTAssertNil(empty.merging(empty).dropTimes)
+    }
+
+    /// Arquivo gravado antes do campo existir tem de continuar legível, senão o dia seria renomeado e zerado.
+    func testDayFileWithoutDropTimesStillDecodes() throws {
+        let old = Data(#"{"day":"2026-12-21","counters":{"streamDrop":2},"maxima":{}}"#.utf8)
+        let m = try JSONDecoder().decode(CaptureMetrics.self, from: old)
+        XCTAssertNil(m.dropTimes)
+        XCTAssertEqual(m.value(.streamDrop), 2)
+    }
+
     /// O resumo aparece na tela que pode entrar na captura: nada nele pode virar tarifa ou distância.
     func testSummaryHasNoFareOrDistance() {
         var m = CaptureMetrics(day: "2026-12-10")
@@ -253,6 +279,7 @@ final class CaptureMetricsTests: XCTestCase {
         m.record(.rejection("menos de duas distâncias abaixo da tarifa"))
         m.record(.ocrDuration(seconds: 0.2, level: "accurate"))
         m.record(.device(seconds: 10, thermal: "normal", lowPower: false))
+        m.record(.captureError(moment: .drop, label: "SCStream -3817", background: true))
         for line in m.summaryLines {
             XCTAssertFalse(line.contains("R$"), line)
             XCTAssertNil(line.range(of: #"\d\s*km\b"#, options: .regularExpression), line)

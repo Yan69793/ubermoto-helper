@@ -126,6 +126,10 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     var day: String
     private(set) var counters: [String: Double] = [:]
     private(set) var maxima: [String: Double] = [:]
+    /// Hora de cada queda do dia, com o rótulo do erro. Opcional: arquivo de versão anterior não tem o campo.
+    private(set) var dropTimes: [String]?
+    /// Fica com as mais novas.
+    static let maxDropTimes = 50
 
     init(day: String) { self.day = day }
 
@@ -231,6 +235,12 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.dropAbandoned)
         case let .captureError(moment, label, background):
             add(.captureError, key: "\(moment.rawValue) \(label) (\(background ? "fundo" : "frente"))")
+            // Aqui passa toda queda, inclusive a encerrada pelo sistema, que não conta como `streamDrop`.
+            if moment == .drop {
+                let time = Calendar.current.dateComponents([.hour, .minute, .second], from: now)
+                let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
+                keep(dropTimes: (dropTimes ?? []) + ["\(clock) \(label) (\(background ? "fundo" : "frente"))"])
+            }
         case .ride(let what):
             add(.ride, key: what)
         case .screenPhrase(let phrase):
@@ -250,6 +260,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         var out = self
         for (key, amount) in other.counters { out.counters[key, default: 0] += amount }
         for (key, amount) in other.maxima { out.maxima[key] = Swift.max(out.maxima[key] ?? 0, amount) }
+        out.keep(dropTimes: (dropTimes ?? []) + (other.dropTimes ?? []))
         return out
     }
 
@@ -312,6 +323,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             "Voltas depois de pausa de mais de 30 min (fora do tempo cego): \(count(.backAfterLongBreak))",
             "Voltas não verificadas (mais de 1 min, ou bloqueio sem desbloqueio visto): \(count(.backUnverified)), \(seconds(value(.secondsUnverified)))",
         ]
+        if let dropTimes { lines.append("Hora das quedas: " + dropTimes.joined(separator: ", ")) }
         for group in Group.allCases {
             let items = entries(group)
             guard !items.isEmpty else { continue }
@@ -321,6 +333,10 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     }
 
     // MARK: - Interno
+
+    private mutating func keep(dropTimes all: [String]) {
+        dropTimes = all.isEmpty ? nil : Array(all.suffix(Self.maxDropTimes))
+    }
 
     private mutating func add(_ counter: Counter, _ amount: Double = 1) {
         counters[counter.rawValue, default: 0] += amount

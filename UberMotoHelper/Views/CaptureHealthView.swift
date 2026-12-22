@@ -60,6 +60,11 @@ struct CaptureHealthView: View {
                 if !metrics.entries(.ocrError).isEmpty {
                     Section("Erros da leitura") { entries(metrics, .ocrError) }
                 }
+                if let times = metrics.dropTimes {
+                    Section("Hora das quedas") {
+                        ForEach(Array(times.reversed().enumerated()), id: \.offset) { Text($0.element) }
+                    }
+                }
                 if !metrics.entries(.captureError).isEmpty {
                     Section("Erros da captura") { entries(metrics, .captureError) }
                 }
