@@ -724,6 +724,7 @@ final class MonitorController {
               let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
         record.destinationAddress = destination
         record.pickupAddress = record.pickupAddress ?? offer.pickupAddress
+        record.fillBairros()
         modelContext.saveReporting("endereço tardio")
         let slots = DestinationQueue.load().slots
         if slots.current == id || slots.next == id { queueChanged() }

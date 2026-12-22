@@ -325,13 +325,16 @@ final class RideFollowTests: XCTestCase {
     func testAcceptCardFillsMissingAddress() throws {
         let pinned = Pinned()
         let monitor = makeMonitor(pinned)
-        let o = offer(7.02, to: "Rua B")
+        var o = offer(7.02, to: "Rua B")
+        o.destinationAddress = "Rua B, 10, Tijuca, Rio de Janeiro"
         var blind = o
         blind.destinationAddress = nil
         let id = try read(blind, in: monitor)
+        XCTAssertNil(OfferRecord.record(uid: id, in: container.mainContext)?.destinationBairro)
         monitor.handleScreen(card(o, after: 5))
         XCTAssertEqual(DestinationQueue.load().current, id)
         XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.destinationAddress, o.destinationAddress)
+        XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.destinationBairro, "Tijuca", "endereço tardio também dá o bairro")
         XCTAssertEqual(pinned.current, o.destinationAddress)
     }
 

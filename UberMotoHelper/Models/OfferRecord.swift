@@ -21,7 +21,7 @@ final class OfferRecord {
     // Opcionais novos: o SwiftData migra sozinho registros antigos (ficam nil).
     var pickupAddress: String?
     var destinationAddress: String?
-    /// Bairro da busca e do destino, lidos ao criar o registro. Nos registros de antes, ao apagar o endereço.
+    /// Bairro da busca e do destino, lidos junto com o endereço. Nos registros de antes, ao apagar o endereço.
     /// Ficam depois da limpeza: bairro não identifica o passageiro
     /// (mesma regra do `TripRecord`), e sem ele não dá para medir quanto vale terminar em cada região.
     var pickupBairro: String?
@@ -237,6 +237,12 @@ final class OfferRecord {
         RideTiming.bairro(in: address).flatMap(DriverLimits.officialBairro)
     }
 
+    /// Para o endereço que chegou depois do registro e para o registro de antes do campo existir. Não troca o que já tem.
+    func fillBairros() {
+        pickupBairro = pickupBairro ?? Self.officialBairro(in: pickupAddress)
+        destinationBairro = destinationBairro ?? Self.officialBairro(in: destinationAddress)
+    }
+
     /// Apaga endereços e texto bruto (que também contém endereço) de ofertas mais velhas que `hours`.
     /// Mantém tarifa, km, cálculo e só o bairro. `hours <= 0` = guardar sempre.
     @MainActor
@@ -249,8 +255,7 @@ final class OfferRecord {
         var purged: [UUID] = []
         var changed = false
         for r in records where r.pickupAddress != nil || r.destinationAddress != nil || !r.rawText.isEmpty {
-            r.pickupBairro = r.pickupBairro ?? officialBairro(in: r.pickupAddress)
-            r.destinationBairro = r.destinationBairro ?? officialBairro(in: r.destinationAddress)
+            r.fillBairros()
             r.pickupAddress = nil
             r.destinationAddress = nil
             r.rawText = ""
