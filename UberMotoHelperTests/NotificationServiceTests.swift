@@ -127,16 +127,33 @@ final class NotificationServiceTests: XCTestCase {
         }
     }
 
-    /// O formato que o Yan usa hoje não muda com o interruptor novo desligado.
-    func testDefaultBannerKeepsTheSameText() throws {
+    /// Pedido de 22/12: o título é só a decisão, e os números ficam no corpo.
+    func testBannerTitleIsOnlyTheDecision() throws {
         let offer = try XCTUnwrap(OfferParser.parse(lines: OfferParserTests.realUberMotoCard))
         let analysis = OfferCalculator.analyze(offer, settings: CostSettings(costPerKm: 0.40))
         let today = NotificationService.offerBanner(analysis, compact: true, decisionFirst: false)
-        XCTAssertEqual(today.title, "🟢 Vale a pena · busca custa 0,44")
-        XCTAssertEqual(today.body, "Líquido/h 24,46, lucro 5,30")
+        XCTAssertEqual(today.title, "🟢 VALE")
+        XCTAssertEqual(today.body, "Líquido/h 24,46, lucro 5,30, busca custa 0,44")
         let new = NotificationService.offerBanner(analysis, compact: true, decisionFirst: true)
-        XCTAssertEqual(new.title, "🟢 Vale a pena · 1,63 por km")
-        XCTAssertEqual(new.body, "Líquido/h 24,46, lucro 5,30, busca custa 0,44\nBairro do destino: Bairro")
+        XCTAssertEqual(new.title, "🟢 VALE")
+        XCTAssertEqual(new.body, "Líquido/h 24,46, 1,63 por km, lucro 5,30, busca custa 0,44\nBairro do destino: Bairro")
+    }
+
+    /// Toda oferta aparece na tela. Só a que vale toca som, e só com o som ligado em Ajustes.
+    func testEveryOfferShowsAndOnlyTheGoodOneSounds() {
+        let all = stride(from: 1.0, through: 20, by: 0.1).map {
+            OfferCalculator.analyze(ParsedOffer(fare: $0, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12), settings: CostSettings())
+        }
+        for (verdict, title) in [(Verdict.green, "🟢 VALE"), (.yellow, "🟡 NO LIMITE"), (.red, "🔴 NÃO VALE")] {
+            guard let analysis = all.first(where: { $0.verdict == verdict }) else { XCTFail("sem oferta \(title)"); continue }
+            for uid in [nil, UUID()] {
+                let content = NotificationService.offerContent(analysis, sound: true, recordUID: uid)
+                XCTAssertEqual(content.title, title)
+                XCTAssertEqual(content.interruptionLevel, .active, "passivo não mostra banner")
+                XCTAssertEqual(content.sound != nil, verdict == .green, title)
+                XCTAssertNil(NotificationService.offerContent(analysis, sound: false, recordUID: uid).sound)
+            }
+        }
     }
 
     func testNotificationProblem() {

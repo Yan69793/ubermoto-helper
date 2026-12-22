@@ -5,7 +5,6 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.minRevenuePerKm) private var minRevenuePerKm = 1.20
     @AppStorage(SettingsKeys.minRevenuePerHour) private var minRevenuePerHour = 25.0
     @AppStorage(SettingsKeys.soundEnabled) private var soundEnabled = true
-    @AppStorage(SettingsKeys.notifyOnlyGreenYellow) private var notifyOnlyGreenYellow = false
     @AppStorage(SettingsKeys.addressRetentionHours) private var addressRetentionHours = 24.0
     @AppStorage(SettingsKeys.riskAlertEnabled) private var riskAlertEnabled = true
     @AppStorage(SettingsKeys.routeCheckEnabled) private var routeCheckEnabled = true
@@ -79,15 +78,18 @@ struct SettingsView: View {
                     Text("Acompanhar lê “Encontro com”, “Destino de” e “Viagem encontrada” no Uber. Guarda a corrida só em espaço vazio e passa a próxima para atual quando a viagem termina, sempre com Desfazer. Não aceita nem recusa nada. O aviso da Central é silencioso e mostra o endereço. Para esconder na tela bloqueada, use Pré-visualizações nos Ajustes do iPhone.")
                 }
 
-                Section("Aviso") {
+                Section {
                     Toggle("Modo moto, priorizar lucro por hora", isOn: $compact)
-                    Toggle("R$/km no título e bairro do destino", isOn: $decisionFirst)
-                    Toggle("Som e vibração", isOn: $soundEnabled)
-                    Toggle("Tons por avaliação", isOn: $tones).disabled(!soundEnabled)
+                    Toggle("R$/km e bairro do destino no detalhe", isOn: $decisionFirst)
+                    Toggle("Som e vibração quando vale", isOn: $soundEnabled)
+                    Toggle("Tom próprio do app", isOn: $tones).disabled(!soundEnabled)
                     if tones && soundEnabled {
-                        Text("Verde sobe, amarelo repete e vermelho desce. Um tom indica avaliação parcial. O iOS pode silenciar avisos passivos, incluindo o vermelho.").font(.caption)
+                        Text("Dois tons subindo quando vale. Um tom só quando vale pelo km, mas falta o tempo.").font(.caption)
                     }
-                    Toggle("Não avisar ofertas vermelhas", isOn: $notifyOnlyGreenYellow)
+                } header: {
+                    Text("Aviso")
+                } footer: {
+                    Text("Toda oferta aparece como VALE, NO LIMITE ou NÃO VALE. Só VALE toca som.")
                 }
 
                 Section {

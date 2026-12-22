@@ -568,9 +568,7 @@ final class MonitorController {
         }
         lastRecordUID = record?.uid
         lastAccepted = false
-        if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-            dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
-        }
+        dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
         checkRisk(of: output.offer, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
         // Por último: o cartão de aceite pode completar o destino desta oferta e refazer a checagem de risco.
@@ -618,8 +616,9 @@ final class MonitorController {
             guard let drive else { self.returnStatus = .unverified; return }
             let trip = ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes, settings: settings)
             self.returnStatus = .done(trip)
-            if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-                dependencies.notifyReturn(trip, SettingsStore.soundEnabled)
+            // Oferta que já não vale sem a volta não precisa de segundo aviso. Som só se continua valendo.
+            if analysis.verdict != .red {
+                dependencies.notifyReturn(trip, SettingsStore.soundEnabled && trip.verdict == .green)
             }
         }
     }

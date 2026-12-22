@@ -21,10 +21,11 @@ final class WatchLogTests: XCTestCase {
     func testGapOpensAnotherSegmentAndIsNotCounted() {
         var log = WatchLog()
         log.seen(at: t0)
-        log.seen(at: at(20))                    // no limite ainda é o mesmo trecho
-        XCTAssertTrue(log.seen(at: at(41)))
-        XCTAssertEqual(log.segments, [WatchSegment(start: t0, end: at(20), reason: "sem quadros"),
-                                      WatchSegment(start: at(41), end: at(41), reason: nil)])
+        XCTAssertFalse(log.seen(at: at(60)), "tela parada manda um lote por minuto e continua viva")
+        log.seen(at: at(150))                   // no limite ainda é o mesmo trecho
+        XCTAssertTrue(log.seen(at: at(241)))
+        XCTAssertEqual(log.segments, [WatchSegment(start: t0, end: at(150), reason: "sem quadros"),
+                                      WatchSegment(start: at(241), end: at(241), reason: nil)])
     }
 
     func testCloseKeepsTheFirstReason() {

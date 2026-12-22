@@ -9,7 +9,6 @@ enum SettingsKeys {
     static let minProfitPerHour = "minProfitPerHour"
     static let compactMoto = "compactMoto"
     static let soundEnabled = "soundEnabled"
-    static let notifyOnlyGreenYellow = "notifyOnlyGreenYellow"
     static let addressRetentionHours = "addressRetentionHours"
     static let riskAlertEnabled = "riskAlertEnabled"
     static let routeCheckEnabled = "routeCheckEnabled"
@@ -36,7 +35,7 @@ enum SettingsKeys {
     static let minPassengerRating = "limit.rating"
     static let avoidedBairros = "limit.avoidedBairros"
     static let preferredBairros = "limit.preferredBairros"
-    /// Aviso com R$/km no título e o bairro do destino no corpo. Desligado até o Yan preferir.
+    /// R$/km e bairro do destino no detalhe do aviso. Desligado até o Yan preferir.
     static let decisionFirstNotice = "decisionFirstNotice"
 }
 
@@ -47,7 +46,6 @@ enum SettingsStore {
             SettingsKeys.minRevenuePerKm: 1.20,
             SettingsKeys.minRevenuePerHour: 25.0,
             SettingsKeys.soundEnabled: true,
-            SettingsKeys.notifyOnlyGreenYellow: false,
             // Endereço é dado do passageiro. Padrão conservador: 24 h. 0 = guardar sempre.
             SettingsKeys.addressRetentionHours: 24.0,
             // Pedido do Yan em 07/12: alerta de área de risco ligado por padrão.
@@ -99,7 +97,6 @@ enum SettingsStore {
     static var soundEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.soundEnabled) }
     static var riskAlertEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.riskAlertEnabled) }
     static var routeCheckEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.routeCheckEnabled) }
-    static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
     static var followRide: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.followRide) }
     static var pinnedNotice: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.pinnedNotice) }
     static var ocrContrastBoost: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrContrastBoost) }

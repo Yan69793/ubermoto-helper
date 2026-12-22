@@ -123,6 +123,19 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertEqual(notified, 1, "oferta da sessão em curso tem de avisar")
     }
 
+    /// O ajuste antigo "Não avisar ofertas vermelhas" pode estar ligado no iPhone e não pode mais calar a oferta.
+    func testRedOfferIsAlwaysNotified() {
+        let saved = UserDefaults.standard.object(forKey: "notifyOnlyGreenYellow")
+        UserDefaults.standard.set(true, forKey: "notifyOnlyGreenYellow")
+        defer { UserDefaults.standard.set(saved, forKey: "notifyOnlyGreenYellow") }
+        var verdicts: [Verdict] = []
+        let monitor = MonitorController(dependencies: .init(notifyOffer: { analysis, _, _ in verdicts.append(analysis.verdict) },
+                                                            clearCaptureStopped: {}))
+        let offer = ParsedOffer(fare: 2, pickupKm: 5, tripKm: 5, pickupMin: 15, tripMin: 15)
+        monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
+        XCTAssertEqual(verdicts, [.red])
+    }
+
     func testRouteFinishedAfterStopDoesNotNotify() async {
         let saved = configure(home: "", risk: true, route: true)
         defer { restore(saved) }

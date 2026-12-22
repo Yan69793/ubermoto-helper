@@ -290,6 +290,14 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     /// `recordUID` = registro do histórico desta oferta. Sem ele (teste manual), o botão "Aceitei" não aparece.
     func notify(_ a: OfferAnalysis, sound: Bool, recordUID: UUID? = nil) {
+        let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
+                                            content: Self.offerContent(a, sound: sound, recordUID: recordUID), trigger: nil)
+        perform { $0.add(request) }
+    }
+
+    /// Toda oferta aparece na tela, inclusive a vermelha: silêncio não pode ser confundido com captura parada.
+    /// Som só na verde, para ele não precisar olhar quando não vale.
+    static func offerContent(_ a: OfferAnalysis, sound: Bool, recordUID: UUID?) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         let banner = Self.offerBanner(a, compact: UserDefaults.standard.object(forKey: SettingsKeys.compactMoto) as? Bool ?? true,
                                       decisionFirst: UserDefaults.standard.bool(forKey: SettingsKeys.decisionFirstNotice))
@@ -306,12 +314,13 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
         content.body = body
         // Som opcional. Com o iPhone no silencioso, o som vira vibração.
-        content.sound = sound ? .default : nil
-        if sound && UserDefaults.standard.bool(forKey: "motoDistinctSounds") {
+        let audible = sound && a.verdict == .green
+        content.sound = audible ? .default : nil
+        if audible && UserDefaults.standard.bool(forKey: "motoDistinctSounds") {
             content.sound = MotoTone.select(a).notification
         }
-        // .timeSensitive exige a capability Time Sensitive Notifications; sem ela cai para .active em silêncio.
-        content.interruptionLevel = a.verdict == .red ? .passive : .active
+        // .passive não mostra banner. .timeSensitive exige a capability Time Sensitive Notifications; sem ela cai para .active em silêncio.
+        content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         if let recordUID {
             // Sem "Fixar" na Lalamove: a fila acompanha o painel do Uber, que encerraria a corrida errada.
@@ -320,50 +329,38 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         } else {
             content.categoryIdentifier = "oferta-teste"   // sem categoria registrada: sem botão "Aceitei"
         }
-
-        let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
-                                            content: content, trigger: nil)
-        perform { $0.add(request) }
+        return content
     }
 
-    /// Texto do aviso da oferta, sem a corrida encadeada nem o endereço.
+    /// Texto do aviso da oferta, sem a corrida encadeada nem o endereço. O título é só a decisão, para ser lido
+    /// de relance na moto (pedido de 22/12). Os números ficam no corpo.
     ///
     /// REGRA: nenhum texto daqui leva "R$" nem "<número> km". O banner aparece por cima do Uber e entra na captura.
     /// Se o OCR quebrar uma linha dele, um "R$ 9,50" solto viraria tarifa e um "6,3 km" solto viraria perna da corrida.
-    /// Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.ownLineMarkers.
+    /// Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.isOwnLine.
     static func offerBanner(_ a: OfferAnalysis, compact: Bool, decisionFirst: Bool) -> (title: String, body: String) {
-        let marker: String = switch a.verdict {
-        case .green: "🟢"
-        case .yellow: "🟡"
-        case .red: "🔴"
+        let title: String = switch a.verdict {
+        case .green: "🟢 VALE"
+        case .yellow: "🟡 NO LIMITE"
+        case .red: "🔴 NÃO VALE"
         }
         let pickup = a.offer.pickupUnknown ? "busca não informada"
             : "busca custa \(a.offer.isLalamove ? "cerca de " : "")\(a.pickupCost.plainBRL)"
-        var lines: [String] = []
-        var title: String
-        if decisionFirst {
-            // "por km", e não "/km": sem a barra, o OCR leria "1,63 km" como distância.
-            title = "\(marker) \(a.verdict.label) · \(a.revenuePerKm.plainBRL) por km"
-            if let h = a.profitPerHour {
-                // O custo da busca é o número que a plataforma não mostra: muda de lugar, mas não some.
-                lines.append("Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL), \(pickup)")
-            } else {
-                title = "\(marker) Parcial por km, \(a.verdict.label) · \(a.revenuePerKm.plainBRL) por km"
-                lines.append("Lucro \(a.profit.plainBRL), \(pickup)")
-            }
-            if let bairro = RideTiming.bairro(in: a.offer.destinationAddress) { lines.append("Bairro do destino: \(bairro)") }
+        // "por km", e não "/km": sem a barra, o OCR leria "1,63 km" como distância.
+        let perKm = decisionFirst ? "\(a.revenuePerKm.plainBRL) por km" : "\(a.revenuePerKm.plainBRL)/km total"
+        var numbers: [String]
+        if let h = a.profitPerHour {
+            numbers = ["Líquido/h \(h.plainBRL)", "lucro \(a.profit.plainBRL)", pickup]
+            if decisionFirst || !compact { numbers.insert(perKm, at: 1) }
         } else {
-            title = "\(marker) \(a.verdict.label) · \(pickup)"
-            let perKm = "\(a.revenuePerKm.plainBRL)/km total · lucro \(a.profit.plainBRL)"
-            if let h = a.profitPerHour {
-                lines.append(compact ? "Líquido/h \(h.plainBRL), lucro \(a.profit.plainBRL)" : perKm + ", líquido/h \(h.plainBRL)")
-            } else {
-                title = "\(marker) Parcial por km, \(a.verdict.label)"
-                lines.append(perKm + ", " + pickup)
-            }
+            numbers = ["Parcial por km", perKm, "lucro \(a.profit.plainBRL)", pickup]
         }
-        lines += a.reasons.map(\.label)
-        return (title, lines.joined(separator: "\n"))
+        var lines = [numbers.joined(separator: ", ")]
+        if decisionFirst, let bairro = RideTiming.bairro(in: a.offer.destinationAddress) {
+            lines.append("Bairro do destino: \(bairro)")
+        }
+        // O motivo da cor vem antes dos números: o banner corta o fim do texto.
+        return (title, (a.reasons.map(\.label) + lines).joined(separator: "\n"))
     }
 
     func removeDeliveredOffers(for uids: [UUID]) {

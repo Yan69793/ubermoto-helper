@@ -23,8 +23,9 @@ struct WatchLog: Codable, Equatable, Sendable {
         case dayChanged = "virada do dia"
     }
 
-    /// A captura viva manda um lote a cada 10 s. Mais que isto sem lote é buraco.
-    static let maxGap: TimeInterval = 20
+    /// Com a tela mudando chega um lote a cada 10 s, com ela parada cerca de um por minuto (iPhone, 22/12).
+    /// Mais que isto sem lote é buraco.
+    static let maxGap: TimeInterval = 90
 
     private(set) var segments: [WatchSegment] = []
 

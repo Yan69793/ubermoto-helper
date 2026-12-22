@@ -161,7 +161,16 @@ enum OfferParser {
 
     static func isOwnLine(_ line: String) -> Bool {
         let lower = line.lowercased()
-        return ownLineMarkers.contains(where: lower.contains)
+        return isVerdictWord(lower) || ownLineMarkers.contains(where: lower.contains)
+    }
+
+    /// "VALE" ou "NÃO VALE" sozinho, o título do aviso. Só a linha inteira: "Rua do Vale" é endereço de verdade.
+    /// O marcador colorido pode sair do OCR como "O", e a hora do banner ("agora") pode vir grudada.
+    private static func isVerdictWord(_ lower: String) -> Bool {
+        var words = lower.split { !$0.isLetter }.map(String.init)
+        if words.first == "o" { words.removeFirst() }
+        if words.last == "agora" { words.removeLast() }
+        return !lower.contains(where: \.isNumber) && [["vale"], ["não", "vale"], ["nao", "vale"]].contains(words)
     }
     // 4 min | 15min | 1 h 05 min
     private static let hourMinRegex = try! NSRegularExpression(

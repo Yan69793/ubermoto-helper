@@ -92,6 +92,18 @@ final class OfferParserTests: XCTestCase {
         }
     }
 
+    /// Título do aviso novo, como o OCR pode devolver, por cima do cartão. Endereço com "Vale" continua endereço.
+    func testVerdictWordIsOwnLineButAStreetIsNot() throws {
+        for word in ["🟢 VALE", "VALE", "O VALE", "VALE agora", "🔴 NÃO VALE", "NAO VALE", "🟡 NO LIMITE"] {
+            XCTAssertTrue(OfferParser.isOwnLine(word), word)
+            let offer = try XCTUnwrap(OfferParser.parse(lines: [word] + Self.realUberMotoCard), word)
+            XCTAssertEqual(offer, try XCTUnwrap(OfferParser.parse(lines: Self.realUberMotoCard)), word)
+        }
+        for street in ["Rua do Vale", "R. Vale, 12", "Vale, 12", "Vale do Ipê", "Rua Cavaleiro"] {
+            XCTAssertFalse(OfferParser.isOwnLine(street), street)
+        }
+    }
+
     // MARK: - Endereços (pedido de 07/12)
 
     func testRealCardAddresses() throws {
