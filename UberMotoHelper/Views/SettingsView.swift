@@ -81,7 +81,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("Modo moto, priorizar lucro por hora", isOn: $compact)
                     Toggle("R$/km e bairro do destino no detalhe", isOn: $decisionFirst)
-                    Toggle("Som e vibração quando vale", isOn: $soundEnabled)
+                    Toggle("Som e vibração", isOn: $soundEnabled)
                     Toggle("Tom próprio do app", isOn: $tones).disabled(!soundEnabled)
                     if tones && soundEnabled {
                         Text("Dois tons subindo quando vale. Um tom só quando vale pelo km, mas falta o tempo.").font(.caption)
@@ -89,7 +89,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Aviso")
                 } footer: {
-                    Text("Toda oferta aparece como VALE, NO LIMITE ou NÃO VALE. Só VALE toca som.")
+                    Text("Toda oferta aparece como VALE, NO LIMITE ou NÃO VALE. Entre as ofertas, só VALE toca som. O alerta de área mapeada também toca.")
                 }
 
                 Section {

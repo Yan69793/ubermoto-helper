@@ -200,6 +200,26 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertEqual(monitor.returnStatus, .unverified)
     }
 
+    /// A volta vazia só avisa se a oferta já não era vermelha, e só toca se continuar valendo.
+    func testReturnNoticeSoundsOnlyWhenItStillPays() async {
+        let saved = configure(home: "Casa Teste", risk: false, route: false)
+        defer { restore(saved) }
+        for (fare, returnKm, returnMinutes, expected) in [(10.0, 0.5, 1.0, [true]), (10.0, 20.0, 40.0, [false]), (2.0, 0.5, 1.0, [])] {
+            var sounds: [Bool] = []
+            let monitor = MonitorController(dependencies: .init(
+                notifyOffer: { _, _, _ in },
+                drive: { _, _ in RiskCheckService.Drive(km: returnKm, minutes: returnMinutes) },
+                notifyReturn: { _, sound in sounds.append(sound) },
+                clearCaptureStopped: {}))
+            var offer = ParsedOffer(fare: fare, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12)
+            offer.destinationAddress = "Destino Teste"
+            monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
+            for _ in 0..<100 where monitor.returnStatus == .checking { try? await Task.sleep(for: .milliseconds(20)) }
+            guard case .done = monitor.returnStatus else { XCTFail("volta não calculada, tarifa \(fare)"); continue }
+            XCTAssertEqual(sounds, expected, "tarifa \(fare), volta \(returnKm)")
+        }
+    }
+
     private static func output(pickup: String?, destination: String?) -> FrameProcessor.Output {
         var offer = ParsedOffer(fare: 7.02, pickupKm: 1.1, tripKm: 3.2, pickupMin: 4, tripMin: 9)
         offer.pickupAddress = pickup

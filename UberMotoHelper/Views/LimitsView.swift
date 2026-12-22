@@ -22,7 +22,7 @@ struct LimitsView: View {
             } header: {
                 Text("Deixam a oferta vermelha")
             } footer: {
-                Text("Com “Não avisar ofertas vermelhas” ligado, estas ofertas não geram aviso nenhum. O alerta de área mapeada continua.")
+                Text("Estas ofertas aparecem como NÃO VALE, sem som. O alerta de área mapeada continua.")
             }
             Section {
                 Toggle("Nota mínima do passageiro", isOn: Binding(get: { rating > 0 }, set: { rating = $0 ? 4.7 : 0 }))
