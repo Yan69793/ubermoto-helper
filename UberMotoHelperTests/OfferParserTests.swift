@@ -10,6 +10,17 @@ import XCTest
 /// Adicionar texto real copiado da aba "Último texto lido (OCR)" conforme aparecerem capturas.
 final class OfferParserTests: XCTestCase {
 
+    /// Textos do OCR do iPhone (71 "Aceitar" e 9 "Tenho interesse" no histórico) e a forma colada, lida no PC.
+    func testUberButton() {
+        XCTAssertEqual(OfferParser.uberButton(in: Self.realUberMotoCard), .interest)
+        XCTAssertEqual(OfferParser.uberButton(in: ["Moto", "Tenhointeresse"]), .interest)
+        XCTAssertEqual(OfferParser.uberButton(in: ["Moto", "Exclusivo", "Aceitar"]), .accept)
+        XCTAssertEqual(OfferParser.uberButton(in: ["Tenho interesse", "Aceitar"]), .interest, "troca de cartão")
+        for other in ["Aceitar pedido", "Deslize para aceitar o pedido", "Aceitei", "Rua Aceitar, 10, Bairro"] {
+            XCTAssertNil(OfferParser.uberButton(in: ["R$ 7,02", other]), other)
+        }
+    }
+
     func testUberFormat() throws {
         let lines = ["UberMoto", "R$ 12,50", "★ 4,92", "4 min (1,2 km) de distância",
                      "Rua das Laranjeiras, 100", "Viagem de 15 min (6,3 km)", "Av. Atlântica, 1702", "Aceitar"]

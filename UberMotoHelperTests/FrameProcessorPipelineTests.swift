@@ -68,6 +68,51 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertTrue(collector.events.contains(.offerRepeated))
     }
 
+    private func card(button: String?) -> OCRService.Reading {
+        let lines = OfferParserTests.realUberMotoCard.filter { $0 != "Tenho interesse" } + (button.map { [$0] } ?? [])
+        return OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate)
+    }
+
+    /// Botões lidos em sequência, um por segundo. Devolve se cada aviso que saiu era de oferta que voltou.
+    private func alerts(_ buttons: [String?], step: TimeInterval = 1) -> [Bool] {
+        let (processor, collector) = makeProcessor()
+        let start = Date()
+        for (index, button) in buttons.enumerated() {
+            let at = start.addingTimeInterval(Double(index) * step)
+            processor.process(card(button: button), frameAt: at, now: at)
+        }
+        return collector.offers.map(\.isReoffer)
+    }
+
+    /// Visto na tela em 23/12/2026: a corrida do Radar volta como "Exclusivo" em menos de um minuto.
+    func testRadarOfferAlertsAgainWhenItTurnsIntoAccept() {
+        XCTAssertEqual(alerts(["Tenho interesse", "Tenho interesse", "Aceitar"]), [false, true])
+        XCTAssertEqual(alerts(["Tenho interesse", nil, "Aceitar"]), [false, true], "um quadro sem botão no meio não atrapalha")
+        XCTAssertEqual(alerts([nil, "Tenho interesse", "Aceitar"]), [false, true])
+    }
+
+    /// Outra ponta: o que não pode avisar em dobro.
+    func testAcceptButtonAlertsOnlyOnce() {
+        XCTAssertEqual(alerts(["Aceitar", "Aceitar"]), [false])
+        XCTAssertEqual(alerts(["Tenho interesse", "Aceitar", "Aceitar", "Tenho interesse", "Aceitar"]), [false, true])
+        XCTAssertEqual(alerts(["Aceitar", "Tenho interesse", "Aceitar"]), [false])
+        XCTAssertEqual(alerts([nil, "Aceitar"]), [false], "botão não lido na primeira vez não prova que mudou")
+        XCTAssertEqual(alerts(["Tenho interesse", "Aceitar pedido"]), [false])
+        // O segundo aviso recomeça a janela: 40 s depois dele o mesmo cartão segue calado.
+        XCTAssertEqual(alerts(["Tenho interesse", "Aceitar", "Aceitar"], step: 40), [false, true])
+    }
+
+    /// O modo rápido continua em sombra e não gasta a troca de botão.
+    func testFastReadingDoesNotTurnTheButton() {
+        let (processor, collector) = makeProcessor()
+        processor.process(card(button: "Tenho interesse"), frameAt: Date())
+        let accept = card(button: "Aceitar")
+        processor.process(.init(lines: accept.lines, minNumberConfidence: 0.9, level: .fast), frameAt: Date())
+        XCTAssertEqual(collector.offers.count, 1)
+        processor.process(accept, frameAt: Date())
+        XCTAssertEqual(collector.offers.map(\.isReoffer), [false, true])
+    }
+
     /// Lalamove: a lista só alimenta o Monitor. O pedido aberto avisa uma vez, mesmo com a busca encolhendo na rua.
     func testLalamoveListNeverAlertsAndDetailAlertsOnce() {
         let (processor, collector) = makeProcessor()

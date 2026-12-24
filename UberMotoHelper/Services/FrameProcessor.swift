@@ -18,6 +18,8 @@ final class FrameProcessor: @unchecked Sendable {
         let rawText: String
         /// Sessão em que a oferta foi lida. nil = teste manual, sem captura.
         var epoch: Int? = nil
+        /// Oferta já avisada que voltou com o botão "Aceitar". Avisa de novo, mas é a mesma oferta.
+        var isReoffer = false
     }
 
     /// Leitura precisa da sessão em curso, com ou sem oferta. Só quem acompanha a corrida usa.
@@ -90,7 +92,8 @@ final class FrameProcessor: @unchecked Sendable {
     private var flushDue = Date.distantFuture
     /// Só o despertar mais novo vale: quadro com pressa não espera o de um quadro sem pressa.
     private var flushToken = 0
-    private var recentOffers: [String: Date] = [:]
+    /// Ofertas já avisadas, com o último botão lido em cada uma.
+    private var recentOffers: [String: (at: Date, button: OfferParser.UberButton?)] = [:]
     /// Consenso 2 de 3 em sombra: só mede, não decide se a oferta é avisada.
     private var consensus = OfferConsensus()
     private var formatReported = false
@@ -421,17 +424,27 @@ final class FrameProcessor: @unchecked Sendable {
         onMetric?(.consensus(outcome))
         // Quadro mais velho que uma oferta já avisada (leitura atrasada ou relida) não avisa. Conferir,
         // deduplicar e marcar num bloco só, porque esta função roda em duas filas ao mesmo tempo.
-        enum Verdict { case dead, stale, repeated, deliver }
+        enum Verdict { case dead, stale, repeated, reoffer, deliver }
+        let button = offer.isLalamove ? nil : OfferParser.uberButton(in: lines)
         let verdict: Verdict = lock.withLock {
             if !isLiveLocked(epoch) { return .dead }
             if frameAt < newestDeliveredFrameAt { return .stale }
-            recentOffers = recentOffers.filter { now.timeIntervalSince($0.value) < dedupeWindow }
-            if recentOffers[offer.signature] != nil {
+            recentOffers = recentOffers.filter { now.timeIntervalSince($0.value.at) < dedupeWindow }
+            if var seen = recentOffers[offer.signature] {
                 // O pedido da Lalamove fica aberto o tempo que o motorista quiser. Enquanto está na tela, é o mesmo aviso.
-                if offer.isLalamove { recentOffers[offer.signature] = now }
-                return .repeated
+                if offer.isLalamove { seen.at = now }
+                // A corrida do Radar que volta como "Exclusivo" é uma chamada nova para o motorista (visto na tela em
+                // 23/12/2026). Uma vez só: depois de "Aceitar", o botão guardado não volta atrás.
+                let turned = seen.button == .interest && button == .accept
+                if turned {
+                    seen.at = now
+                    newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
+                }
+                if seen.button != .accept { seen.button = button ?? seen.button }
+                recentOffers[offer.signature] = seen
+                return turned ? .reoffer : .repeated
             }
-            recentOffers[offer.signature] = now
+            recentOffers[offer.signature] = (now, button)
             newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
             return .deliver
         }
@@ -439,6 +452,10 @@ final class FrameProcessor: @unchecked Sendable {
         case .dead: return
         case .stale: onMetric?(.ocrFallback("oferta de quadro anterior a outra já avisada")); return
         case .repeated: onMetric?(.offerRepeated); return
+        case .reoffer:
+            onOffer?(Output(offer: offer, rawText: text, epoch: epoch, isReoffer: true))
+            onMetric?(.ride("mesma oferta com Aceitar, avisada de novo"))
+            return
         case .deliver: break
         }
         onOffer?(Output(offer: offer, rawText: text, epoch: epoch))

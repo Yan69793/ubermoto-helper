@@ -547,6 +547,7 @@ final class MonitorController {
     /// `simulated` = teste manual: mostra o cartão e notifica, mas não grava no histórico real.
     func handle(_ output: FrameProcessor.Output, simulated: Bool = false) {
         guard processor.isCurrentSession(output.epoch) else { return }      // Parar entrou antes deste aviso
+        if output.isReoffer, alertAgain(output.offer) { return }
         let settings = SettingsStore.current()
         var analysis = OfferCalculator.analyze(output.offer, settings: settings)
         // A conta da encadeada parte do painel do Uber. Não vale para pedido da Lalamove.
@@ -571,6 +572,34 @@ final class MonitorController {
         // Por último: o cartão de aceite pode completar o destino desta oferta e refazer a checagem de risco.
         // Pedido da Lalamove fica fora: "Encontro com" e o cartão de aceite são do Uber e não podem casar com ele.
         if let uid = record?.uid, !output.offer.isLalamove { remember(output.offer, id: uid, at: record?.date ?? .now) }
+    }
+
+    /// A oferta já registrada voltou com o botão "Aceitar". Repete o aviso no mesmo registro: outro contaria a oferta duas
+    /// vezes. O identificador também é o mesmo, então o aviso novo toma o lugar do antigo na Central.
+    /// false = não há registro dela, e quem chamou segue como oferta nova.
+    private func alertAgain(_ offer: ParsedOffer) -> Bool {
+        guard let known = recentReads.last(where: { $0.offer.isReread(of: offer) }) else { return false }
+        // Outra oferta passou pelo cartão no meio: ele volta a mostrar esta.
+        let returned = lastRecordUID != known.id
+        if returned {
+            lastRecordUID = known.id
+            lastAccepted = modelContext.flatMap { OfferRecord.record(uid: known.id, in: $0) }?.accepted ?? false
+        }
+        // O destino que faltava completa o registro e já passa pela área de risco e pela volta.
+        let late = known.offer.destinationAddress == nil && offer.destinationAddress != nil
+        let read = completed(known, with: offer, accepted: false)
+        let settings = SettingsStore.current()
+        // Os números da primeira leitura, para o aviso não contradizer o anterior nem o histórico.
+        var analysis = OfferCalculator.analyze(read.offer, settings: settings)
+        analysis.chained = chainedRide(with: analysis)
+        lastAnalysis = analysis
+        lastAnalysisDate = .now
+        dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, read.id)
+        if returned, !late {
+            checkRisk(of: read.offer, recordUID: read.id)
+            checkReturn(of: analysis, settings: settings)
+        }
+        return true
     }
 
     /// Única limpeza por prazo. Corrida que vence leva junto o endereço que estava na Central.
@@ -713,19 +742,19 @@ final class MonitorController {
     }
 
     /// A oferta foi lida sem o destino e o cartão de aceite dela trouxe: o registro passa a ter o endereço.
-    private func completed(_ read: ReadOffer, with card: ParsedOffer) -> ReadOffer {
+    private func completed(_ read: ReadOffer, with card: ParsedOffer, accepted: Bool = true) -> ReadOffer {
         guard read.offer.destinationAddress == nil, card.destinationAddress != nil else { return read }
         var offer = read.offer
         offer.destinationAddress = card.destinationAddress
         offer.pickupAddress = offer.pickupAddress ?? card.pickupAddress
         let full = ReadOffer(id: read.id, at: read.at, offer: offer)
         recentReads = recentReads.map { $0.id == read.id ? full : $0 }
-        fillAddress(of: read.id, from: offer)
+        fillAddress(of: read.id, from: offer, accepted: accepted)
         return full
     }
 
     /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda.
-    private func fillAddress(of id: UUID, from offer: ParsedOffer) {
+    private func fillAddress(of id: UUID, from offer: ParsedOffer, accepted: Bool = true) {
         guard let modelContext, let destination = offer.destinationAddress,
               let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
         record.destinationAddress = destination
@@ -734,7 +763,7 @@ final class MonitorController {
         modelContext.saveReporting("endereço tardio")
         let slots = DestinationQueue.load().slots
         if slots.current == id || slots.next == id { queueChanged() }
-        checkLateDestination(of: id, offer: offer)
+        checkLateDestination(of: id, offer: offer, accepted: accepted)
     }
 
     /// Os números são iguais e a guardada não tem destino. Decide o embarque. Sem ele, só vale se ela nem começou.
@@ -993,7 +1022,7 @@ final class MonitorController {
     }
 
     /// O destino só apareceu depois da oferta: ela tinha passado sem checagem de risco e sem a volta para casa.
-    private func checkLateDestination(of id: UUID, offer: ParsedOffer) {
+    private func checkLateDestination(of id: UUID, offer: ParsedOffer, accepted: Bool) {
         let onCard = id == lastRecordUID
         if onCard {
             let settings = SettingsStore.current()
@@ -1002,7 +1031,7 @@ final class MonitorController {
             lastAnalysis = analysis
             checkReturn(of: analysis, settings: settings)
         }
-        checkRisk(of: offer, recordUID: id, accepted: true, onCard: onCard)
+        checkRisk(of: offer, recordUID: id, accepted: accepted, onCard: onCard)
     }
 
     /// Aplica `change` ao registro da oferta e salva. Sem registro (oferta simulada) ou sem banco, não faz nada.

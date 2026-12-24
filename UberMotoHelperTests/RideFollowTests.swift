@@ -295,6 +295,94 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(DestinationQueue.load().suggestion?.id, idB)
     }
 
+    private final class Notices { var uids: [UUID?] = []; var fares: [Double] = [] }
+
+    private func makeMonitor(_ notices: Notices) -> MonitorController {
+        let monitor = MonitorController(dependencies: .init(
+            notifyOffer: { analysis, _, uid in notices.uids.append(uid); notices.fares.append(analysis.offer.fare) },
+            showPinned: { _, _ in },
+            clearCaptureStopped: {}))
+        monitor.attach(container.mainContext)
+        return monitor
+    }
+
+    private func recordCount() throws -> Int { try container.mainContext.fetchCount(FetchDescriptor<OfferRecord>()) }
+
+    /// A corrida do Radar volta com "Aceitar": segundo aviso, no mesmo registro e sem contar outra oferta.
+    func testReofferAlertsAgainOnTheSameRecord() throws {
+        let notices = Notices()
+        let monitor = makeMonitor(notices)
+        let a = offer(7.02, to: "Rua A")
+        let id = try read(a, in: monitor)
+        monitor.handle(.init(offer: a, rawText: "de novo", isReoffer: true))
+        XCTAssertEqual(notices.uids, [id, id])
+        XCTAssertEqual(try recordCount(), 1)
+        XCTAssertEqual(monitor.offersSeen, 1)
+    }
+
+    /// Com outra oferta no meio, o cartão volta para a que está na tela, sem perder o aceite marcado nela.
+    func testReofferBringsItsCardBack() throws {
+        let notices = Notices()
+        let monitor = makeMonitor(notices)
+        let a = offer(7.02, to: "Rua A")
+        let idA = try read(a, in: monitor)
+        monitor.toggleLastAccepted()
+        let idB = try read(offer(20, to: "Rua B"), in: monitor)
+        XCTAssertFalse(monitor.lastAccepted)
+        monitor.handle(.init(offer: a, rawText: "de novo", isReoffer: true))
+        XCTAssertEqual(notices.uids, [idA, idB, idA])
+        XCTAssertEqual(monitor.lastRecordUID, idA)
+        XCTAssertEqual(monitor.lastAnalysis?.offer.fare, 7.02)
+        XCTAssertTrue(monitor.lastAccepted)
+        XCTAssertEqual(try recordCount(), 2)
+    }
+
+    /// Mesmos números e outra rua é outra corrida: ganha registro próprio.
+    func testReofferToAnotherStreetIsANewOffer() throws {
+        let notices = Notices()
+        let monitor = makeMonitor(notices)
+        let id = try read(offer(7.02, to: "Rua A"), in: monitor)
+        monitor.handle(.init(offer: offer(7.02, to: "Rua Zebra"), rawText: "outra", isReoffer: true))
+        XCTAssertEqual(notices.uids.count, 2)
+        XCTAssertNotEqual(notices.uids[1], id)
+        XCTAssertEqual(try recordCount(), 2)
+    }
+
+    /// A segunda leitura traz o destino que faltava: o registro é completado, e não duplicado.
+    func testReofferFillsMissingDestination() throws {
+        let monitor = makeMonitor(Notices())
+        let full = offer(7.02, to: "Rua A")
+        var partial = full
+        partial.destinationAddress = nil
+        let id = try read(partial, in: monitor)
+        monitor.handle(.init(offer: full, rawText: "de novo", isReoffer: true))
+        XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.destinationAddress, full.destinationAddress)
+        XCTAssertEqual(try recordCount(), 1)
+    }
+
+    /// O destino que chega com "Aceitar" passa pela área de risco como oferta. Ninguém aceitou nada ainda.
+    func testReofferRiskNoticeIsNotFromAnAcceptedRide() async throws {
+        UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
+        let asOffer = expectation(description: "aviso de área da oferta")
+        let asAccepted = expectation(description: "nenhum aviso de corrida aceita")
+        asAccepted.isInverted = true
+        let monitor = MonitorController(dependencies: .init(
+            notifyOffer: { _, _, _ in },
+            assessDestination: { _ in RiskAssessment(level: .inside(name: "Área Teste", bairro: "Bairro Teste"), approximate: false) },
+            notifyRisk: { _, _ in asOffer.fulfill() },
+            notifyAcceptedRisk: { _, _ in asAccepted.fulfill() },
+            showPinned: { _, _ in },
+            clearCaptureStopped: {}))
+        monitor.attach(container.mainContext)
+        let full = offer(7.02, to: "Rua A")
+        var partial = full
+        partial.destinationAddress = nil
+        _ = try read(partial, in: monitor)
+        monitor.handle(.init(offer: full, rawText: "de novo", isReoffer: true))
+        await fulfillment(of: [asOffer], timeout: 2)
+        await fulfillment(of: [asAccepted], timeout: 0.2)
+    }
+
     /// Cancelada, reoferecida e aceita de novo.
     func testReofferedRideIsSuggested() throws {
         let monitor = makeMonitor(Pinned())
