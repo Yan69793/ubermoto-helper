@@ -45,8 +45,12 @@ struct DriverLimits: Equatable {
         if tooFar || tooLong { out.append(.longPickup) }
         if minFare > 0, offer.fare < minFare - 0.001 { out.append(.lowFare) }
         let km = offer.pickupKm + offer.tripKm
-        // Em centavos, como a Uber e o aviso mostram: "1,50" na tela não pode ser acusado de menos de 1,50.
-        if minPerKm > 0, km > 0, (offer.fare / km * 100).rounded() < (minPerKm * 100).rounded() { out.append(.lowPerKm) }
+        // Vale o R$/km que a Uber mostra, quando lido: ela divide pelo km exato, e a tela só traz cada perna com uma casa.
+        // R$ 10,07 em 1,4 + 5,4 km dá 1,48 na nossa conta e pode ser 1,50 na dela. O parser já recusou o número que não
+        // combina com a tarifa e o km. Em centavos: "1,50" na tela não pode ser acusado de menos de 1,50.
+        if minPerKm > 0, km > 0, ((offer.platformPerKm ?? offer.fare / km) * 100).rounded() < (minPerKm * 100).rounded() {
+            out.append(.lowPerKm)
+        }
         if minPassengerRating > 0, let rating = offer.passengerRating, rating < minPassengerRating - 0.001 { out.append(.lowRating) }
         if let bairro = RideTiming.bairro(in: offer.destinationAddress) {
             if avoidedBairros.contains(where: { Self.sameBairro($0, bairro) }) { out.append(.avoidedDestination) }
