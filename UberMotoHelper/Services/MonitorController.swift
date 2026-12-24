@@ -578,7 +578,11 @@ final class MonitorController {
     /// vezes. O identificador também é o mesmo, então o aviso novo toma o lugar do antigo na Central.
     /// false = não há registro dela, e quem chamou segue como oferta nova.
     private func alertAgain(_ offer: ParsedOffer) -> Bool {
-        guard let known = recentReads.last(where: { $0.offer.isReread(of: offer) }) else { return false }
+        // Pela assinatura, que ignora busca e viagem trocadas pelo OCR. Outro embarque ou outro destino é outra corrida.
+        guard let known = recentReads.last(where: {
+            $0.offer.signature == offer.signature && !Self.otherPickup($0.offer, offer)
+                && ParsedOffer.similarStreet($0.offer.destinationAddress, offer.destinationAddress)
+        }) else { return false }
         // Outra oferta passou pelo cartão no meio: ele volta a mostrar esta.
         let returned = lastRecordUID != known.id
         if returned {
@@ -589,8 +593,14 @@ final class MonitorController {
         let late = known.offer.destinationAddress == nil && offer.destinationAddress != nil
         let read = completed(known, with: offer, accepted: false)
         let settings = SettingsStore.current()
-        // Os números da primeira leitura, para o aviso não contradizer o anterior nem o histórico.
-        var analysis = OfferCalculator.analyze(read.offer, settings: settings)
+        // Os números da primeira leitura, para o aviso não contradizer o anterior nem o histórico. O tempo que ela não leu
+        // entra só no aviso e no cartão: sem ele a meta por hora não conta, e um VALE poderia se repetir errado.
+        var shown = read.offer
+        if shown.sameNumbers(as: offer) {
+            shown.pickupMin = shown.pickupMin ?? offer.pickupMin
+            shown.tripMin = shown.tripMin ?? offer.tripMin
+        }
+        var analysis = OfferCalculator.analyze(shown, settings: settings)
         analysis.chained = chainedRide(with: analysis)
         lastAnalysis = analysis
         lastAnalysisDate = .now

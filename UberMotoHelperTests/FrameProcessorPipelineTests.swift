@@ -74,12 +74,17 @@ final class FrameProcessorPipelineTests: XCTestCase {
     }
 
     /// Botões lidos em sequência, um por segundo. Devolve se cada aviso que saiu era de oferta que voltou.
+    /// "os dois" = quadro no meio da troca de cartão.
     private func alerts(_ buttons: [String?], step: TimeInterval = 1) -> [Bool] {
         let (processor, collector) = makeProcessor()
         let start = Date()
         for (index, button) in buttons.enumerated() {
             let at = start.addingTimeInterval(Double(index) * step)
-            processor.process(card(button: button), frameAt: at, now: at)
+            var reading = card(button: button)
+            if button == "os dois" {
+                reading = .init(lines: card(button: "Tenho interesse").lines + ["Aceitar"], minNumberConfidence: 0.9, level: .accurate)
+            }
+            processor.process(reading, frameAt: at, now: at)
         }
         return collector.offers.map(\.isReoffer)
     }
@@ -98,8 +103,20 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(alerts(["Aceitar", "Tenho interesse", "Aceitar"]), [false])
         XCTAssertEqual(alerts([nil, "Aceitar"]), [false], "botão não lido na primeira vez não prova que mudou")
         XCTAssertEqual(alerts(["Tenho interesse", "Aceitar pedido"]), [false])
+        XCTAssertEqual(alerts(["os dois", "Aceitar"]), [false], "o botão do Radar era do cartão que saía")
+        XCTAssertEqual(alerts(["Tenho interesse", "os dois", "Aceitar"]), [false, true])
         // O segundo aviso recomeça a janela: 40 s depois dele o mesmo cartão segue calado.
         XCTAssertEqual(alerts(["Tenho interesse", "Aceitar", "Aceitar"], step: 40), [false, true])
+    }
+
+    /// Quadro atrasado com "Aceitar" não avisa por cima de uma oferta mais nova.
+    func testLateFrameDoesNotReoffer() {
+        let (processor, collector) = makeProcessor()
+        let start = Date()
+        processor.process(card(button: "Tenho interesse"), frameAt: start)
+        processor.process(otherCard(), frameAt: start.addingTimeInterval(5))
+        processor.process(card(button: "Aceitar"), frameAt: start.addingTimeInterval(2))
+        XCTAssertEqual(collector.offers.map(\.isReoffer), [false, false])
     }
 
     /// O modo rápido continua em sombra e não gasta a troca de botão.

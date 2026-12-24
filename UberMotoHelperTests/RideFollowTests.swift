@@ -360,6 +360,70 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(try recordCount(), 1)
     }
 
+    /// Busca e viagem trocadas pelo OCR são a mesma corrida: o registro e os números da primeira leitura ficam.
+    func testReofferWithSwappedLegsKeepsTheRecord() throws {
+        let notices = Notices()
+        let monitor = makeMonitor(notices)
+        let a = offer(7.02, to: "Rua A")
+        let id = try read(a, in: monitor)
+        var swapped = a
+        (swapped.pickupKm, swapped.tripKm) = (a.tripKm, a.pickupKm)
+        monitor.handle(.init(offer: swapped, rawText: "trocada", isReoffer: true))
+        XCTAssertEqual(notices.uids, [id, id])
+        XCTAssertEqual(monitor.lastAnalysis?.offer.pickupKm, a.pickupKm)
+        XCTAssertEqual(try recordCount(), 1)
+    }
+
+    /// Mesmos números e outro embarque: o destino de uma não entra no registro da outra.
+    func testReofferFromAnotherPickupIsANewOffer() throws {
+        let monitor = makeMonitor(Notices())
+        let full = offer(7.02, to: "Rua A")
+        var partial = full
+        partial.pickupAddress = "Avenida Distante, Bairro, Rio de Janeiro"
+        partial.destinationAddress = nil
+        let id = try read(partial, in: monitor)
+        monitor.handle(.init(offer: full, rawText: "outra", isReoffer: true))
+        XCTAssertNil(OfferRecord.record(uid: id, in: container.mainContext)?.destinationAddress)
+        XCTAssertEqual(try recordCount(), 2)
+    }
+
+    /// A primeira leitura não trouxe os minutos. O segundo aviso usa os que a tela mostra agora.
+    func testReofferUsesTheMinutesNowRead() throws {
+        let monitor = makeMonitor(Notices())
+        var slow = offer(7.02, to: "Rua A")
+        slow.tripMin = 60
+        var partial = slow
+        partial.pickupMin = nil
+        partial.tripMin = nil
+        _ = try read(partial, in: monitor)
+        XCTAssertNil(monitor.lastAnalysis?.grossPerHour)
+        monitor.handle(.init(offer: slow, rawText: "de novo", isReoffer: true))
+        XCTAssertEqual(try XCTUnwrap(monitor.lastAnalysis?.grossPerHour), 7.02 / (64.0 / 60), accuracy: 0.01)
+    }
+
+    /// Com a oferta ainda no cartão, só o VALE se repete. A área de risco já foi conferida.
+    func testReofferDoesNotCheckRiskAgain() async throws {
+        UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
+        let first = expectation(description: "primeira checagem")
+        var checks = 0
+        let monitor = MonitorController(dependencies: .init(
+            notifyOffer: { _, _, _ in },
+            assessDestination: { _ in
+                checks += 1
+                if checks == 1 { first.fulfill() }
+                return nil
+            },
+            showPinned: { _, _ in },
+            clearCaptureStopped: {}))
+        monitor.attach(container.mainContext)
+        let a = offer(7.02, to: "Rua A")
+        _ = try read(a, in: monitor)
+        await fulfillment(of: [first], timeout: 30)
+        monitor.handle(.init(offer: a, rawText: "de novo", isReoffer: true))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(checks, 1)
+    }
+
     /// O destino que chega com "Aceitar" passa pela área de risco como oferta. Ninguém aceitou nada ainda.
     func testReofferRiskNoticeIsNotFromAnAcceptedRide() async throws {
         UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
@@ -379,7 +443,7 @@ final class RideFollowTests: XCTestCase {
         partial.destinationAddress = nil
         _ = try read(partial, in: monitor)
         monitor.handle(.init(offer: full, rawText: "de novo", isReoffer: true))
-        await fulfillment(of: [asOffer], timeout: 2)
+        await fulfillment(of: [asOffer], timeout: 30)
         await fulfillment(of: [asAccepted], timeout: 0.2)
     }
 

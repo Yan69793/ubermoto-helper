@@ -15,7 +15,7 @@ final class OfferParserTests: XCTestCase {
         XCTAssertEqual(OfferParser.uberButton(in: Self.realUberMotoCard), .interest)
         XCTAssertEqual(OfferParser.uberButton(in: ["Moto", "Tenhointeresse"]), .interest)
         XCTAssertEqual(OfferParser.uberButton(in: ["Moto", "Exclusivo", "Aceitar"]), .accept)
-        XCTAssertEqual(OfferParser.uberButton(in: ["Tenho interesse", "Aceitar"]), .interest, "troca de cartão")
+        XCTAssertNil(OfferParser.uberButton(in: ["Tenho interesse", "Aceitar"]), "troca de cartão")
         for other in ["Aceitar pedido", "Deslize para aceitar o pedido", "Aceitei", "Rua Aceitar, 10, Bairro"] {
             XCTAssertNil(OfferParser.uberButton(in: ["R$ 7,02", other]), other)
         }

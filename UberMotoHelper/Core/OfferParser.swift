@@ -442,11 +442,11 @@ enum OfferParser {
     enum UberButton: Equatable, Sendable { case interest, accept }
 
     /// "Aceitar" só com a linha inteira: "Aceitar pedido" é da 99 e "Deslize para aceitar o pedido" é da Lalamove.
-    /// Com os dois na tela (troca de cartão), vale o do Radar. nil = botão não lido.
+    /// nil = não lido, ou os dois na tela: na troca de cartão não dá para saber de qual oferta é cada um.
     static func uberButton(in lines: [String]) -> UberButton? {
         let labels = lines.map { $0.lowercased().filter(\.isLetter) }      // o OCR às vezes junta "Tenhointeresse"
-        if labels.contains(where: { $0.contains("tenhointeresse") }) { return .interest }
-        return labels.contains("aceitar") ? .accept : nil
+        let interest = labels.contains { $0.contains("tenhointeresse") }, accept = labels.contains("aceitar")
+        return interest == accept ? nil : interest ? .interest : .accept
     }
 
     /// Linha que o cálculo usa: tarifa, distância ou minutos.
