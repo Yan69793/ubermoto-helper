@@ -374,6 +374,25 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(try recordCount(), 1)
     }
 
+    /// O quadro trocado de 07/12 perde o embarque e põe a rua dele no destino. É a mesma corrida, e o destino não muda.
+    func testReofferWithPickupStreetAsDestinationKeepsTheRecord() throws {
+        let full = offer(7.02, to: "Rua A")
+        var swapped = full
+        (swapped.pickupKm, swapped.tripKm) = (full.tripKm, full.pickupKm)
+        swapped.pickupAddress = nil
+        swapped.destinationAddress = full.pickupAddress
+        for destination in [full.destinationAddress, nil] {
+            let monitor = makeMonitor(Notices())
+            var first = full
+            first.destinationAddress = destination
+            let before = try recordCount()
+            let id = try read(first, in: monitor)
+            monitor.handle(.init(offer: swapped, rawText: "trocada", isReoffer: true))
+            XCTAssertEqual(OfferRecord.record(uid: id, in: container.mainContext)?.destinationAddress, destination)
+            XCTAssertEqual(try recordCount(), before + 1)
+        }
+    }
+
     /// Mesmos números e outro embarque: o destino de uma não entra no registro da outra.
     func testReofferFromAnotherPickupIsANewOffer() throws {
         let monitor = makeMonitor(Notices())

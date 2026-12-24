@@ -579,10 +579,16 @@ final class MonitorController {
     /// false = não há registro dela, e quem chamou segue como oferta nova.
     private func alertAgain(_ offer: ParsedOffer) -> Bool {
         // Pela assinatura, que ignora busca e viagem trocadas pelo OCR. Outro embarque ou outro destino é outra corrida.
-        guard let known = recentReads.last(where: {
-            $0.offer.signature == offer.signature && !Self.otherPickup($0.offer, offer)
-                && ParsedOffer.similarStreet($0.offer.destinationAddress, offer.destinationAddress)
+        // No quadro com as pernas trocadas, a rua do embarque sai no lugar do destino (caso real de 07/12).
+        guard let known = recentReads.last(where: { read in
+            guard read.offer.signature == offer.signature, !Self.otherPickup(read.offer, offer) else { return false }
+            if ParsedOffer.similarStreet(read.offer.destinationAddress, offer.destinationAddress) { return true }
+            guard !read.offer.sameNumbers(as: offer),
+                  let pickup = read.offer.pickupAddress, let destination = offer.destinationAddress else { return false }
+            return ParsedOffer.similarStreet(pickup, destination)
         }) else { return false }
+        // Leitura com outras pernas não completa o registro: o endereço dela pode ser o do embarque.
+        let trusted = known.offer.sameNumbers(as: offer)
         // Outra oferta passou pelo cartão no meio: ele volta a mostrar esta.
         let returned = lastRecordUID != known.id
         if returned {
@@ -590,8 +596,8 @@ final class MonitorController {
             lastAccepted = modelContext.flatMap { OfferRecord.record(uid: known.id, in: $0) }?.accepted ?? false
         }
         // O destino que faltava completa o registro e já passa pela área de risco e pela volta.
-        let late = known.offer.destinationAddress == nil && offer.destinationAddress != nil
-        let read = completed(known, with: offer, accepted: false)
+        let late = trusted && known.offer.destinationAddress == nil && offer.destinationAddress != nil
+        let read = trusted ? completed(known, with: offer, accepted: false) : known
         let settings = SettingsStore.current()
         // Os números da primeira leitura, para o aviso não contradizer o anterior nem o histórico. O tempo que ela não leu
         // entra só no aviso e no cartão: sem ele a meta por hora não conta, e um VALE poderia se repetir errado.
@@ -605,10 +611,9 @@ final class MonitorController {
         lastAnalysis = analysis
         lastAnalysisDate = .now
         dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, read.id)
-        if returned, !late {
-            checkRisk(of: read.offer, recordUID: read.id)
-            checkReturn(of: analysis, settings: settings)
-        }
+        if returned, !late { checkRisk(of: read.offer, recordUID: read.id) }
+        // Com os minutos que agora foram lidos, a volta também muda.
+        if !late, returned || shown != read.offer { checkReturn(of: analysis, settings: settings) }
         return true
     }
 
