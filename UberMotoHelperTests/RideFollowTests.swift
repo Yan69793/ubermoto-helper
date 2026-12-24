@@ -436,6 +436,31 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(monitor.lastAnalysis?.reasons, [])
     }
 
+    /// Destino e R$/km da Uber chegam juntos no segundo aviso. A volta usa os dois, e não só o destino.
+    func testReofferReturnUsesWhatCameWithTheLateDestination() async throws {
+        let saved = UserDefaults.standard.object(forKey: SettingsKeys.minPerKm)
+        defer { UserDefaults.standard.set(saved, forKey: SettingsKeys.minPerKm) }
+        UserDefaults.standard.set(1.5, forKey: SettingsKeys.minPerKm)
+        UserDefaults.standard.set("Rua Casa, 1, Bairro, Rio de Janeiro", forKey: SettingsKeys.homeAddress)
+        let monitor = MonitorController(dependencies: .init(
+            notifyOffer: { _, _, _ in },
+            drive: { _, _ in RiskCheckService.Drive(km: 0.1, minutes: 1) },
+            showPinned: { _, _ in },
+            clearCaptureStopped: {}))
+        monitor.attach(container.mainContext)
+        var full = offer(10.07, pickupKm: 1.4, to: "Rua A")
+        full.tripKm = 5.4
+        full.platformPerKm = 1.50
+        var partial = full
+        partial.destinationAddress = nil
+        partial.platformPerKm = nil
+        _ = try read(partial, in: monitor)
+        monitor.handle(.init(offer: full, rawText: "de novo", isReoffer: true))
+        for _ in 0..<100 where monitor.returnStatus == .checking { try await Task.sleep(for: .milliseconds(20)) }
+        guard case .done(let trip) = monitor.returnStatus else { return XCTFail("volta não calculada") }
+        XCTAssertNotEqual(trip.verdict, .red, "o mínimo por km já não corta esta oferta")
+    }
+
     /// Com a oferta ainda no cartão, só o VALE se repete. A área de risco já foi conferida.
     func testReofferDoesNotCheckRiskAgain() async throws {
         UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)

@@ -614,8 +614,9 @@ final class MonitorController {
         lastAnalysisDate = .now
         dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, read.id)
         if returned, !late { checkRisk(of: read.offer, recordUID: read.id) }
-        // Com os minutos que agora foram lidos, a volta também muda.
-        if !late, returned || shown != read.offer { checkReturn(of: analysis, settings: settings) }
+        // Com os minutos ou o R$/km que agora foram lidos, a volta também muda, mesmo que o destino tenha chegado junto:
+        // a conta feita para o destino tardio ainda não os tinha.
+        if (returned && !late) || shown != read.offer { checkReturn(of: analysis, settings: settings) }
         return true
     }
 
