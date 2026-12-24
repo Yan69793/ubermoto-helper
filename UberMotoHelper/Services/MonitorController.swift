@@ -600,11 +600,13 @@ final class MonitorController {
         let read = trusted ? completed(known, with: offer, accepted: false) : known
         let settings = SettingsStore.current()
         // Os números da primeira leitura, para o aviso não contradizer o anterior nem o histórico. O tempo que ela não leu
-        // entra só no aviso e no cartão: sem ele a meta por hora não conta, e um VALE poderia se repetir errado.
+        // entra só no aviso e no cartão: sem ele a meta por hora não conta, e um VALE poderia se repetir errado. O R$/km da
+        // Uber também, senão o NÃO VALE do mínimo por km se repetiria com 1,50 na tela.
         var shown = read.offer
         if shown.sameNumbers(as: offer) {
             shown.pickupMin = shown.pickupMin ?? offer.pickupMin
             shown.tripMin = shown.tripMin ?? offer.tripMin
+            shown.platformPerKm = shown.platformPerKm ?? offer.platformPerKm
         }
         var analysis = OfferCalculator.analyze(shown, settings: settings)
         analysis.chained = chainedRide(with: analysis)

@@ -420,6 +420,22 @@ final class RideFollowTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(monitor.lastAnalysis?.grossPerHour), 7.02 / (64.0 / 60), accuracy: 0.01)
     }
 
+    /// A primeira leitura perdeu a linha "Est. de R$/km". O segundo aviso usa a que a tela mostra agora.
+    func testReofferUsesThePerKmNowRead() throws {
+        let saved = UserDefaults.standard.object(forKey: SettingsKeys.minPerKm)
+        defer { UserDefaults.standard.set(saved, forKey: SettingsKeys.minPerKm) }
+        UserDefaults.standard.set(1.5, forKey: SettingsKeys.minPerKm)
+        let monitor = makeMonitor(Notices())
+        var full = offer(10.07, pickupKm: 1.4, to: "Rua A")
+        full.tripKm = 5.4
+        let id = try read(full, in: monitor)
+        XCTAssertEqual(monitor.lastAnalysis?.reasons, [.lowPerKm])
+        full.platformPerKm = 1.50
+        monitor.handle(.init(offer: full, rawText: "de novo", isReoffer: true))
+        XCTAssertEqual(monitor.lastRecordUID, id, "mesmo registro")
+        XCTAssertEqual(monitor.lastAnalysis?.reasons, [])
+    }
+
     /// Com a oferta ainda no cartão, só o VALE se repete. A área de risco já foi conferida.
     func testReofferDoesNotCheckRiskAgain() async throws {
         UserDefaults.standard.set(true, forKey: SettingsKeys.riskAlertEnabled)
