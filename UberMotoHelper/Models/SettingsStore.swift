@@ -28,10 +28,11 @@ enum SettingsKeys {
     static let followRide = "followRide"
     /// Mantém os endereços guardados num aviso silencioso da Central de Notificações.
     static let pinnedNotice = "pinnedNotice"
-    // Limites do motorista (relatório de 16/12/2026). 0 ou lista vazia = desligado.
+    // Limites do motorista (relatório de 16/12/2026). 0 ou lista vazia = desligado. Tarifa e valor por km nascem ligados.
     static let maxPickupKm = "limit.pickupKm"
     static let maxPickupMinutes = "limit.pickupMinutes"
     static let minFare = "limit.fare"
+    static let minPerKm = "limit.perKm"
     static let minPassengerRating = "limit.rating"
     static let avoidedBairros = "limit.avoidedBairros"
     static let preferredBairros = "limit.preferredBairros"
@@ -45,6 +46,9 @@ enum SettingsStore {
             SettingsKeys.costPerKm: 0.40,
             SettingsKeys.minRevenuePerKm: 1.20,
             SettingsKeys.minRevenuePerHour: 25.0,
+            // Pedido do Yan em 23/12: abaixo de R$ 10 ou de R$ 1,50 por km é NÃO VALE.
+            SettingsKeys.minFare: 10.0,
+            SettingsKeys.minPerKm: 1.50,
             SettingsKeys.soundEnabled: true,
             // Endereço é dado do passageiro. Padrão conservador: 24 h. 0 = guardar sempre.
             SettingsKeys.addressRetentionHours: 24.0,
@@ -88,6 +92,7 @@ enum SettingsStore {
                 maxPickupKm: d.double(forKey: SettingsKeys.maxPickupKm),
                 maxPickupMinutes: d.double(forKey: SettingsKeys.maxPickupMinutes),
                 minFare: d.double(forKey: SettingsKeys.minFare),
+                minPerKm: d.double(forKey: SettingsKeys.minPerKm),
                 minPassengerRating: d.double(forKey: SettingsKeys.minPassengerRating),
                 avoidedBairros: d.stringArray(forKey: SettingsKeys.avoidedBairros) ?? [],
                 preferredBairros: d.stringArray(forKey: SettingsKeys.preferredBairros) ?? [])

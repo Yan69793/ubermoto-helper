@@ -33,8 +33,9 @@ enum LalamoveParser {
         func hint(settings: CostSettings) -> Hint {
             let reasons = settings.limits.reasons(for: ParsedOffer(fare: fare, pickupKm: pickupKm, tripKm: 0))
             if reasons.contains(where: { $0.ceiling == .red }) { return .overLimit }
-            if maxTripKm(goalPerKm: settings.minRevenuePerKm * settings.yellowTolerance) < 0.5 { return .tooFar }
-            let limit = maxTripKm(goalPerKm: settings.minRevenuePerKm)
+            let floor = settings.limits.minPerKm
+            if maxTripKm(goalPerKm: max(settings.minRevenuePerKm * settings.yellowTolerance, floor)) < 0.5 { return .tooFar }
+            let limit = maxTripKm(goalPerKm: max(settings.minRevenuePerKm, floor))
             return limit < 0.5 ? .borderline : .upTo((limit * 10 + 0.000_1).rounded(.down) / 10)   // para baixo: não prometer
         }
     }

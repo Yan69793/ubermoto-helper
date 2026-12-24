@@ -5,6 +5,7 @@ struct LimitsView: View {
     @AppStorage(SettingsKeys.maxPickupKm) private var pickupKm = 0.0
     @AppStorage(SettingsKeys.maxPickupMinutes) private var pickupMinutes = 0.0
     @AppStorage(SettingsKeys.minFare) private var fare = 0.0
+    @AppStorage(SettingsKeys.minPerKm) private var perKm = 0.0
     @AppStorage(SettingsKeys.minPassengerRating) private var rating = 0.0
 
     var body: some View {
@@ -19,10 +20,13 @@ struct LimitsView: View {
                 Stepper(value: $fare, in: 0...50, step: 0.5) {
                     LabeledContent("Tarifa mínima", value: fare > 0 ? fare.brl : "Desligado")
                 }
+                Stepper(value: $perKm, in: 0...5, step: 0.05) {
+                    LabeledContent("Mínimo por km", value: perKm > 0.001 ? perKm.brl : "Desligado")
+                }
             } header: {
                 Text("Deixam a oferta vermelha")
             } footer: {
-                Text("Estas ofertas aparecem como NÃO VALE, sem som. O alerta de área mapeada continua.")
+                Text("Basta uma destas para a oferta aparecer como NÃO VALE, sem som. O mínimo por km conta a busca e a viagem. O alerta de área mapeada continua.")
             }
             Section {
                 Toggle("Nota mínima do passageiro", isOn: Binding(get: { rating > 0 }, set: { rating = $0 ? 4.7 : 0 }))

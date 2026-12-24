@@ -38,6 +38,32 @@ final class DriverLimitsTests: XCTestCase {
         XCTAssertEqual(analyze(o) { $0.minFare = 7.5 }.profit, analyze(o).profit, "o limite não mexe na conta")
     }
 
+    /// Pedido de 23/12/2026: abaixo de R$ 10 ou de R$ 1,50 por km é NÃO VALE. As cinco ofertas vistas na tela naquele dia,
+    /// com a meta de 1,60 do motorista.
+    func testFareOrPerKmBelowMinimumIsRed() {
+        let limits = DriverLimits(minFare: 10, minPerKm: 1.5)
+        let settings = CostSettings(costPerKm: 0.44, minRevenuePerKm: 1.6, minRevenuePerHour: 20, minProfitPerHour: 5, limits: limits)
+        let cases: [(fare: Double, pickup: Double, trip: Double, reasons: [DriverLimits.Reason], verdict: Verdict)] = [
+            (17.39, 4.7, 6.0, [], .green), (14.27, 2.7, 6.7, [], .yellow), (8.82, 3.5, 1.0, [.lowFare], .red),
+            (15.82, 4.9, 5.9, [.lowPerKm], .red), (23.08, 3.4, 16.5, [.lowPerKm], .red), (7, 3, 3, [.lowFare, .lowPerKm], .red)]
+        for item in cases {
+            let a = OfferCalculator.analyze(ParsedOffer(fare: item.fare, pickupKm: item.pickup, tripKm: item.trip), settings: settings)
+            XCTAssertEqual(a.reasons, item.reasons, "\(item)")
+            XCTAssertEqual(a.verdict, item.verdict, "\(item)")
+        }
+    }
+
+    func testPerKmLimitComparesWhatTheScreenShows() {
+        func reasons(_ fare: Double, _ km: Double, min: Double = 1.5) -> [DriverLimits.Reason] {
+            DriverLimits(minPerKm: min).reasons(for: ParsedOffer(fare: fare, pickupKm: 1, tripKm: km - 1))
+        }
+        XCTAssertEqual(reasons(15, 10), [], "igual ao mínimo passa")
+        XCTAssertEqual(reasons(14.96, 10), [], "1,496 aparece como 1,50")
+        XCTAssertEqual(reasons(14.94, 10), [.lowPerKm])
+        XCTAssertEqual(reasons(1, 10, min: 0), [], "desligado")
+        XCTAssertEqual(DriverLimits(minPerKm: 1.5).reasons(for: ParsedOffer(fare: 9, pickupKm: 0, tripKm: 0)), [], "sem distância não julga")
+    }
+
     func testUnknownPickupIsNotJudged() throws {
         var o = try offer()
         o.pickupUnknown = true

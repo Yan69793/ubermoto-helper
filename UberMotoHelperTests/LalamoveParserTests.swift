@@ -220,6 +220,16 @@ final class LalamoveParserTests: XCTestCase {
         XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .overLimit)
         settings.limits = DriverLimits(minFare: 20)
         XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .overLimit)
+
+        // Mínimo por km: o que sairia vermelho aberto não pode aparecer como "No limite" na lista.
+        settings.limits = DriverLimits()
+        XCTAssertEqual(card(7.35, 4.5).hint(settings: settings), .borderline)
+        settings.limits.minPerKm = 1.5
+        XCTAssertEqual(card(7.35, 4.5).hint(settings: settings), .tooFar)
+        XCTAssertEqual(card(7.35, 5.3).hint(settings: settings), .overLimit, "nem a coleta sozinha paga")
+        XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .upTo(6.8), "a meta de 1,60 continua mandando no VALE")
+        settings.limits.minPerKm = 2
+        XCTAssertEqual(card(16.16, 3.3).hint(settings: settings), .upTo(4.7), "mínimo acima da meta")
     }
 
     func testIconOnlyCountsBesideTheFare() throws {

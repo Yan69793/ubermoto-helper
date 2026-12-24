@@ -123,6 +123,18 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertEqual(notified, 1, "oferta da sessão em curso tem de avisar")
     }
 
+    /// Os dois mínimos valem sem ninguém abrir Ajustes, e o motorista pode desligar.
+    func testMinimumsAreOnByDefault() {
+        let keys = [SettingsKeys.minFare, SettingsKeys.minPerKm]
+        let saved = keys.map { ($0, UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[$0]) }
+        defer { saved.forEach { UserDefaults.standard.set($0.1, forKey: $0.0) } }
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        SettingsStore.register()
+        XCTAssertEqual(SettingsStore.current().limits, DriverLimits(minFare: 10, minPerKm: 1.5))
+        keys.forEach { UserDefaults.standard.set(0.0, forKey: $0) }
+        XCTAssertEqual(SettingsStore.current().limits, DriverLimits())
+    }
+
     /// O ajuste antigo "Não avisar ofertas vermelhas" pode estar ligado no iPhone e não pode mais calar a oferta.
     func testRedOfferIsAlwaysNotified() {
         let saved = UserDefaults.standard.object(forKey: "notifyOnlyGreenYellow")
