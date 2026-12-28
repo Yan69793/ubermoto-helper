@@ -120,6 +120,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         let picker = SCContentSharingPicker.shared
         // No iPhone o picker já compartilha a tela inteira. `allowedPickerModes`/.singleDisplay só existe
         // no macOS segundo a doc da Apple, e o sample oficial de iOS não configura modo, então não mexemos.
+        picker.remove(self)                             // cancelar e iniciar de novo não pode registrar duas vezes
         picker.add(self)
         picker.isActive = true                          // manter ativo enquanto captura (evita parar ao voltar do picker)
         onStateChange?(.picking)
@@ -241,6 +242,8 @@ extension ScreenCaptureService: SCContentSharingPickerObserver {
         // No iOS não há updateContentFilter: se já havia stream, para e cria outro com o filtro novo.
         // A mesma escolha pode chegar duas vezes. A segunda não pode parar a captura que está subindo.
         Task { @MainActor in
+            // Repetida que chega depois da subida: mesmo filtro, já em uso.
+            if self.stream != nil, filter === self.lastFilter { return }
             guard self.wantsCapture, let ticket = self.startGate.begin() else { return }
             self.lastFilter = filter
             if let current = self.stream, stream == nil || current === stream {

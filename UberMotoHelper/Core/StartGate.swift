@@ -2,9 +2,10 @@ import Foundation
 
 /// Uma subida de captura por vez.
 ///
-/// No iOS 27.4 o filtro do seletor vale para um único `startCapture`, e uma escolha só pode chegar duas vezes ao app
-/// (registro do `replayd`, 22/12/2026). Sem isto a segunda entrega parava a captura que acabara de subir e tentava de
-/// novo com o filtro já gasto: erro -3802, e só fechar o app resolvia.
+/// No iOS 27.4 o filtro do seletor vale para um único `startCapture`. No registro de 22/12/2026, depois de uma queda, cada
+/// escolha virou dois inícios dentro do app: um subia e era parado por nós, o outro era recusado por filtro já gasto. O
+/// diagnóstico do app marcou três -3802 no mesmo dia. Só o processo novo, com um início só, ficou no ar.
+/// Por que o app recebe a escolha duas vezes não está provado. Observador repetido no seletor é a hipótese.
 /// Fica em Core para ser testável sem ScreenCaptureKit.
 struct StartGate {
     private var current: Int?
