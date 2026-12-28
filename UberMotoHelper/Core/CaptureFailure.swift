@@ -10,7 +10,7 @@ enum CaptureFailure {
         case start = "iniciar"          // a subida pelo seletor não subiu
     }
 
-    /// `SCStreamError.Code.userStopped`: a pessoa encerrou a captura pelo controle do sistema.
+    /// `SCStreamError.Code.userStopped`: a pessoa encerrou pelo controle do sistema, ou a tela apagou ou bloqueou.
     static let userStoppedCode = -3817
 
     private static func isStreamError(_ domain: String) -> Bool { domain.contains("SCStreamError") }

@@ -77,11 +77,13 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
     /// (stop seguido de start rápido não mostra falha velha por cima do estado novo).
     @MainActor private var generation = 0
     /// Último filtro escolhido no seletor. Guardado para religar depois do bloqueio sem abrir o seletor de novo.
-    /// HIPÓTESE não testada no aparelho (07/12/2026): a doc da Apple não diz se um SCContentFilter antigo
-    /// serve para um SCStream novo. Se o sistema recusar, startCapture falha e o app avisa por notificação.
+    /// No iOS 27.4 o `replayd` recusou filtro de tela inteira já usado ("consumed or expired", registro de 22/12/2026)
+    /// e as 19 tentativas de 10 a 14/12 falharam. A tentativa fica porque falha rápido e o seletor vem em seguida.
     @MainActor private var lastFilter: SCContentFilter?
     /// Verdadeiro enquanto um resume() está tentando subir o stream.
     @MainActor private var resuming = false
+    /// Uma escolha no seletor pode chegar duas vezes, e o filtro só serve para uma subida.
+    @MainActor private var startGate = StartGate()
 
     @MainActor var isResuming: Bool { resuming && stream != nil }
 
@@ -93,9 +95,11 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
     @discardableResult
     func resume() -> Bool {
         guard canResume, let filter = lastFilter else { return false }
+        startGate.reset()
+        guard let ticket = startGate.begin() else { return false }
         generation += 1
         resuming = true
-        startStream(with: filter)
+        startStream(with: filter, ticket: ticket)
         return true
     }
 
@@ -112,6 +116,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         }
         wantsCapture = true
         resuming = false
+        startGate.reset()
         let picker = SCContentSharingPicker.shared
         // No iPhone o picker já compartilha a tela inteira. `allowedPickerModes`/.singleDisplay só existe
         // no macOS segundo a doc da Apple, e o sample oficial de iOS não configura modo, então não mexemos.
@@ -126,6 +131,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         generation += 1
         wantsCapture = false
         resuming = false
+        startGate.reset()
         lastFilter = nil
         let current = stream
         stream = nil
@@ -137,8 +143,11 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
     }
 
     @MainActor
-    private func startStream(with filter: SCContentFilter) {
-        guard wantsCapture, stream == nil else { return }
+    private func startStream(with filter: SCContentFilter, ticket: Int) {
+        guard wantsCapture, stream == nil, startGate.holds(ticket) else {
+            startGate.finish(ticket)
+            return
+        }
         let config = SCStreamConfiguration()
         // Metade da resolução nativa basta para o OCR do cartão e corta CPU/bateria pela metade.
         config.width = Int(nativeSize.width / 2)
@@ -149,6 +158,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         } catch {
+            startGate.finish(ticket)
             resuming = false
             report(error, at: isResume ? .resume : .start)
             onStateChange?(.failed("Não consegui ligar a saída de vídeo: \(error.localizedDescription)"))
@@ -161,6 +171,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         sampleQueue.async { [weak self] in self?.beginStats(for: streamID) }
         let myGeneration = generation
         Task { @MainActor in
+            defer { self.startGate.finish(ticket) }
             do {
                 try await stream.startCapture()
                 // stop() (ou stop + start) pode ter acontecido enquanto o startCapture rodava.
@@ -190,7 +201,8 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         self.stream = nil
         sampleQueue.async { [weak self] in self?.flushStats(closing: true) }
         // -3824 = missingBackgroundMode: falta "screen-capture" em UIBackgroundModes.
-        // Bloquear a tela costuma derrubar o stream (iOS 27 tem SCStreamError.systemStoppedStream).
+        // Apagar ou bloquear a tela derruba o stream, e o erro que chega é o -3817, o mesmo da parada pelo controle do
+        // sistema (registro de 22/12/2026). O iOS não deixa evitar, e religar exige nova escolha no seletor.
         let failure = error as NSError
         let byUser = CaptureFailure.isUserStop(domain: failure.domain, code: failure.code)
         let duringResume = resuming
@@ -227,13 +239,15 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
 extension ScreenCaptureService: SCContentSharingPickerObserver {
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         // No iOS não há updateContentFilter: se já havia stream, para e cria outro com o filtro novo.
+        // A mesma escolha pode chegar duas vezes. A segunda não pode parar a captura que está subindo.
         Task { @MainActor in
-            if self.wantsCapture { self.lastFilter = filter }
+            guard self.wantsCapture, let ticket = self.startGate.begin() else { return }
+            self.lastFilter = filter
             if let current = self.stream, stream == nil || current === stream {
                 self.stream = nil
                 try? await current.stopCapture()
             }
-            self.startStream(with: filter)
+            self.startStream(with: filter, ticket: ticket)
         }
     }
 

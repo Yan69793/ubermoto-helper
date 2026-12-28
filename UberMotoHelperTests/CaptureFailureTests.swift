@@ -15,6 +15,27 @@ final class CaptureFailureTests: XCTestCase {
         XCTAssertFalse(CaptureFailure.isUserStop(domain: "NSCocoaErrorDomain", code: -3817))
     }
 
+    /// Sequência do iPhone em 22/12/2026: uma escolha, duas entregas quase juntas.
+    func testSecondDeliveryOfTheSamePickDoesNotStartAgain() {
+        var gate = StartGate()
+        let first = gate.begin()
+        XCTAssertNotNil(first)
+        XCTAssertNil(gate.begin(), "a repetida pararia a captura que está subindo")
+        gate.finish(first!)
+        XCTAssertNotNil(gate.begin(), "escolha nova depois da subida continua valendo")
+    }
+
+    func testNewSessionIsNotHeldByAnOldStart() {
+        var gate = StartGate()
+        let old = gate.begin()!
+        gate.reset()                                    // Iniciar de novo com a subida antiga presa
+        XCTAssertFalse(gate.holds(old))
+        let new = gate.begin()!
+        gate.finish(old)                                // a antiga termina depois
+        XCTAssertTrue(gate.holds(new))
+        XCTAssertNil(gate.begin(), "a subida nova continua protegida")
+    }
+
     func testLabelCarriesOnlyDomainAndCode() {
         XCTAssertEqual(CaptureFailure.label(domain: domain, code: -3802), "SCStream -3802")
         XCTAssertEqual(CaptureFailure.label(domain: "NSCocoaErrorDomain", code: 4097), "erro NSCocoaErrorDomain 4097")
