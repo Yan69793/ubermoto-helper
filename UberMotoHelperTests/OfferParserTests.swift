@@ -190,6 +190,12 @@ final class OfferParserTests: XCTestCase {
         for other in [["Est. de R$1,50/km"], ["Est. de", "R$1,50/km"]] {
             XCTAssertNil(OfferParser.parse(lines: ["R$ 50,00"] + other + card), "\(other)")
         }
+        // "Est." estragado pelo OCR, ou perdido, ainda é o R$/km de outro cartão (ressalva da revisão de 29/12).
+        for other in ["R$1,50/km", "R$ 1,50 / km", "Est, de R$1,50/km", "Est . de R$1,50/km", "Est.: R$1,50/km"] {
+            XCTAssertNil(OfferParser.parse(lines: ["R$ 50,00", other] + card), other)
+        }
+        // "Est." solto, sem o "de", não é rótulo do R$/km.
+        XCTAssertEqual(OfferParser.parse(lines: ["R$ 50,00", "Est."] + card), clean)
     }
 
     /// Troca de cartão com dois valores na tela: continua sem leitura, mesmo quando a conta de um fecha com o número do

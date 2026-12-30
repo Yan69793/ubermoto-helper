@@ -411,9 +411,11 @@ enum OfferParser {
     private static let wholePerKmRegex = try! NSRegularExpression(
         pattern: #"\best\.?\s*(?:de\s+)?R\s?\$\s*(\d+)\s*(?:/\s*km|por\s+km)"#, options: [.caseInsensitive])
 
-    // O rótulo da Uber, inteiro ou só o começo da linha quebrada pelo OCR ("Est. de"). "Est. Exemplo, 10" é endereço.
+    // O R$/km da Uber: com o rótulo "Est." (o OCR troca ou perde o ponto), só o começo da linha quebrada ("Est. de"),
+    // ou o valor sozinho na linha, quando o rótulo sumiu. "Est." solto e "Est. Exemplo, 10" (endereço) não contam.
     private static let uberPerKmLabel = try! NSRegularExpression(
-        pattern: #"^\s*est\.?\s*(?:de)?\s*$|\best\.?\s*(?:de\s+)?R\s?\$"#, options: [.caseInsensitive])
+        pattern: #"^\s*est\s*[.,:]*\s*de\s*$|\best\s*[.,:]*\s*(?:de\s*)?R\s?\$|^\s*(?:de\s+)?R\s?\$\s*\d+(?:[.,]\d{1,2})?\s*(?:/\s*km|por\s+km)\s*$"#,
+        options: [.caseInsensitive])
 
     /// O R$/km deste cartão: a Uber o escreve entre a tarifa e a primeira perna. Mais abaixo já pode ser de outro
     /// cartão ou de promoção, que faria passar tarifa mal lida (achado do revisor, 29/12).
