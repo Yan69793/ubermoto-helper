@@ -228,7 +228,9 @@ enum OfferParser {
         }) { return nil }
         // E o R$/km tem de ser o deste cartão, entre a tarifa e a primeira perna dela.
         var ignored: String?
-        guard let own = ownPerKm(lines, after: other.1), extractPlatformPerKm(lines) == own,
+        // Acima dele, outro "Est." da Uber é de outro cartão. Promoção de outro app ("ganhe R$ 1,50 por km") não é.
+        guard let own = ownPerKm(lines, after: other.1),
+              !lines[..<other.1].contains(where: { !matches(uberPerKmLabel, in: $0).isEmpty && extractPlatformPerKm([$0]) != own }),
               let proven = parse(lines: lines, fare: other.0, fareIndex: other.1, rejection: &ignored),
               proven.platformPerKm == own else { return nil }
         return proven
@@ -408,6 +410,10 @@ enum OfferParser {
     // vale. Só com o rótulo "Est." da Uber: "ganhe R$ 2 por km" de outro app em cima do cartão não é a conferência.
     private static let wholePerKmRegex = try! NSRegularExpression(
         pattern: #"\best\.?\s*(?:de\s+)?R\s?\$\s*(\d+)\s*(?:/\s*km|por\s+km)"#, options: [.caseInsensitive])
+
+    // O rótulo da Uber, inteiro ou só o começo da linha quebrada pelo OCR ("Est. de"). "Est. Exemplo, 10" é endereço.
+    private static let uberPerKmLabel = try! NSRegularExpression(
+        pattern: #"^\s*est\.?\s*(?:de)?\s*$|\best\.?\s*(?:de\s+)?R\s?\$"#, options: [.caseInsensitive])
 
     /// O R$/km deste cartão: a Uber o escreve entre a tarifa e a primeira perna. Mais abaixo já pode ser de outro
     /// cartão ou de promoção, que faria passar tarifa mal lida (achado do revisor, 29/12).
