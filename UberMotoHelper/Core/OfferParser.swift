@@ -520,6 +520,27 @@ enum OfferParser {
         return keywords.contains(t) || (t.hasPrefix("de ") && keywords.contains(String(t.dropFirst(3))))
     }
 
+    private static let centsRegex = try! NSRegularExpression(pattern: #"(?<![\d.,])(\d+[.,]\d{2})(?![\d])"#)
+
+    /// A tarifa ainda aparece nas linhas, com ou sem o "R$"? Serve para saber se o cartão saiu da tela.
+    static func mentions(fare: Double, in lines: [String]) -> Bool {
+        lines.map(normalize).contains { line in
+            (matches(fareRegex, in: line) + matches(centsRegex, in: line)).contains { match in
+                number(match[1]).map { abs($0 - fare) < 0.006 } ?? false
+            }
+        }
+    }
+
+    /// Há sinal de cartão de oferta, mesmo sem tarifa legível: o botão ou o R$/km da Uber.
+    /// Duas tarifas legíveis são uma lista, e aí o botão pode ser de outra oferta.
+    static func showsOfferCard(_ lines: [String]) -> Bool {
+        guard Set(fareCandidates(lines).map(\.0)).count < 2 else { return false }
+        return lines.contains { line in
+            let lower = line.lowercased(), letters = lower.filter(\.isLetter)
+            return letters == "aceitar" || letters == "aceitarpedido" || letters.contains("tenhointeresse") || lower.contains("/km")
+        }
+    }
+
     static func extractFare(_ lines: [String]) -> Double? { extractFareWithIndex(lines)?.0 }
 
     static func extractFareWithIndex(_ lines: [String]) -> (Double, Int)? { fareCandidates(lines).first }

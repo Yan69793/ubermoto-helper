@@ -22,6 +22,7 @@ let package = Package(
             path: "UberMotoHelperTests",
             sources: [
                 "OfferParserTests.swift",
+                "RecentOffersTests.swift",
                 "OfferCalculatorTests.swift",
                 "ReturnTripTests.swift",
                 "CaptureMetricsTests.swift",

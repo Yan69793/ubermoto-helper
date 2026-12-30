@@ -109,6 +109,20 @@ final class FrameProcessorPipelineTests: XCTestCase {
         XCTAssertEqual(alerts(["Tenho interesse", "Aceitar", "Aceitar"], step: 40), [false, true])
     }
 
+    /// Desistiu no X, a Uber mandou a mesma de novo em menos de um minuto: avisa, e como a mesma oferta (30/12/2026).
+    func testOfferThatLeftAndCameBackAlertsAgain() {
+        let (processor, collector) = makeProcessor()
+        let start = Date()
+        let map = OCRService.Reading(lines: ["Fique offline", "Procurando viagens"], minNumberConfidence: nil, level: .accurate)
+        let half = OCRService.Reading(lines: ["Moto", "R$ 7,02"], minNumberConfidence: 0.9, level: .accurate)
+        for (index, reading) in [card(.accurate), half, half, card(.accurate), map, map, card(.accurate), card(.accurate)].enumerated() {
+            let at = start.addingTimeInterval(Double(index) * 4)
+            processor.process(reading, frameAt: at, now: at)
+        }
+        XCTAssertEqual(collector.offers.map(\.isReoffer), [false, true])
+        XCTAssertTrue(collector.events.contains(.ride("mesma oferta voltou depois de sair da tela, avisada de novo")))
+    }
+
     /// Quadro atrasado com "Aceitar" não avisa por cima de uma oferta mais nova.
     func testLateFrameDoesNotReoffer() {
         let (processor, collector) = makeProcessor()
