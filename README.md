@@ -1,6 +1,6 @@
 # UberMoto Helper
 
-App iOS 27+ que lê o cartão de oferta do Uber Driver ou da 99 pela tela, calcula o custo de ir até o passageiro e avisa por notificação se a corrida vale a pena para a NMAX.
+App iOS 27+ que lê a oferta do Uber Driver, da 99 ou da Lalamove pela tela, calcula o custo de ir até o passageiro e avisa por notificação se a corrida vale a pena para a NMAX. Toda oferta chega como VALE, NO LIMITE ou NÃO VALE. Entre as ofertas, só VALE toca som. O app não aceita nem recusa corrida.
 
 Captura, OCR e histórico são locais. Com o alerta de área de risco ligado, o app envia à Apple o texto do endereço de destino para geocodificação. Se “Conferir também o trajeto” estiver ligado, o app envia também o texto do endereço de busca para geocodificação e as coordenadas dos dois pontos para obter rotas de carro. Você pode desligar essas opções em Ajustes, mas uma consulta já iniciada pode continuar. O app guarda também os horários em que a leitura esteve ligada, sem lugar, por 180 dias. Eles só saem na cópia do histórico, gerada por toque.
 
@@ -9,13 +9,15 @@ Captura, OCR e histórico são locais. Com o alerta de área de risco ligado, o 
 1. Mac com Xcode e SDK do iOS 27. `brew install xcodegen`, depois `xcodegen generate` nesta pasta.
 2. Abrir `UberMotoHelper.xcodeproj`, escolher o Team em Signing & Capabilities, conectar o iPhone e rodar.
 3. No app, tocar em **Iniciar monitoramento**, aceitar notificações e compartilhar a tela no seletor do sistema.
-4. Abrir o Uber Driver. Quando aparecer oferta, chega a notificação com cor, custo até o passageiro, R$/km total e lucro.
+4. Abrir o Uber Driver. Quando aparecer oferta, chega a notificação com a palavra, o motivo e os números principais. O cartão no Monitor traz a conta completa.
 
 Sem XcodeGen: criar projeto App (SwiftUI, SwiftData) chamado UberMotoHelper, apagar os arquivos gerados, arrastar `UberMotoHelper/` e `UberMotoHelperTests/`, e copiar do `project.yml` as chaves de Info.plist (`UIBackgroundModes = screen-capture`, `NSScreenCaptureUsageDescription`).
 
 ## Validar sem sair de casa
 
-Aba Monitor → "Testar com texto da oferta", colar por exemplo:
+Aba Monitor → "Testar com texto da oferta". Os resultados abaixo valem para os ajustes de fábrica (custo 0,40/km, metas de R$ 1,20/km e R$ 25/h, tarifa mínima R$ 10, mínimo R$ 1,50/km).
+
+Oferta que não vale, no formato real do cartão Uber Moto (print de 07/12/2026):
 
 ```
 R$ 7,02
@@ -24,7 +26,18 @@ Est. de R$1,63/km
 9 minutos • 3.2 km
 ```
 
-Formato real do cartão Uber Moto (print de 07/12/2026). Resultado esperado com custo 0,40/km: custo até o passageiro R$ 0,44, R$ 1,63/km total (igual ao da Uber), lucro R$ 5,30, R$ 32,40/h, verde.
+Esperado: custo até o passageiro R$ 0,44, R$ 1,63/km total (igual ao da Uber), lucro R$ 5,30, R$ 32,40/h, "Não compensa" no cartão (NÃO VALE no aviso). As metas passam, mas a tarifa está abaixo do mínimo de R$ 10.
+
+Oferta que vale (exemplo montado):
+
+```
+R$ 17,39
+Est. de R$1,63/km
+11 min • 4.7 km
+12 minutos • 6.0 km
+```
+
+Esperado: custo até o passageiro R$ 1,88, R$ 1,63/km total, lucro R$ 13,11, R$ 45,37/h, "Vale a pena" no cartão (VALE no aviso).
 
 O "Est. de R$/km" da Uber já inclui o trecho até o passageiro. O app usa esse número para conferir o OCR. A faixa aceita sai da precisão da tela (km com uma casa, R$/km com duas), não de um percentual fixo. Fora dela a leitura é descartada e o motivo aparece em "Último texto lido".
 
@@ -36,4 +49,29 @@ O "Est. de R$/km" da Uber já inclui o trecho até o passageiro. O app usa esse 
 | R$/km total | tarifa ÷ (km_pickup + km_viagem) |
 | Lucro estimado | tarifa − (km_total × custo_km) |
 | R$/hora | tarifa ÷ ((min_pickup + min_viagem) / 60) |
-| Cor | vermelho se lucro ≤ 0 ou alguma meta < 80%; verde se todas ≥ 100%; amarelo no meio |
+| Cor pelas metas | vermelho se lucro ≤ 0 ou alguma meta < 80%; verde se todas ≥ 100%; amarelo no meio |
+
+Depois das metas entram os limites do motorista, em Ajustes. Eles não mudam a conta, só a cor, e o motivo aparece escrito.
+
+| Limite | Efeito | De fábrica |
+|---|---|---|
+| Tarifa mínima | NÃO VALE | R$ 10 |
+| Mínimo por km, busca mais viagem | NÃO VALE | R$ 1,50 |
+| Busca máxima, em km ou em minutos | NÃO VALE | desligado |
+| Nota mínima do passageiro | no máximo NO LIMITE | desligado |
+| Bairros a evitar | no máximo NO LIMITE | lista vazia |
+
+O mínimo por km usa o R$/km que a Uber mostra, quando lido. O que não foi lido não conta contra a oferta.
+
+## Abas
+
+- **Monitor**: liga a captura, mostra a última oferta, as corridas guardadas com mapa e o diagnóstico.
+- **Meu turno**: turnos com odômetro opcional, meta diária e ritmo do mês, calculados só com viagens importadas.
+- **Histórico**: importa prints do Histórico de ganhos ou de Detalhes da viagem do Uber Driver. Você confere o que foi lido antes de salvar. Exporta cópia completa.
+- **Ajustes**: custo da moto, metas, limites, avisos, áreas mapeadas, privacidade, saúde da captura e o commit instalado.
+
+## Limites conhecidos
+
+- Bloquear ou apagar a tela derruba a captura, por regra do iOS. Para religar é preciso escolher a tela de novo no seletor, com a moto parada.
+- O simulador não tem ScreenCaptureKit. Os testes do CI cobrem a regra que evita a subida dupla da captura, não a captura em si, que só se prova no iPhone.
+- O `.ipa` do CI sai sem assinatura. Com conta Apple gratuita, a assinatura do sideload vale 7 dias.
