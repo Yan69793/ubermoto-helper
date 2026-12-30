@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @AppStorage(SettingsKeys.costPerKm) private var costPerKm = 0.40
-    @AppStorage(SettingsKeys.minRevenuePerKm) private var minRevenuePerKm = 1.20
+    @AppStorage(SettingsKeys.minRevenuePerKm) private var minRevenuePerKm = 1.50
     @AppStorage(SettingsKeys.minPerKm) private var minPerKm = 0.0
     @AppStorage(SettingsKeys.minRevenuePerHour) private var minRevenuePerHour = 25.0
     @AppStorage(SettingsKeys.soundEnabled) private var soundEnabled = true

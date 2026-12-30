@@ -198,6 +198,111 @@ final class OfferParserTests: XCTestCase {
         XCTAssertEqual(OfferParser.parse(lines: ["R$ 50,00", "Est."] + card), clean)
     }
 
+    /// Aviso de outro app com valor não vira tarifa quando o R$/km da Uber não prova qual é (30/12). Sem isso a corrida de
+    /// R$ 10,07, que não vale, saía como R$ 50,00 e VALE. Aqui é melhor não ler do que dar o valor errado.
+    func testMoneyFromAnotherAppWithoutProofIsNotRead() throws {
+        let legs = ["5 min • 1.6 km", "R. Exemplo A, 1, Bairro", "12 minutos • 5.4 km", "R. Exemplo B, 2, Bairro", "Tenho interesse"]
+        let unproven = "mais de um valor acima da corrida, sem R$/km da Uber que prove a tarifa"
+        for pix in [["Pix de R$ 50,00"], ["Pix recebido", "R$ 50,00"]] {
+            var reason: String?
+            XCTAssertNil(OfferParser.parse(lines: pix + ["Moto", "R$ 10,07"] + legs, rejection: &reason), "\(pix)")
+            XCTAssertEqual(reason, unproven)
+            // Sem o aviso em cima, o mesmo cartão continua lido.
+            XCTAssertEqual(OfferParser.parse(lines: ["Moto", "R$ 10,07"] + legs)?.fare, 10.07)
+            // "Est." legível sem o "/km" ainda é a prova.
+            for perKm in ["Est. de R$1,44", "Est de R$1,44/krn"] {
+                XCTAssertEqual(OfferParser.parse(lines: pix + ["Moto", "R$ 10,07", perKm] + legs)?.fare, 10.07, "\(pix) \(perKm)")
+                XCTAssertNil(OfferParser.parse(lines: pix + ["Moto", perKm] + legs), "tarifa perdida \(pix) \(perKm)")
+            }
+        }
+    }
+
+    /// Achados da revisão de 30/12: aviso com R$/km entre o "Est." e a primeira perna, e distância de aviso entre o Pix e a tarifa.
+    func testNoticesInsideTheCardDoNotReplaceTheFare() throws {
+        let legs = ["5 min • 1.6 km", "R. Exemplo A, 1, Bairro", "12 minutos • 5.4 km", "R. Exemplo B, 2, Bairro", "Tenho interesse"]
+        for (value, perKm) in [("R$ 14,00", "R$ 2,00/km"), ("R$ 14,00", "R$ 2/km"), ("R$ 14,00", "de R$ 2,00 por km"),
+                               ("R$ 12,00", "R$ 1,70/km"), ("R$ 12,00", "99: ganhe R$ 1,70 por km")] {
+            for pix in [["Pix de " + value], ["Pix recebido", value]] {
+                XCTAssertEqual(OfferParser.parse(lines: pix + ["Moto", "R$ 10,07", "Est. de R$1,44/km", perKm] + legs)?.fare, 10.07, "\(pix) \(perKm)")
+            }
+            // Tarifa mal lida: o R$/km do aviso não a salva.
+            XCTAssertNil(OfferParser.parse(lines: ["Moto", value, "Est. de R$1,44/km", perKm] + legs), perKm)
+        }
+        // "Est." estragado: o valor sozinho do aviso não vence o do cartão, nem busca prova acima da tarifa.
+        for lines in [["Pix de R$ 14,00", "Moto", "R$ 10,07", "Eat. de R$1,44/km", "R$ 2,00/km"],
+                      ["R$ 14,00", "Eat. de R$1,44/km", "R$ 2,00/km"], ["R$ 2,00/km", "R$ 14,00", "R$1,44/km", "R$ 1,50/km"],
+                      ["99: ganhe R$ 2,00 por km", "R$ 14,00", "Eat. de R$1,44/km", "99: ganhe R$ 1,50 por km"]] {
+            XCTAssertNil(OfferParser.parse(lines: lines + legs), "\(lines)")
+        }
+        // Dois "Est." diferentes abaixo da tarifa são dois cartões.
+        XCTAssertNil(OfferParser.parse(lines: ["R$ 14,00", "Est. de R$1,44/km", "Est. de R$2,00/km"] + legs))
+        // Distância de aviso em cima da tarifa não encerra a procura.
+        XCTAssertNil(OfferParser.parse(lines: ["Pix de R$ 50,00", "Voce esta a 2 km", "Entrega Food", "R$9,09", "Distância total 5,8 km", "Loja Exemplo", "Aceitar pedido"]))
+        XCTAssertNil(OfferParser.parse(lines: ["Pix de R$ 50,00", "Trajeto total 3 km", "R$ 10,07"] + legs))
+    }
+
+    /// O que já era lido continua lido: extra com espaço, "Est." sem o "/km" em corrida boa e o mesmo valor duas vezes.
+    func testExtrasAndDamagedEstAreNotASecondFare() {
+        let legs = ["5 min • 1.6 km", "R. Exemplo A, 1, Bairro", "12 minutos • 5.4 km", "R. Exemplo B, 2, Bairro", "Tenho interesse"]
+        for perKm in ["Est de R$2,25", "Est, de R$2,25/krn", "Est. de R$2,25/km"] {
+            XCTAssertEqual(OfferParser.parse(lines: ["Moto", "R$ 15,75", perKm] + legs)?.fare, 15.75, perKm)
+        }
+        for extra in ["+R$ 2,00 extra", "+ R$ 2,00 extra"] {
+            XCTAssertEqual(OfferParser.parse(lines: ["Entrega Food", "R$9,09", extra, "Distância total 5,8 km", "Loja Exemplo", "Aceitar pedido"])?.fare, 9.09, extra)
+            XCTAssertEqual(OfferParser.parse(lines: ["Moto", "R$ 10,07", extra] + legs)?.fare, 10.07, extra)
+        }
+        XCTAssertEqual(OfferParser.parse(lines: ["R$ 10,07", "Moto", "R$ 10,07"] + legs)?.fare, 10.07)
+        XCTAssertEqual(OfferParser.parse(lines: ["R$ 10,07", "5 min • 1.6 km", "R$ 10,07", "12 minutos • 5.4 km"])?.fare, 10.07)
+    }
+
+    /// Um aviso com valor e outro com R$/km que fecham entre si não provam nada: vale o "Est." do cartão (30/12).
+    func testTwoNoticesThatMatchEachOtherAreNotTheOffer() throws {
+        let legs = ["5 min • 1.6 km", "R. Exemplo A, 1, Bairro", "12 minutos • 5.4 km", "R. Exemplo B, 2, Bairro", "Tenho interesse"]
+        let card = ["Moto", "R$ 10,07", "Est. de R$1,44/km"] + legs
+        let clean = try XCTUnwrap(OfferParser.parse(lines: card))
+        for (pix, promo) in [("Pix de R$ 10,00", "99: ganhe R$ 1,43 por km"), ("Pix de R$ 12,00", "99: ganhe R$ 1,70 por km"),
+                             ("Pix de R$ 14,00", "99: ganhe R$ 2,00 por km")] {
+            for top in [[pix, promo], [promo, pix]] {
+                XCTAssertEqual(OfferParser.parse(lines: top + card), clean, "\(top)")
+                // Tarifa do cartão perdida pelo OCR: o Pix não toma o lugar dela. O de R$ 10,00 cabe no arredondamento do
+                // km de R$ 10,07 e não dá para separar, mas a diferença é de centavos.
+                if pix.hasSuffix("10,00") { continue }
+                XCTAssertNil(OfferParser.parse(lines: top + ["Moto", "Est. de R$1,44/km"] + legs), "\(top)")
+            }
+            // "Est." do cartão perdido: a promoção não é a prova.
+            XCTAssertNil(OfferParser.parse(lines: [pix, promo, "Moto", "R$ 10,07"] + legs), pix)
+            XCTAssertNil(OfferParser.parse(lines: [pix, "R$ 1,70/km", "Moto", "R$ 10,07"] + legs), pix)
+        }
+        // "Est." de outro cartão em cima deste: sem leitura, como antes do valor redondo contar.
+        for other in ["Est. R$ 2/km", "Est. de R$2,00/km", "R$2/km"] {
+            XCTAssertNil(OfferParser.parse(lines: ["Pix de R$ 14,00", other] + card), other)
+        }
+    }
+
+    /// R$/km redondo com o rótulo mal lido ou perdido também confere a tarifa (30/12).
+    func testWholePerKmWithDamagedLabelStillChecks() throws {
+        for perKm in ["Est. de R$2/km", "Est, de R$2/km", "Est . de R$2/km", "Est.: R$ 2/km", "R$2/km", "de R$2 / km"] {
+            let card = ["Moto", "R$ 14,00", perKm, "5 min • 1.6 km", "R. Exemplo A, 1, Bairro", "12 minutos • 5.4 km",
+                        "R. Exemplo B, 2, Bairro", "Tenho interesse"]
+            let clean = try XCTUnwrap(OfferParser.parse(lines: card), perKm)
+            XCTAssertEqual(clean.fare, 14, accuracy: 0.001, perKm)
+            XCTAssertEqual(clean.platformPerKm, 2, perKm)
+            XCTAssertEqual(OfferParser.parse(lines: ["Pix de R$ 50,00"] + card), clean, perKm)
+            var misread = card
+            misread[1] = "R$ 41,00"
+            XCTAssertNil(OfferParser.parse(lines: misread), perKm)
+        }
+    }
+
+    /// A Uber escreve a tarifa sozinha na linha (154 de 154 cartões, 30/12). Extra de valor parecido não toma o lugar dela.
+    func testFareAloneOnTheLineWinsOverMixedText() throws {
+        let legs = ["5 min • 1.6 km", "R. Exemplo A, 1, Bairro", "12 minutos • 5.4 km", "R. Exemplo B, 2, Bairro", "Tenho interesse"]
+        let offer = try XCTUnwrap(OfferParser.parse(lines: ["Moto", "R$ 10,07", "R$ 10,20 extra", "Est. de R$1,44/km"] + legs))
+        XCTAssertEqual(offer.fare, 10.07, accuracy: 0.001)
+        // Aviso entre o "Est." e a primeira perna também não.
+        XCTAssertEqual(OfferParser.parse(lines: ["Moto", "R$ 10,07", "Est. de R$1,44/km", "Pix de R$ 50,00"] + legs)?.fare, 10.07)
+    }
+
     /// Troca de cartão com dois valores na tela: continua sem leitura, mesmo quando a conta de um fecha com o número do
     /// outro (achado da revisão de 29/12).
     func testTwoCardsInTransitionAreStillNotRead() {
