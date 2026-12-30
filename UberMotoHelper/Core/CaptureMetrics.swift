@@ -145,6 +145,20 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.key < $1.key }
     }
 
+    /// Quedas do dia. `streamDrop` só conta a que o app tenta religar. A encerrada pelo sistema (tela apagada, bloqueada
+    /// ou parada pelo controle) ficava só na lista de horas: em 28/12 a tela dizia zero com quatro quedas.
+    var dropCount: Int { max(Int(value(.streamDrop)), dropTimes?.count ?? 0) }
+
+    /// Bateria gasta entre duas leituras. O iPhone informa a carga em degraus, e o mesmo degrau não pode contar duas vezes.
+    /// HIPÓTESE: é o que explica consumo impossível como os 134 pontos por hora de 22/12. Tirar e pôr o carregador zera a
+    /// referência e não está coberto.
+    /// `lowest` = menor carga vista desde a última pausa, nil sem leitura anterior ou no carregador.
+    static func discharge(lowest: Double?, charge: Double?) -> (points: Double?, lowest: Double?) {
+        guard let charge else { return (nil, nil) }
+        guard let lowest else { return (nil, charge) }
+        return (max(0, lowest - charge) * 100, min(lowest, charge))
+    }
+
     var batteryPointsPerHour: Double? {
         let duration = value(.batterySeconds)
         guard duration >= 900 else { return nil }
@@ -318,7 +332,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))\(average), letras trocadas \(count(.homoglyphs))",
             "Ofertas: \(count(.offerDelivered)) entregues ao cálculo, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
             "Consenso em sombra: \(count(.consensusFirst)) assinaturas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos (conflito não é erro)",
-            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned)) (contadas ao reabrir o app)",
+            "Quedas: \(dropCount), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned)) (contadas ao reabrir o app)",
             "Tempo cego desde o desbloqueio: \(seconds(value(.blindSecondsAuto))) até voltar sozinho, \(seconds(value(.blindSecondsManual))) até voltar pelo seletor, maior \(seconds(value(.longestBlind)))",
             "Voltas depois de pausa de mais de 30 min (fora do tempo cego): \(count(.backAfterLongBreak))",
             "Voltas não verificadas (mais de 1 min, ou bloqueio sem desbloqueio visto): \(count(.backUnverified)), \(seconds(value(.secondsUnverified)))",

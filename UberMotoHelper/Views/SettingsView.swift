@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage(SettingsKeys.costPerKm) private var costPerKm = 0.40
     @AppStorage(SettingsKeys.minRevenuePerKm) private var minRevenuePerKm = 1.20
+    @AppStorage(SettingsKeys.minPerKm) private var minPerKm = 0.0
     @AppStorage(SettingsKeys.minRevenuePerHour) private var minRevenuePerHour = 25.0
     @AppStorage(SettingsKeys.soundEnabled) private var soundEnabled = true
     @AppStorage(SettingsKeys.addressRetentionHours) private var addressRetentionHours = 24.0
@@ -55,6 +56,11 @@ struct SettingsView: View {
                     }
                     Text("R$/km total conta o km até o passageiro. Amarelo vai de 80% a 100% da meta.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if DriverLimits.goalHasNoEffectOnOffer(goal: minRevenuePerKm, minPerKm: minPerKm) {
+                        Label("Esta meta de R$/km só conta para a volta para casa. Na oferta quem decide é o mínimo por km de Seus limites, \(minPerKm.brl), e abaixo dele ela já sai NÃO VALE.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                    }
                 }
 
                 Section {
@@ -89,7 +95,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Aviso")
                 } footer: {
-                    Text("Toda oferta aparece como VALE, NO LIMITE ou NÃO VALE. Entre as ofertas, só VALE toca som. O alerta de área mapeada também toca.")
+                    Text("Toda oferta aparece como VALE, NO LIMITE ou NÃO VALE. Entre as ofertas, só VALE toca som. O alerta de área mapeada e o de captura parada têm som próprio.")
                 }
 
                 Section {

@@ -73,7 +73,7 @@ final class NotificationServiceTests: XCTestCase {
 
     func testDifferentSoundsAndPartialOffer() {
         let sounds = MotoTone.allCases.map { $0.wav() }
-        XCTAssertEqual(Set(sounds).count, 4)
+        XCTAssertEqual(Set(sounds).count, 6, "alerta de área e captura parada não podem soar como oferta")
         XCTAssertTrue(sounds.allSatisfy { $0.starts(with: "RIFF".utf8) })
         let food = ParsedOffer(fare: 10, pickupKm: 0, tripKm: 5, pickupMin: nil, tripMin: nil, pickupUnknown: true)
         XCTAssertEqual(MotoTone.select(OfferCalculator.analyze(food, settings: CostSettings())), .incomplete)

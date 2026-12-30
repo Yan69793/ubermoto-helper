@@ -82,6 +82,8 @@ final class MonitorController {
     }
 
     private(set) var state: ScreenCaptureService.State = .idle
+    /// Quando o sistema encerrou a captura (tela apagada, bloqueada ou o controle do iPhone). nil = ligada, ou parada no botão.
+    private(set) var endedBySystemAt: Date?
     private(set) var lastAnalysis: OfferAnalysis?
     private(set) var lastAnalysisDate: Date?
     /// Área de risco do destino da última oferta. nil = ainda checando, desligado ou sem destino.
@@ -144,6 +146,7 @@ final class MonitorController {
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
     @ObservationIgnored private let watch: WatchStore
+    /// `charge` = menor carga vista desde a última pausa (ver `CaptureMetrics.discharge`).
     @ObservationIgnored private var previousSample: (date: Date, charge: Double?)?
     @ObservationIgnored private var enabledBattery = false
     @ObservationIgnored private var readingEnabled = false
@@ -248,12 +251,11 @@ final class MonitorController {
         let device = UIDevice.current
         let level = Double(device.batteryLevel)
         let charge: Double? = device.batteryState == .unplugged && level >= 0 ? level : nil
-        defer { previousSample = (date, charge) }
+        let step = CaptureMetrics.discharge(lowest: previousSample?.charge, charge: charge)
+        defer { previousSample = (date, step.lowest) }
         guard let previousSample, Calendar.current.isDate(previousSample.date, inSameDayAs: date) else { return }
-        var discharge: Double?
-        if let charge, let last = previousSample.charge, last >= charge { discharge = (last - charge) * 100 }
         let seconds = date.timeIntervalSince(previousSample.date)
-        metrics.record(.monitoring(seconds: seconds, dischargePoints: discharge))
+        metrics.record(.monitoring(seconds: seconds, dischargePoints: step.points))
         metrics.record(.device(seconds: seconds, thermal: Self.thermalName(ProcessInfo.processInfo.thermalState),
                                lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
     }
@@ -345,6 +347,7 @@ final class MonitorController {
         if routeStatus == .checking { routeStatus = .unverified }
         if returnStatus == .checking { returnStatus = .unverified }
         resetRecovery()
+        endedBySystemAt = nil
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
         watch.close(.stopped)            // depois de uma queda já está fechado, com o motivo dela
@@ -376,6 +379,7 @@ final class MonitorController {
         if newState == .running {
             waitingForUnlock = false
             pickerIfResumeFails = false
+            endedBySystemAt = nil
             dependencies.clearCaptureStopped()
             lastFramesAt = nil
             silenceArmedAt = nil
@@ -409,6 +413,7 @@ final class MonitorController {
             if byUser {
                 let away = !dependencies.isAppActive()
                 stop()
+                endedBySystemAt = .now       // depois do `stop()`, que limpa: o Monitor precisa dizer que caiu
                 // O `stop()` tira o aviso, então este vem depois. Não religa sozinho, só não deixa o motorista
                 // rodar achando que a leitura continua: em 15/12 este erro veio com o Uber na frente, sem aviso.
                 if away { dependencies.notifyCaptureStopped(nil) }

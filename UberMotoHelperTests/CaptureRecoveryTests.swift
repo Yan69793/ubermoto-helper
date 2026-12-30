@@ -101,6 +101,22 @@ final class CaptureRecoveryTests: XCTestCase {
         XCTAssertEqual(capture.resumes, 0, "pedido de parar não religa sozinho")
     }
 
+    /// O Monitor dizia só "Parado" depois da queda, igual a quem nunca ligou (29/12).
+    func testScreenSaysTheSystemEndedTheCaptureUntilItIsBackOrStopped() {
+        let capture = FakeCapture()
+        let monitor = make(capture)
+        XCTAssertNil(monitor.endedBySystemAt)
+        capture.finishResume()
+        capture.drop(byUser: true)
+        XCTAssertEqual(monitor.state, .idle)
+        XCTAssertNotNil(monitor.endedBySystemAt)
+        capture.finishResume()
+        XCTAssertNil(monitor.endedBySystemAt, "voltou")
+        capture.drop(byUser: true)
+        monitor.stop()
+        XCTAssertNil(monitor.endedBySystemAt, "parada no botão não é queda")
+    }
+
     // MARK: Trechos de leitura viva
 
     /// Cada jeito de parar fecha o trecho com o motivo certo, e lote que chega depois não abre outro.

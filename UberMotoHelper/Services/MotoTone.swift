@@ -4,6 +4,8 @@ import UserNotifications
 /// Tom curto de notificação local. Não inicia uma sessão de áudio nem altera o volume.
 enum MotoTone: String, CaseIterable {
     case up, steady, down, incomplete
+    /// Não são cor de oferta: alerta de área mapeada e captura parada. Têm três notas, para não soar como VALE.
+    case area, stopped
 
     static func select(_ analysis: OfferAnalysis) -> Self {
         guard analysis.profitPerHour != nil else { return .incomplete }
@@ -38,6 +40,8 @@ enum MotoTone: String, CaseIterable {
         case .steady: notes = [550, 550]
         case .down: notes = [825, 550]
         case .incomplete: notes = [440]
+        case .area: notes = [700, 500, 700]
+        case .stopped: notes = [440, 440, 440]
         }
         let rate = 16000
         let length = 3200
