@@ -221,7 +221,9 @@ enum OfferParser {
         if !isSplit, let shown = cardPerKm(lines, in: (first.1 + 1)..<legStart),
            !head.contains(where: { $0.1 > shown.line && (isAlone($0, lines) || shown.label == .none) }) {
             let above = head.filter { $0.1 < shown.line }.reversed()
-            for candidate in above.filter({ isAlone($0, lines) }) + above.filter({ !isAlone($0, lines) }) {
+            // Se a tarifa sozinha mais perto não fecha, o número é de outro cartão: não sobe para o valor de cima.
+            let nearest = above.first { isAlone($0, lines) }.map { [$0] } ?? Array(above)
+            for candidate in nearest {
                 if let proven = provenOffer(lines, candidate, below: first.1) { return proven }
             }
         }

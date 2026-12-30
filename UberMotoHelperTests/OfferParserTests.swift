@@ -234,6 +234,8 @@ final class OfferParserTests: XCTestCase {
                       ["99: ganhe R$ 2,00 por km", "R$ 14,00", "Eat. de R$1,44/km", "99: ganhe R$ 1,50 por km"]] {
             XCTAssertNil(OfferParser.parse(lines: lines + legs), "\(lines)")
         }
+        // "Est." de outro cartão fecha com o Pix, e o deste perdeu o rótulo: não sobe para o Pix.
+        XCTAssertNil(OfferParser.parse(lines: ["R$ 14,00", "Moto", "R$ 10,07", "R$1,44/km", "Est. de R$2,00/km"] + legs))
         // Dois "Est." diferentes abaixo da tarifa são dois cartões.
         XCTAssertNil(OfferParser.parse(lines: ["R$ 14,00", "Est. de R$1,44/km", "Est. de R$2,00/km"] + legs))
         // Distância de aviso em cima da tarifa não encerra a procura.
