@@ -157,7 +157,8 @@ enum OfferParser {
                                  "· até o passageiro", "km sem receber", "+ viagem",
                                  "vale a pena", "no limite", "não compensa", "busca custa", "busca não informada",
                                  "destino final:", "área de risco", "area de risco", "endereço aproximado",
-                                 "endereco aproximado", "captura parou", "leitura das ofertas",
+                                 "endereco aproximado", "captura parou", "leitura das ofertas", "leitura desligada",
+                                 "está desligada", "encoste a moto", "moto antes de", "de religar", "antes de ligar",
                                  "leitura travada", "leitor de texto", "parou de responder", "abra de novo",
                                  "rota passa", "rota alternativa", "trajeto de carro",
                                  "volta para casa", "com a volta", "assinatura do app", "renove pelo sideloadly", "do seu limite", "do seu mínimo", "na sua lista de", "bairro do destino", "corridas guardadas", "endereços guardados", "destino final da"]

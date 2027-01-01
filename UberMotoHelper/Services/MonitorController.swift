@@ -66,9 +66,17 @@ final class MonitorController {
         var clearCaptureStopped: @MainActor () -> Void = {
             NotificationService.shared.clearCaptureStopped()
         }
-        /// nil = agora.
+        /// Seletor aberto: sai o aviso já dado, e as repetições esperam a captura ligar.
+        var acknowledgeCaptureStopped: @MainActor () -> Void = {
+            NotificationService.shared.acknowledgeCaptureStopped()
+        }
+        /// nil = agora. Leva junto as repetições (`CaptureNotice`).
         var notifyCaptureStopped: @MainActor (TimeInterval?) -> Void = { delay in
             NotificationService.shared.notifyCaptureStopped(after: delay)
+        }
+        /// Sobrou aviso agendado por um processo que o iOS encerrou.
+        var hasUpcomingStoppedNotice: @MainActor () -> Bool = {
+            NotificationService.shared.stoppedRings.hasUpcoming()
         }
         var requestAuthorization: @MainActor () async -> Void = {
             _ = await NotificationService.shared.requestAuthorization()
@@ -76,6 +84,7 @@ final class MonitorController {
         var notificationProblem: @MainActor () async -> NotificationProblem? = {
             await NotificationService.shared.currentProblem()
         }
+        var isLowPower: @MainActor () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
         var isAppActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
         /// Espera do religamento pedido pelo toque no aviso antes de abrir o seletor. Premissa, a medir.
         var resumePatience: TimeInterval = 5
@@ -84,6 +93,10 @@ final class MonitorController {
     private(set) var state: ScreenCaptureService.State = .idle
     /// Quando o sistema encerrou a captura (tela apagada, bloqueada ou o controle do iPhone). nil = ligada, ou parada no botão.
     private(set) var endedBySystemAt: Date?
+    /// "Captura parou" ou as repetições podem estar agendadas no iOS.
+    private var stoppedNoticesArmed = false
+    /// Captura caída com aviso por tocar. Sem o botão, só religar ou fechar o turno calaria as repetições.
+    var canSilenceStoppedNotices: Bool { stoppedNoticesArmed && !isRunning }
     private(set) var lastAnalysis: OfferAnalysis?
     private(set) var lastAnalysisDate: Date?
     /// Área de risco do destino da última oferta. nil = ainda checando, desligado ou sem destino.
@@ -192,13 +205,16 @@ final class MonitorController {
         capture.onCaptureLost = { [weak self] afterResume, byUser in
             self?.captureLost(afterResume: afterResume, byUser: byUser)
         }
-        capture.onCaptureError = { [metrics] moment, domain, code in
+        capture.onCaptureError = { [metrics, isLowPower = dependencies.isLowPower] moment, domain, code in
             metrics.record(.captureError(moment: moment, label: CaptureFailure.label(domain: domain, code: code),
-                                         background: UIApplication.shared.applicationState == .background))
+                                         background: UIApplication.shared.applicationState == .background,
+                                         lowPower: isLowPower()))
         }
         NotificationService.shared.installDelegate()
         NotificationService.shared.onRestartTapped = { [weak self] in self?.restartFromNotification() }
         NotificationService.shared.onAcceptTapped = { [weak self] uid in self?.setAccepted(true, uid: uid) }
+        stoppedNoticesArmed = dependencies.hasUpcomingStoppedNotice()
+        ReadingCheck.shared.isReading = { [weak self] in self?.isReading() ?? false }
         // Com código no iPhone, este aviso chega logo depois do desbloqueio. Sem código, não chega:
         // nesse caso só a notificação "Captura parou" cobre.
         unlockObserver = NotificationCenter.default.addObserver(
@@ -271,6 +287,16 @@ final class MonitorController {
         }
     }
 
+    private func armStoppedNotices(_ delay: TimeInterval?) {
+        if !stoppedNoticesArmed { stoppedNoticesArmed = true }      // repetir o valor redesenharia o Monitor a cada lote
+        dependencies.notifyCaptureStopped(delay)
+    }
+
+    private func clearStoppedNotices() {
+        if stoppedNoticesArmed { stoppedNoticesArmed = false }
+        dependencies.clearCaptureStopped()
+    }
+
     /// Chegou um lote de quadros. O lote que fecha um stream chega com o estado já fora de `.running` e não conta,
     /// senão ele adiaria o aviso da própria queda.
     func framesArrived(at now: Date) {
@@ -278,10 +304,17 @@ final class MonitorController {
         lastFramesAt = now
         let armedFor = silenceArmedAt.map { now.timeIntervalSince($0) }
         // Vale a idade do agendamento, e não a do último quadro: é ela que diz se o aviso já saiu.
-        if let armedFor, armedFor >= Self.silenceLimit { dependencies.clearCaptureStopped() }
+        if let armedFor, armedFor >= Self.silenceLimit { clearStoppedNotices() }
         guard armedFor.map({ $0 >= Self.silenceRenewal }) ?? true else { return }
         silenceArmedAt = now
-        dependencies.notifyCaptureStopped(Self.silenceLimit)
+        armStoppedNotices(Self.silenceLimit)
+    }
+
+    /// Captura ligada e mandando quadro. O stream pode morrer sem erro, com o estado ainda em "ligada": passado o prazo do
+    /// vigia, conta como desligada, que é quando "Captura parou" também sai.
+    func isReading(at now: Date = .now) -> Bool {
+        guard state == .running, let lastFramesAt else { return false }
+        return now.timeIntervalSince(lastFramesAt) < Self.silenceLimit
     }
 
     /// Lê de novo se o aviso de oferta chegaria. Chamado ao abrir o app e ao iniciar a captura.
@@ -321,6 +354,7 @@ final class MonitorController {
         await dependencies.requestAuthorization()
         refreshNotificationProblem()
         resetRecovery()
+        dependencies.acknowledgeCaptureStopped()
         processor.reset()
         forgetScreen()
         OCRService.warmUp()
@@ -329,6 +363,11 @@ final class MonitorController {
     }
 
     func stop() {
+        endSession()
+        clearStoppedNotices()
+    }
+
+    private func endSession() {
         // OCR, geocodificação e rotas podem terminar depois deste ponto: nenhum trabalho da sessão
         // encerrada pode gravar, mudar o cartão ou avisar. A geração também invalida o vigia da rota.
         processor.reset()
@@ -380,7 +419,7 @@ final class MonitorController {
             waitingForUnlock = false
             pickerIfResumeFails = false
             endedBySystemAt = nil
-            dependencies.clearCaptureStopped()
+            clearStoppedNotices()
             lastFramesAt = nil
             silenceArmedAt = nil
             framesArrived(at: .now)          // cobre também o stream que sobe e nunca manda quadro
@@ -399,7 +438,6 @@ final class MonitorController {
         lastDropAt = nil
         lastDropByUser = false
         pickerIfResumeFails = false
-        dependencies.clearCaptureStopped()
     }
 
     /// A captura caiu sem stop(). Tenta religar no desbloqueio. Se já está desbloqueado, tenta em 3 s.
@@ -412,11 +450,12 @@ final class MonitorController {
             pickerIfResumeFails = false
             if byUser {
                 let away = !dependencies.isAppActive()
-                stop()
-                endedBySystemAt = .now       // depois do `stop()`, que limpa: o Monitor precisa dizer que caiu
-                // O `stop()` tira o aviso, então este vem depois. Não religa sozinho, só não deixa o motorista
-                // rodar achando que a leitura continua: em 15/12 este erro veio com o Uber na frente, sem aviso.
-                if away { dependencies.notifyCaptureStopped(nil) }
+                endSession()
+                endedBySystemAt = .now       // depois do `endSession()`, que limpa: o Monitor precisa dizer que caiu
+                // Não religa sozinho, só não deixa o motorista rodar achando que a leitura continua: em 15/12 este
+                // erro veio com o Uber na frente, sem aviso. Não limpa antes de avisar: o mesmo identificador já
+                // substitui, e o iOS apaga em outra thread, o que poderia levar as repetições recém-agendadas.
+                if away { armStoppedNotices(nil) } else { clearStoppedNotices() }
                 return
             }
             metrics.record(.streamDrop)
@@ -433,11 +472,11 @@ final class MonitorController {
         let droppedRightAfterResume = lastResumeAt.map { Date.now.timeIntervalSince($0) < Self.stableAfter } ?? false
         if !afterResume && !droppedRightAfterResume { autoAttempts = 0 }   // vinha estável: zera o teto
         if afterResume || droppedRightAfterResume || autoAttempts >= Self.maxAutoAttempts {
-            dependencies.notifyCaptureStopped(nil)
+            armStoppedNotices(nil)
         } else {
             // Primeira queda: o aviso fica agendado no sistema e sai sozinho em alguns segundos,
             // mesmo que o app seja suspenso antes de tentar religar. Religar com sucesso cancela.
-            dependencies.notifyCaptureStopped(Self.firstDropGrace)
+            armStoppedNotices(Self.firstDropGrace)
         }
         guard autoAttempts < Self.maxAutoAttempts else {
             waitingForUnlock = false
@@ -474,7 +513,7 @@ final class MonitorController {
     private func tryResume() {
         guard capture.canResume, autoAttempts < Self.maxAutoAttempts else {
             waitingForUnlock = false
-            dependencies.notifyCaptureStopped(nil)
+            armStoppedNotices(nil)
             return
         }
         waitingForUnlock = false
@@ -484,7 +523,7 @@ final class MonitorController {
         startIsResume = true
         if !capture.resume() {
             startIsResume = false
-            dependencies.notifyCaptureStopped(nil)
+            armStoppedNotices(nil)
         }
     }
 
@@ -516,7 +555,7 @@ final class MonitorController {
             self.pickerIfResumeFails = false
             // App suspenso durante a espera: acordar muito depois não é mais resposta ao toque.
             guard Date.now.timeIntervalSince(tappedAt) < patience + 10 else { return }
-            if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
+            if self.dependencies.isAppActive() { await self.start() } else { self.armStoppedNotices(nil) }
         }
     }
 
@@ -529,7 +568,7 @@ final class MonitorController {
                   Date.now.timeIntervalSince(last) >= Self.silenceDead else { return }
             // Toque na tela bloqueada: o app pode ainda não estar na frente, e sem ele o seletor não abre. O toque já
             // consumiu o aviso e, com o stream morto, ninguém o agendaria de novo.
-            if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
+            if self.dependencies.isAppActive() { await self.start() } else { self.armStoppedNotices(nil) }
         }
     }
 

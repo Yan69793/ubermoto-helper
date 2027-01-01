@@ -41,7 +41,8 @@ enum CaptureEvent: Equatable, Sendable {
     case dropAbandoned
     /// Erro do sistema numa queda, num religamento ou numa subida pelo seletor. Só domínio e código
     /// (`CaptureFailure.label`): sem ele a telemetria dizia que o religamento falhava, mas não por quê.
-    case captureError(moment: CaptureFailure.Moment, label: String, background: Bool)
+    /// `lowPower` = Modo de Pouca Energia ligado na hora. nil = não lido.
+    case captureError(moment: CaptureFailure.Moment, label: String, background: Bool, lowPower: Bool? = nil)
     /// O que a tela do Uber disse sobre a corrida e o que o app fez com isso. Texto fixo do app.
     case ride(String)
     /// Frase de interface já filtrada por `ScreenVocabulary`. Nunca leva nome, rua nem valor.
@@ -247,13 +248,15 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.secondsUnverified, Swift.max(0, seconds))
         case .dropAbandoned:
             add(.dropAbandoned)
-        case let .captureError(moment, label, background):
-            add(.captureError, key: "\(moment.rawValue) \(label) (\(background ? "fundo" : "frente"))")
+        case let .captureError(moment, label, background, lowPower):
+            let place = background ? "fundo" : "frente"
+            add(.captureError, key: "\(moment.rawValue) \(label) (\(place))")
             // Aqui passa toda queda, inclusive a encerrada pelo sistema, que não conta como `streamDrop`.
             if moment == .drop {
                 let time = Calendar.current.dateComponents([.hour, .minute, .second], from: now)
                 let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
-                keep(dropTimes: (dropTimes ?? []) + ["\(clock) \(label) (\(background ? "fundo" : "frente"))"])
+                let power = lowPower.map { $0 ? ", Pouca Energia ligada" : ", Pouca Energia desligada" } ?? ""
+                keep(dropTimes: (dropTimes ?? []) + ["\(clock) \(label) (\(place)\(power))"])
             }
         case .ride(let what):
             add(.ride, key: what)

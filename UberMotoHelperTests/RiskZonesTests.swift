@@ -247,8 +247,7 @@ final class RiskZonesTests: XCTestCase {
         XCTAssertTrue(OfferParser.isOwnLine("Destino perto de area de risco"))
         XCTAssertTrue(OfferParser.isOwnLine("Endereço aproximado: a Apple só achou o bairro."))
         XCTAssertTrue(OfferParser.isOwnLine("Área mapeada: Vila de Maio, Bairro"))
-        XCTAssertTrue(OfferParser.isOwnLine("Captura parou"))
-        XCTAssertTrue(OfferParser.isOwnLine("A leitura das ofertas está desligada. Toque para religar."))
+        // Os avisos de leitura desligada estão em CaptureNoticeTests.
     }
 
     // MARK: Destino sem município confirmado
