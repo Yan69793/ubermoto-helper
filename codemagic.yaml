@@ -49,7 +49,9 @@ workflows:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/dd \
+            GIT_COMMIT="$(git rev-parse --short=7 HEAD)" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          test "$(plutil -extract GitCommit raw build/dd/Build/Products/Release-iphoneos/UberMotoHelper.app/Info.plist)" = "$(git rev-parse --short=7 HEAD)"
           mkdir -p build/Payload
           cp -R build/dd/Build/Products/Release-iphoneos/UberMotoHelper.app build/Payload/
           (cd build && zip -qr UberMotoHelper-unsigned.ipa Payload)

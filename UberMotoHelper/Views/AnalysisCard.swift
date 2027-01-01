@@ -23,9 +23,14 @@ struct AnalysisCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Circle().fill(analysis.verdict.color).frame(width: 14, height: 14)
-                Text(analysis.verdict.label).font(.headline)
+                Text(analysis.grossPerHour == nil ? "Parcial por km, " + analysis.verdict.label : analysis.verdict.label).font(.headline)
                 Spacer()
                 Text(analysis.offer.fare.brl).font(.title2.bold()).monospacedDigit()
+            }
+
+            ForEach(analysis.reasons, id: \.self) { reason in
+                Label(reason.label, systemImage: reason == .preferredDestination ? "star.fill" : "hand.raised.fill")
+                    .font(.subheadline.weight(.semibold))
             }
 
             // Logo abaixo do veredito: é a segunda decisão da oferta (pedido de 08/12, "o alerta tem que ser maior").
@@ -42,10 +47,10 @@ struct AnalysisCard: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Custo até o passageiro").font(.caption).foregroundStyle(.secondary)
+                    Text(analysis.offer.isLalamove ? "Custo até a coleta" : "Custo até o passageiro").font(.caption).foregroundStyle(.secondary)
                     Text(analysis.pickupCost.brl)
                         .font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                    Text("\(analysis.offer.pickupKm.br()) km sem receber"
+                    Text((analysis.offer.isLalamove ? "Aprox. " : "") + "\(analysis.offer.pickupKm.br()) km sem receber"
                          + (analysis.offer.pickupMin.map { " · \(Int($0)) min" } ?? ""))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -73,7 +78,7 @@ struct AnalysisCard: View {
                     metric("Lucro estimado", analysis.profit.brl)
                 }
                 GridRow {
-                    metric("R$/hora", analysis.grossPerHour?.brl ?? "sem tempo")
+                    metric("Bruto/h", analysis.grossPerHour?.brl ?? "sem tempo")
                     metric("Distância paga", analysis.offer.pickupUnknown
                            ? "não informada" : "\(Int((analysis.paidDistanceShare * 100).rounded()))%")
                 }
@@ -81,6 +86,25 @@ struct AnalysisCard: View {
                     metric("Km total", "\(analysis.totalKm.br()) km")
                     metric("Custo total", analysis.totalCost.brl)
                 }
+            }
+
+            if let net = analysis.profitPerHour {
+                LabeledContent("Lucro estimado por hora", value: net.brl).bold()
+            } else {
+                Text("Sem duração total. A meta por hora ficou fora da cor.").font(.caption)
+                if let reference = FoodHistory.estimate(analysis.offer) { Text(reference).bold() }
+                if analysis.offer.isFoodDelivery {
+                    Text("99 Food pode mostrar só o nome da loja. Sem os dois endereços confirmados e a consulta de trajeto ativa, não há tempo da Apple.").font(.caption2)
+                }
+                if case .done(let result) = route, let minutes = result.drivingMinutes {
+                    Text("Tempo de carro estimado pela Apple do embarque ao destino, \(minutes.rounded(.up).br(0)) min. Não inclui busca ou espera.").font(.caption)
+                }
+            }
+
+            if let chained = analysis.chained { chainedRow(chained) }
+            if let trip = analysis.offer.tripMin, let factor = RideTiming.factor(RideTiming.load(), at: .now) {
+                Text("Nas suas \(factor.count) corridas perto deste horário, a viagem levou \(factor.ratio.br(2)) vez o informado. Aqui daria \((trip * factor.ratio).br(0)) min.")
+                    .font(.caption)
             }
 
             if let date {
@@ -92,17 +116,37 @@ struct AnalysisCard: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(analysis.verdict.color, lineWidth: 2))
     }
 
+    private func range(_ r: ClosedRange<Double>) -> String {
+        r.upperBound - r.lowerBound < 0.01 ? r.lowerBound.brl : "\(r.lowerBound.brl) a \(r.upperBound.brl)"
+    }
+
+    /// Recebida com outra viagem em andamento. Faixa porque a Uber não diz se a busca já conta o resto da atual.
+    private func chainedRow(_ c: ChainedRide) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Durante outra viagem").font(.headline)
+            LabeledContent("Lucro que ela acrescenta", value: c.addedProfit.brl)
+            if let added = c.addedPerHour { LabeledContent("Lucro/h dela", value: range(added)) }
+            if let both = c.combinedProfit { LabeledContent("Lucro das duas", value: both.brl) }
+            if let both = c.combinedPerHour { LabeledContent("Lucro/h das duas", value: range(both)) }
+            if let end = c.minutesToFinish {
+                LabeledContent("Até terminar tudo", value: "\(end.lowerBound.br(0)) a \(end.upperBound.br(0)) min")
+            }
+            Text("Em faixa, porque a Uber não informa se a busca já conta o resto da viagem atual. Sem espera.").font(.caption2)
+        }
+        .font(.subheadline)
+    }
+
     @ViewBuilder private var riskRow: some View {
-        let approx = risk?.approximate == true ? " Endereço aproximado: a Apple só achou o bairro." : ""
+        let approx = risk?.approximate == true ? " Endereço aproximado, sem número confirmado." : ""
         switch risk?.level {
         case .inside(let name, let bairro)?:
-            Label("Destino dentro de área de risco: \(place(name, bairro)).\(approx)",
+            Label("Destino dentro de área mapeada: \(place(name, bairro)).\(approx)",
                   systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
         case .near(let name, let bairro, let meters)?:
-            Label("Destino perto de área de risco: \(place(name, bairro)), a \(Int(meters.rounded())) m.\(approx)",
-                  systemImage: "exclamationmark.triangle")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+            Label("Destino perto de área mapeada: \(place(name, bairro)), a \(Int(meters.rounded())) m.\(approx)",
+                  systemImage: "info.circle")
+                .font(.caption).foregroundStyle(.secondary)
         case .clear?:
             Label("Nenhuma favela mapeada a menos de \(Int(RiskZoneIndex.nearMeters)) m do destino.\(approx)",
                   systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
@@ -110,7 +154,7 @@ struct AnalysisCard: View {
             Label("Destino fora da área coberta pelo mapa (só município do Rio).", systemImage: "map")
                 .font(.caption).foregroundStyle(.secondary)
         case nil:
-            Label("Área de risco não verificada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
+            Label("Área mapeada não verificada (sem rede, endereço sem confirmação ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -127,13 +171,16 @@ struct AnalysisCard: View {
             Label("Trajeto não verificado: a oferta não traz o endereço de busca.", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .unverified:
-            Label("Trajeto não verificado (sem rede, endereço não achado, consulta interrompida ou fora do município do Rio).",
+            Label("Trajeto não verificado (sem rede, endereço sem confirmação, consulta interrompida ou fora do município do Rio).",
                   systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .done(let a):
             let hits = a.primary.hits
             let approx = a.approximate ? " Endereço aproximado: a Apple só achou o bairro." : ""
-            if a.state == .indeterminate {
+            if a.approximate {
+                Text(a.primary.entersAny ? "Embarque aproximado. A rota simulada cruza área mapeada. Trajeto real não confirmado." : "Embarque sem número confirmado. Trajeto real não verificado.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if a.state == .indeterminate {
                 Label(RouteAssessment.unverifiedText + approx, systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(.secondary)
             } else if a.state == .clear {
@@ -141,11 +188,11 @@ struct AnalysisCard: View {
                       systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(a.primary.entersAny ? "Trajeto de carro passa por área de risco:"
-                                               : "Trajeto de carro passa perto de área de risco:",
-                          systemImage: a.primary.entersAny ? "exclamationmark.triangle.fill" : "exclamationmark.triangle")
+                    Label(a.primary.entersAny ? "Trajeto de carro passa por área mapeada:"
+                                               : "Trajeto de carro passa perto de área mapeada:",
+                          systemImage: a.primary.entersAny ? "exclamationmark.triangle.fill" : "info.circle")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(a.primary.entersAny ? .red : .orange)
+                        .foregroundStyle(a.primary.entersAny ? Color.red : Color.secondary)
                     ForEach(Array(hits.prefix(4).enumerated()), id: \.offset) { _, hit in
                         Text("• " + place(hit.name, hit.bairro) + (hit.inside ? "" : ", a \(Int(hit.closestMeters.rounded())) m"))
                             .font(.caption)
@@ -170,7 +217,7 @@ struct AnalysisCard: View {
             Label("Calculando a volta para casa…", systemImage: "house")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .unverified:
-            Label("Volta para casa não calculada (sem rede, endereço não achado ou consulta interrompida).", systemImage: "questionmark.circle")
+            Label("Volta para casa não calculada (sem rede, endereço sem confirmação ou consulta interrompida).", systemImage: "questionmark.circle")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         case .done(let r):
             VStack(alignment: .leading, spacing: 6) {
@@ -178,7 +225,8 @@ struct AnalysisCard: View {
                     Image(systemName: "house.fill")
                     Text("Com a volta: \(r.verdict.label)")
                 }
-                .font(.title2.bold()).foregroundStyle(r.verdict.color)
+                // Amarelo sobre fundo claro não se lê no sol. A cor já está no fundo e na borda.
+                .font(.title2.bold()).foregroundStyle(r.verdict == .yellow ? Color.primary : r.verdict.color)
                 Text("\(r.revenuePerKm.brl)/km")
                     .font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {

@@ -34,6 +34,10 @@ final class MonitorController {
         var assessDestination: @MainActor (String) async -> RiskAssessment? = { destination in
             await RiskCheckService.shared.assess(destination: destination)
         }
+        /// Destino sem número (Lalamove). Só aponta área mapeada, nunca diz que está livre.
+        var assessStreet: @MainActor (String) async -> RiskAssessment? = { destination in
+            await RiskCheckService.shared.assess(street: destination)
+        }
         var assessRoute: @MainActor (_ pickup: String, _ destination: String) async -> RouteAssessment? = { pickup, destination in
             await RiskCheckService.shared.assessRoute(pickup: pickup, destination: destination)
         }
@@ -46,8 +50,16 @@ final class MonitorController {
         var notifyRoute: @MainActor (RouteAssessment, (name: String, bairro: String)?, Bool) -> Void = { route, zone, sound in
             NotificationService.shared.notifyRoute(route, excluding: zone, sound: sound)
         }
-        var notifyReturn: @MainActor (ReturnTrip, Bool) -> Void = { trip, sound in
-            NotificationService.shared.notifyReturn(trip, sound: sound)
+        /// Corrida aceita cujo destino só apareceu depois. O aviso diz isso, para não parecer da oferta que está na tela.
+        var notifyAcceptedRisk: @MainActor (RiskAssessment, Bool) -> Void = { risk, sound in
+            NotificationService.shared.notifyRisk(risk, sound: sound, accepted: true)
+        }
+        var notifyAcceptedRoute: @MainActor (RouteAssessment, (name: String, bairro: String)?, Bool) -> Void = { route, zone, sound in
+            NotificationService.shared.notifyRoute(route, excluding: zone, sound: sound, accepted: true)
+        }
+        /// Aviso silencioso com os destinos guardados (atual, próxima). Os dois nil = tirar o aviso.
+        var showPinned: @MainActor (_ current: String?, _ next: String?) -> Void = { current, next in
+            NotificationService.shared.showPinned(current: current, next: next)
         }
         /// O daemon de notificações do simulador pode bloquear por minutos na primeira limpeza.
         /// Testes do controlador substituem esta chamada; o app mantém a limpeza real por padrão.
@@ -61,12 +73,17 @@ final class MonitorController {
         var requestAuthorization: @MainActor () async -> Void = {
             _ = await NotificationService.shared.requestAuthorization()
         }
+        var notificationProblem: @MainActor () async -> NotificationProblem? = {
+            await NotificationService.shared.currentProblem()
+        }
         var isAppActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
         /// Espera do religamento pedido pelo toque no aviso antes de abrir o seletor. Premissa, a medir.
         var resumePatience: TimeInterval = 5
     }
 
     private(set) var state: ScreenCaptureService.State = .idle
+    /// Quando o sistema encerrou a captura (tela apagada, bloqueada ou o controle do iPhone). nil = ligada, ou parada no botão.
+    private(set) var endedBySystemAt: Date?
     private(set) var lastAnalysis: OfferAnalysis?
     private(set) var lastAnalysisDate: Date?
     /// Área de risco do destino da última oferta. nil = ainda checando, desligado ou sem destino.
@@ -95,6 +112,11 @@ final class MonitorController {
     private(set) var returnStatus: ReturnStatus = .idle
     @ObservationIgnored private var returnTask: Task<Void, Never>?
     private(set) var offersSeen = 0
+    /// Última lista da Lalamove lida, com a hora. Só aparece no Monitor, sem aviso e sem histórico.
+    private(set) var lalamoveCards: [LalamoveParser.Card] = []
+    private(set) var lalamoveCardsAt: Date?
+    /// Por que o aviso de oferta não chegaria agora. nil = nada errado, ou ainda não conferido.
+    private(set) var notificationProblem: NotificationProblem?
     private(set) var lastOCRText = ""          // para depurar o parser na tela
 
     var isRunning: Bool { state == .running || state == .picking }
@@ -123,6 +145,11 @@ final class MonitorController {
     @ObservationIgnored private var unlockObserver: NSObjectProtocol?
     // Telemetria (pesquisa de 10/12/2026). Só observa, não muda o religamento.
     @ObservationIgnored private let metrics = MetricsStore.shared
+    @ObservationIgnored private let watch: WatchStore
+    /// `charge` = menor carga vista desde a última pausa (ver `CaptureMetrics.discharge`).
+    @ObservationIgnored private var previousSample: (date: Date, charge: Double?)?
+    @ObservationIgnored private var enabledBattery = false
+    @ObservationIgnored private var readingEnabled = false
     @ObservationIgnored private var lockObserver: NSObjectProtocol?
     /// Episódio de queda aberto (regras em Core/DropTracker.swift). O "aberto" também fica em UserDefaults:
     /// queda aberta quando o app morre conta como queda sem volta no próximo início.
@@ -140,8 +167,25 @@ final class MonitorController {
     /// Espera do aviso agendado na primeira queda. Cobre o desbloqueio rápido sem incomodar.
     private static let firstDropGrace: TimeInterval = 15
 
-    init(dependencies: Dependencies = Dependencies(), capture: any CaptureControlling = ScreenCaptureService()) {
+    // Vigia de silêncio. O stream pode morrer sem erro e o iOS pode encerrar o app: nos dois casos nenhum código
+    // nosso roda. Por isso "Captura parou" fica sempre agendado no sistema, e cada lote de quadros o empurra.
+    /// Espera do aviso, contada do último agendamento. Como ele é renovado a cada `silenceRenewal` e os quadros vêm em
+    /// lotes de 10 s, o aviso sai com 110 a 150 s de silêncio. A maior pausa normal medida foi de 57 s (10 a 15/12/2026).
+    static let silenceLimit: TimeInterval = 150
+    /// Reagendar a cada lote seria trabalho à toa.
+    private static let silenceRenewal: TimeInterval = 30
+    /// Captura viva manda lote a cada 10 s, e trazer o app para a frente muda a tela. Mais que isto sem lote, depois
+    /// do toque no aviso, é stream morto.
+    private static let silenceDead: TimeInterval = 20
+    /// Quadro que chega logo depois do toque prova que a captura está viva.
+    private static let silenceRecheck: TimeInterval = 1.5
+    @ObservationIgnored private var lastFramesAt: Date?
+    @ObservationIgnored private var silenceArmedAt: Date?
+
+    init(dependencies: Dependencies = Dependencies(), capture: any CaptureControlling = ScreenCaptureService(),
+         watch: WatchStore = .shared) {
         self.dependencies = dependencies
+        self.watch = watch
         self.capture = capture
         capture.onFrame = { [processor] buffer in processor.ingest(buffer) }
         capture.onStateChange = { [weak self] newState in self?.stateChanged(newState) }
@@ -175,14 +219,76 @@ final class MonitorController {
         processor.onOffer = { [weak self] output in
             Task { @MainActor in self?.handle(output) }
         }
+        processor.onScreen = { [weak self] screen in
+            Task { @MainActor in self?.handleScreen(screen) }
+        }
+        NotificationService.shared.onQueueChanged = { [weak self] in self?.queueChanged() }
         processor.onDebugText = { [weak self] text in
             Task { @MainActor in self?.lastOCRText = text }
         }
         processor.onMetric = { [metrics] event in metrics.record(event) }
         processor.onOCRStuck = { NotificationService.shared.notifyOCRStuck() }
-        capture.onFrameStats = { [metrics] s in
+        capture.onFrameStats = { [weak self, metrics] s in
             metrics.record(.frames(complete: s.complete, idle: s.idle, other: s.other,
                                    longestGapAny: s.longestGapAny, longestGapComplete: s.longestGapComplete))
+            let date = Date.now
+            Task { @MainActor [weak self] in
+                self?.framesArrived(at: date)
+                self?.sampleCapture(at: date)
+            }
+        }
+    }
+
+    /// Intervalos entre lotes reais, sem contar interrupções, pausas ou tempo na tela do app.
+    private func sampleCapture(at date: Date) {
+        pruneQueue()        // a captura segue viva com o Uber na frente: é aqui que o prazo vence na hora
+        guard state == .running, readingEnabled, Date.now.timeIntervalSince(date) < 2 else {
+            previousSample = nil
+            return
+        }
+        // Com o leitor travado nenhuma oferta é avisada: não é tempo vigiado.
+        if OCRService.degradedSeconds() == nil { watch.seen(at: date) } else { watch.close(.readerStuck, at: date) }
+        let device = UIDevice.current
+        let level = Double(device.batteryLevel)
+        let charge: Double? = device.batteryState == .unplugged && level >= 0 ? level : nil
+        let step = CaptureMetrics.discharge(lowest: previousSample?.charge, charge: charge)
+        defer { previousSample = (date, step.lowest) }
+        guard let previousSample, Calendar.current.isDate(previousSample.date, inSameDayAs: date) else { return }
+        let seconds = date.timeIntervalSince(previousSample.date)
+        metrics.record(.monitoring(seconds: seconds, dischargePoints: step.points))
+        metrics.record(.device(seconds: seconds, thermal: Self.thermalName(ProcessInfo.processInfo.thermalState),
+                               lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+    }
+
+    /// Nomes fixos: viram chave do contador.
+    private static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: return "normal"
+        case .fair: return "morno"
+        case .serious: return "quente"
+        case .critical: return "crítico"
+        @unknown default: return "outro"
+        }
+    }
+
+    /// Chegou um lote de quadros. O lote que fecha um stream chega com o estado já fora de `.running` e não conta,
+    /// senão ele adiaria o aviso da própria queda.
+    func framesArrived(at now: Date) {
+        guard state == .running else { return }
+        lastFramesAt = now
+        let armedFor = silenceArmedAt.map { now.timeIntervalSince($0) }
+        // Vale a idade do agendamento, e não a do último quadro: é ela que diz se o aviso já saiu.
+        if let armedFor, armedFor >= Self.silenceLimit { dependencies.clearCaptureStopped() }
+        guard armedFor.map({ $0 >= Self.silenceRenewal }) ?? true else { return }
+        silenceArmedAt = now
+        dependencies.notifyCaptureStopped(Self.silenceLimit)
+    }
+
+    /// Lê de novo se o aviso de oferta chegaria. Chamado ao abrir o app e ao iniciar a captura.
+    func refreshNotificationProblem() {
+        Task { @MainActor [weak self, check = dependencies.notificationProblem] in
+            let problem = await check()
+            self?.notificationProblem = problem
         }
     }
 
@@ -196,10 +302,12 @@ final class MonitorController {
         modelContext = context
         applyPendingAccepts()
         purgeOldAddresses()
+        queueChanged()
     }
 
     /// Retenção do endereço do passageiro (Ajustes). Roda ao abrir o app e sempre que ele volta para a tela.
     func purgeOldAddresses() {
+        pruneQueue()
         guard let modelContext else { return }
         let purged = OfferRecord.purgeAddresses(olderThan: SettingsStore.addressRetentionHours, in: modelContext)
         NotificationService.shared.removeDeliveredOffers(for: purged)
@@ -211,8 +319,10 @@ final class MonitorController {
 
     func start() async {
         await dependencies.requestAuthorization()
+        refreshNotificationProblem()
         resetRecovery()
         processor.reset()
+        forgetScreen()
         OCRService.warmUp()
         startIsResume = false
         capture.start()
@@ -222,9 +332,13 @@ final class MonitorController {
         // OCR, geocodificação e rotas podem terminar depois deste ponto: nenhum trabalho da sessão
         // encerrada pode gravar, mudar o cartão ou avisar. A geração também invalida o vigia da rota.
         processor.reset()
+        forgetScreen()
         riskTask?.cancel()
         riskTask = nil
         riskGeneration += 1
+        acceptedRiskTasks.forEach { $0.cancel() }
+        acceptedRiskTasks = []
+        recentAlerts = [:]
         returnTask?.cancel()
         returnTask = nil
         // O cartão da última oferta continua na tela, então o alerta que já saiu continua com ele: apagar
@@ -233,19 +347,43 @@ final class MonitorController {
         if routeStatus == .checking { routeStatus = .unverified }
         if returnStatus == .checking { returnStatus = .unverified }
         resetRecovery()
+        endedBySystemAt = nil
         if let event = drops.abandon() { metrics.record(event) }   // Parar explícito com a captura caída
         capture.stop()
+        watch.close(.stopped)            // depois de uma queda já está fechado, com o motivo dela
         metrics.flush()
+    }
+
+    /// Sessão nova: leitura do painel da sessão anterior não confirma nada. A fila guardada continua.
+    private func forgetScreen() {
+        navigation = nil
+        navigationAt = nil
+        stageFilter = StageFilter()
+        acceptedCard = nil
+        lalamoveCards = []
+        lalamoveCardsAt = nil
     }
 
     // MARK: Religamento
 
     private func stateChanged(_ newState: ScreenCaptureService.State) {
         state = newState
+        previousSample = nil
+        if newState == .running && !UIDevice.current.isBatteryMonitoringEnabled {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            enabledBattery = true
+        } else if newState != .running && enabledBattery {
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            enabledBattery = false
+        }
         if newState == .running {
             waitingForUnlock = false
             pickerIfResumeFails = false
+            endedBySystemAt = nil
             dependencies.clearCaptureStopped()
+            lastFramesAt = nil
+            silenceArmedAt = nil
+            framesArrived(at: .now)          // cobre também o stream que sobe e nunca manda quadro
             if let event = drops.back(at: .now, automatic: startIsResume,
                                       passcodeKnown: UserDefaults.standard.bool(forKey: Self.passcodeSeenKey)) {
                 metrics.record(event)
@@ -268,9 +406,19 @@ final class MonitorController {
     /// Falhou, ou caiu de novo logo depois de religar: avisa por notificação e ainda espera o próximo desbloqueio.
     private func captureLost(afterResume: Bool, byUser: Bool) {
         if !afterResume {
+            watch.close(byUser ? .droppedByUser : .dropped)
             lastDropAt = .now
             lastDropByUser = byUser
             pickerIfResumeFails = false
+            if byUser {
+                let away = !dependencies.isAppActive()
+                stop()
+                endedBySystemAt = .now       // depois do `stop()`, que limpa: o Monitor precisa dizer que caiu
+                // O `stop()` tira o aviso, então este vem depois. Não religa sozinho, só não deixa o motorista
+                // rodar achando que a leitura continua: em 15/12 este erro veio com o Uber na frente, sem aviso.
+                if away { dependencies.notifyCaptureStopped(nil) }
+                return
+            }
             metrics.record(.streamDrop)
             drops.drop(at: .now, unlocked: UIApplication.shared.isProtectedDataAvailable)
         }
@@ -319,7 +467,7 @@ final class MonitorController {
 
     private func deviceUnlocked() {
         drops.unlocked(at: .now)      // sempre recomeça: a queda pode ter sido o próprio bloqueio
-        guard waitingForUnlock else { return }
+        guard waitingForUnlock, ResumePolicy.allowsOnOpen(droppedAt: lastDropAt, byUser: lastDropByUser, now: .now) else { return }
         tryResume()
     }
 
@@ -334,7 +482,10 @@ final class MonitorController {
         lastResumeAt = .now
         metrics.record(.resumeAttempt)
         startIsResume = true
-        capture.resume()
+        if !capture.resume() {
+            startIsResume = false
+            dependencies.notifyCaptureStopped(nil)
+        }
     }
 
     /// O app veio para a frente com a captura caída. Sem código no iPhone este é o único gatilho certo.
@@ -348,7 +499,10 @@ final class MonitorController {
     /// O mesmo toque deixa o app ativo, e aí `openedByDriver` já pode ter um religamento subindo (ou vai ter,
     /// a ordem dos dois não é garantida). Abrir o seletor por cima mataria a tentativa sem registrar o resultado.
     func restartFromNotification() {
-        guard !isRunning else { return }
+        guard !isRunning else {
+            restartIfSilent()
+            return
+        }
         openedByDriver()
         guard capture.isResuming else { Task { await start() }; return }
         pickerIfResumeFails = true
@@ -366,19 +520,43 @@ final class MonitorController {
         }
     }
 
+    /// O aviso saiu pelo vigia de silêncio: o estado ainda diz "ligada", mas o stream não manda nada.
+    private func restartIfSilent() {
+        guard state == .running else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.silenceRecheck))
+            guard let self, self.state == .running, let last = self.lastFramesAt,
+                  Date.now.timeIntervalSince(last) >= Self.silenceDead else { return }
+            // Toque na tela bloqueada: o app pode ainda não estar na frente, e sem ele o seletor não abre. O toque já
+            // consumiu o aviso e, com o stream morto, ninguém o agendaria de novo.
+            if self.dependencies.isAppActive() { await self.start() } else { self.dependencies.notifyCaptureStopped(nil) }
+        }
+    }
+
     /// `visible` = o app pode estar na tela (scenePhase diferente de .background). Nesse caso o OCR pausa,
     /// porque a tela do app tem R$ e km. A captura continua viva e a leitura volta quando o Uber vem para a frente.
     func appBecameActive(_ visible: Bool) {
+        readingEnabled = !visible
+        previousSample = nil
         processor.setPaused(visible)
-        if visible { purgeOldAddresses() } else { metrics.flush() }
+        if visible {
+            watch.close(.onScreen)
+            purgeOldAddresses()
+        } else {
+            metrics.flush()
+            watch.flush()
+        }
     }
 
     /// Entrada única para uma oferta lida, venha da captura ou do teste manual.
     /// `simulated` = teste manual: mostra o cartão e notifica, mas não grava no histórico real.
     func handle(_ output: FrameProcessor.Output, simulated: Bool = false) {
         guard processor.isCurrentSession(output.epoch) else { return }      // Parar entrou antes deste aviso
+        if output.isReoffer, alertAgain(output.offer) { return }
         let settings = SettingsStore.current()
-        let analysis = OfferCalculator.analyze(output.offer, settings: settings)
+        var analysis = OfferCalculator.analyze(output.offer, settings: settings)
+        // A conta da encadeada parte do painel do Uber. Não vale para pedido da Lalamove.
+        if !simulated, !output.offer.isLalamove { analysis.chained = chainedRide(with: analysis) }
         lastAnalysis = analysis
         lastAnalysisDate = .now
         if !simulated { offersSeen += 1 }
@@ -388,19 +566,92 @@ final class MonitorController {
         if !simulated, let modelContext {
             let r = OfferRecord(analysis: analysis, costPerKm: settings.costPerKm, rawText: output.rawText)
             modelContext.insert(r)
-            try? modelContext.save()
+            modelContext.saveReporting("oferta")
             record = r
         }
         lastRecordUID = record?.uid
         lastAccepted = false
-        if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-            dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
-        }
-        checkRisk(of: analysis, recordUID: record?.uid)
+        dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, record?.uid)
+        checkRisk(of: output.offer, recordUID: record?.uid)
         checkReturn(of: analysis, settings: settings)
+        // Por último: o cartão de aceite pode completar o destino desta oferta e refazer a checagem de risco.
+        // Pedido da Lalamove fica fora: "Encontro com" e o cartão de aceite são do Uber e não podem casar com ele.
+        if let uid = record?.uid, !output.offer.isLalamove { remember(output.offer, id: uid, at: record?.date ?? .now) }
+    }
+
+    /// A oferta já registrada voltou com o botão "Aceitar". Repete o aviso no mesmo registro: outro contaria a oferta duas
+    /// vezes. O identificador também é o mesmo, então o aviso novo toma o lugar do antigo na Central.
+    /// false = não há registro dela, e quem chamou segue como oferta nova.
+    private func alertAgain(_ offer: ParsedOffer) -> Bool {
+        // Pela assinatura, que ignora busca e viagem trocadas pelo OCR. Outro embarque ou outro destino é outra corrida.
+        // No quadro com as pernas trocadas, a rua do embarque sai no lugar do destino (caso real de 07/12).
+        guard let known = recentReads.last(where: { read in
+            guard read.offer.signature == offer.signature, !Self.otherPickup(read.offer, offer) else { return false }
+            if ParsedOffer.similarStreet(read.offer.destinationAddress, offer.destinationAddress) { return true }
+            guard !read.offer.sameNumbers(as: offer),
+                  let pickup = read.offer.pickupAddress, let destination = offer.destinationAddress else { return false }
+            return ParsedOffer.similarStreet(pickup, destination)
+        }) else { return false }
+        // Leitura com outras pernas não completa o registro: o endereço dela pode ser o do embarque.
+        let trusted = known.offer.sameNumbers(as: offer)
+        // Outra oferta passou pelo cartão no meio: ele volta a mostrar esta.
+        let returned = lastRecordUID != known.id
+        if returned {
+            lastRecordUID = known.id
+            lastAccepted = modelContext.flatMap { OfferRecord.record(uid: known.id, in: $0) }?.accepted ?? false
+        }
+        // O destino que faltava completa o registro e já passa pela área de risco e pela volta.
+        let late = trusted && known.offer.destinationAddress == nil && offer.destinationAddress != nil
+        let read = trusted ? completed(known, with: offer, accepted: false) : known
+        let settings = SettingsStore.current()
+        // Os números da primeira leitura, para o aviso não contradizer o anterior nem o histórico. O tempo que ela não leu
+        // entra só no aviso e no cartão: sem ele a meta por hora não conta, e um VALE poderia se repetir errado. O R$/km da
+        // Uber também, senão o NÃO VALE do mínimo por km se repetiria com 1,50 na tela.
+        var shown = read.offer
+        if shown.sameNumbers(as: offer) {
+            shown.pickupMin = shown.pickupMin ?? offer.pickupMin
+            shown.tripMin = shown.tripMin ?? offer.tripMin
+            shown.platformPerKm = shown.platformPerKm ?? offer.platformPerKm
+        }
+        var analysis = OfferCalculator.analyze(shown, settings: settings)
+        analysis.chained = chainedRide(with: analysis)
+        lastAnalysis = analysis
+        lastAnalysisDate = .now
+        dependencies.notifyOffer(analysis, SettingsStore.soundEnabled, read.id)
+        if returned, !late { checkRisk(of: read.offer, recordUID: read.id) }
+        // Com os minutos ou o R$/km que agora foram lidos, a volta também muda, mesmo que o destino tenha chegado junto:
+        // a conta feita para o destino tardio ainda não os tinha.
+        if (returned && !late) || shown != read.offer { checkReturn(of: analysis, settings: settings) }
+        return true
+    }
+
+    /// Única limpeza por prazo. Corrida que vence leva junto o endereço que estava na Central.
+    private func pruneQueue(now: Date = .now) {
+        let changed = DestinationQueue.update { queue in
+            let before = queue.slots
+            queue.prune(lifetime: Self.queueLifetime, now: now)
+            return queue.slots != before
+        }
+        if changed { queueChanged() }
+    }
+
+    private func remember(_ offer: ParsedOffer, id: UUID, at now: Date) {
+        let read = ReadOffer(id: id, at: now, offer: offer)
+        // Só mede: se for frequente, a mesma oferta com tarifa nova está saindo como duas.
+        if let destination = offer.destinationAddress, recentReads.contains(where: {
+            now.timeIntervalSince($0.at) < 60 && $0.offer.destinationAddress != nil
+                && ParsedOffer.sameStreet($0.offer.destinationAddress, destination) && !$0.offer.sameNumbers(as: offer)
+        }) { metrics.record(.ride("mesmo destino com outros números em até um minuto")) }
+        recentReads = Array((recentReads.filter { now.timeIntervalSince($0.at) < 900 } + [read]).suffix(30))
+        if let card = acceptedCard, now.timeIntervalSince(card.at) <= 60, card.offer.isSameRide(as: offer),
+           !Self.otherPickup(card.offer, offer) {
+            acceptedCard = nil
+            applyAccept(completed(read, with: card.offer), at: card.at)
+        }
     }
 
     /// Distância do destino até casa, para mostrar a oferta com a volta vazia. Não depende do alerta de risco.
+    /// Só no cartão, sem aviso: um segundo banner, segundos depois, podia tomar o lugar do VALE (pedido de 22/12).
     private func checkReturn(of analysis: OfferAnalysis, settings: CostSettings) {
         returnTask?.cancel()
         let home = SettingsStore.homeAddress
@@ -415,14 +666,275 @@ final class MonitorController {
             guard let drive else { self.returnStatus = .unverified; return }
             let trip = ReturnTrip.evaluate(analysis, returnKm: drive.km, returnMinutes: drive.minutes, settings: settings)
             self.returnStatus = .done(trip)
-            if !(SettingsStore.notifyOnlyGreenYellow && analysis.verdict == .red) {
-                dependencies.notifyReturn(trip, SettingsStore.soundEnabled)
-            }
         }
     }
 
-    // MARK: Corrida aceita
+    // MARK: Corrida em andamento
 
+    /// Última leitura do painel do Uber. Fica na tela com o horário, porque a leitura pausa com este app aberto.
+    private(set) var navigation: NavigationReading?
+    private(set) var navigationAt: Date?
+    @ObservationIgnored private var stageFilter = StageFilter()
+    private struct ReadOffer { let id: UUID; let at: Date; let offer: ParsedOffer }
+    /// Ofertas lidas há pouco, para ligar um sinal da tela à oferta certa.
+    @ObservationIgnored private var recentReads: [ReadOffer] = []
+    /// O cartão de aceite chega à main antes da oferta que veio no mesmo quadro.
+    @ObservationIgnored private var acceptedCard: (offer: ParsedOffer, at: Date)?
+    /// Cada aceite lido age uma vez. O cartão fica na tela e o motorista pode ter desfeito. Vale a corrida, e não o
+    /// registro: o mesmo cartão relido depois da deduplicação ganha registro novo.
+    @ObservationIgnored private var handledAccepts: [(offer: ParsedOffer, at: Date)] = []
+    /// Ofertas já sugeridas com o cartão ainda na tela. Sem isto, "Não aceitei" voltaria a perguntar no quadro seguinte.
+    @ObservationIgnored private var askedAccepts: [(offer: ParsedOffer, at: Date)] = []
+    private static let acceptWindow: TimeInterval = 600
+    /// Sem ver o cartão por este tempo, um aceite igual é outro aceite.
+    private static let sameCardWindow: TimeInterval = 120
+    /// Idade máxima do painel para a conta da corrida encadeada.
+    private static let chainedFreshness: TimeInterval = 120
+
+    private static var queueLifetime: TimeInterval {
+        DestinationQueue.lifetime(hours: SettingsStore.addressRetentionHours)
+    }
+
+    var phase: RidePhase {
+        .resolve(queue: DestinationQueue.load(), reading: navigation, readingAt: navigationAt, lastOfferAt: lastAnalysisDate)
+    }
+
+    func handleScreen(_ screen: FrameProcessor.Screen) {
+        guard processor.isCurrentSession(screen.epoch) else { return }
+        for phrase in screen.phrases { metrics.record(.screenPhrase(phrase)) }
+        if let reading = screen.navigation {
+            navigation = reading
+            navigationAt = screen.at
+        }
+        if !screen.lalamoveCards.isEmpty {
+            lalamoveCards = screen.lalamoveCards
+            lalamoveCardsAt = screen.at
+        }
+        guard SettingsStore.followRide else { return }
+        // Corrida esquecida de horas atrás não pode ocupar espaço nem receber evidência de outra.
+        pruneQueue(now: screen.at)
+        if let reading = screen.navigation, stageFilter.confirm(reading.stage, at: screen.at) {
+            observe(reading, at: screen.at)
+        }
+        if let offer = screen.acceptedOffer {
+            matchAccept(offer, at: screen.at)
+        }
+    }
+
+    /// Qual oferta lida é a do cartão de aceite. Só guarda sozinho quando sobra uma. Na dúvida, pede confirmação.
+    private func matchAccept(_ card: ParsedOffer, at now: Date) {
+        let similar = recentReads.filter { $0.offer.sameNumbers(as: card) && now.timeIntervalSince($0.at) <= Self.acceptWindow }
+        guard let latest = similar.last else { acceptedCard = (card, now); return }
+        // Registro com endereço vem antes do que foi lido sem ele.
+        let named = similar.filter { $0.offer.destinationAddress != nil }
+        if card.destinationAddress != nil, let exact = named.last(where: { $0.offer.isSameRide(as: card) }) {
+            return applyAccept(exact, at: now)
+        }
+        guard let read = named.last else {
+            // Só há oferta sem destino, e de outro embarque: o cartão é de uma corrida que ainda não foi entregue.
+            guard !Self.otherPickup(card, latest.offer) else { acceptedCard = (card, now); return }
+            return applyAccept(completed(latest, with: card), at: now)
+        }
+        let single = named.allSatisfy { a in named.allSatisfy { $0.offer.isReread(of: a.offer) } }
+        guard single else {
+            metrics.record(.ride("aceite lido na tela, ofertas parecidas"))
+            return suggestAmong(named, latest: read, card: card, at: now)
+        }
+        if read.offer.isReread(of: card) { applyAccept(read, at: now) } else { suggestAccept(read, at: now) }
+    }
+
+    /// Duas ofertas com os mesmos números. Sugere a que parece com o cartão. Sem nenhuma parecida, a mais recente,
+    /// e só se este aceite ainda não foi guardado nem perguntado: uma leitura ruim não troca uma sugestão boa.
+    private func suggestAmong(_ named: [ReadOffer], latest: ReadOffer, card: ParsedOffer, at now: Date) {
+        func recent(_ list: [(offer: ParsedOffer, at: Date)], _ same: (ParsedOffer) -> Bool) -> Bool {
+            list.contains { now.timeIntervalSince($0.at) <= Self.sameCardWindow && same($0.offer) }
+        }
+        if card.destinationAddress != nil, let close = named.last(where: { $0.offer.isReread(of: card) }) {
+            guard !recent(handledAccepts, { close.offer.isReread(of: $0) }) else { return }
+            return suggestAccept(close, at: now)
+        }
+        guard !recent(handledAccepts, { card.sameNumbers(as: $0) }),
+              !recent(askedAccepts, { card.sameNumbers(as: $0) }) else { return }
+        suggestAccept(latest, at: now)
+    }
+
+    /// Os dois embarques foram lidos e não são a mesma rua.
+    private static func otherPickup(_ a: ParsedOffer, _ b: ParsedOffer) -> Bool {
+        guard let x = a.pickupAddress, let y = b.pickupAddress else { return false }
+        return !ParsedOffer.similarStreet(x, y)
+    }
+
+    /// A oferta foi lida sem o destino e o cartão de aceite dela trouxe: o registro passa a ter o endereço.
+    private func completed(_ read: ReadOffer, with card: ParsedOffer, accepted: Bool = true) -> ReadOffer {
+        guard read.offer.destinationAddress == nil, card.destinationAddress != nil else { return read }
+        var offer = read.offer
+        offer.destinationAddress = card.destinationAddress
+        offer.pickupAddress = offer.pickupAddress ?? card.pickupAddress
+        let full = ReadOffer(id: read.id, at: read.at, offer: offer)
+        recentReads = recentReads.map { $0.id == read.id ? full : $0 }
+        fillAddress(of: read.id, from: offer, accepted: accepted)
+        return full
+    }
+
+    /// Só preenche o que estava vazio. Endereço já lido ou corrigido não muda.
+    private func fillAddress(of id: UUID, from offer: ParsedOffer, accepted: Bool = true) {
+        guard let modelContext, let destination = offer.destinationAddress,
+              let record = OfferRecord.record(uid: id, in: modelContext), record.destinationAddress == nil else { return }
+        record.destinationAddress = destination
+        record.pickupAddress = record.pickupAddress ?? offer.pickupAddress
+        record.fillBairros()
+        modelContext.saveReporting("endereço tardio")
+        let slots = DestinationQueue.load().slots
+        if slots.current == id || slots.next == id { queueChanged() }
+        checkLateDestination(of: id, offer: offer, accepted: accepted)
+    }
+
+    /// Os números são iguais e a guardada não tem destino. Decide o embarque. Sem ele, só vale se ela nem começou.
+    private func isSamePickup(_ kept: (id: UUID, offer: ParsedOffer), _ read: ReadOffer) -> Bool {
+        if let a = kept.offer.pickupAddress, let b = read.offer.pickupAddress { return ParsedOffer.similarStreet(a, b) }
+        let detail = DestinationQueue.load().detail(kept.id)
+        return detail?.pickupSeenAt == nil && detail?.tripStartedAt == nil
+    }
+
+    private func suggestAccept(_ read: ReadOffer, at now: Date) {
+        askedAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
+        if let index = askedAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
+            askedAccepts[index].at = now
+            return
+        }
+        askedAccepts.append((read.offer, now))
+        let new = DestinationQueue.update { queue in
+            let before = queue.suggestion?.id
+            queue.suggest(read.id, seenOnScreen: true, at: now)
+            return queue.suggestion?.id != before
+        }
+        if new { metrics.record(.ride("aceite lido na tela, pede confirmação")) }
+    }
+
+    /// Corrida da fila com os mesmos números, lida perto desta. Cobre o reinício do app com o cartão ainda na tela.
+    private func queued(like read: ReadOffer) -> (id: UUID, offer: ParsedOffer)? {
+        guard let modelContext else { return nil }
+        for id in DestinationQueue.load().slots.all {
+            guard let record = OfferRecord.record(uid: id, in: modelContext),
+                  abs(record.date.timeIntervalSince(read.at)) <= Self.acceptWindow else { continue }
+            var offer = ParsedOffer(fare: record.fare, pickupKm: record.pickupKm, tripKm: record.tripKm)
+            offer.destinationAddress = record.destinationAddress
+            offer.pickupAddress = record.pickupAddress
+            if offer.sameNumbers(as: read.offer) { return (id, offer) }
+        }
+        return nil
+    }
+
+    private func applyAccept(_ read: ReadOffer, at now: Date) {
+        handledAccepts.removeAll { now.timeIntervalSince($0.at) > Self.sameCardWindow }
+        // Guardada sem destino e relida com ele: completa a que já está na fila, se não pode ser outra corrida.
+        if read.offer.destinationAddress != nil, let kept = queued(like: read), kept.offer.destinationAddress == nil {
+            guard isSamePickup(kept, read) else { return suggestAccept(read, at: now) }
+            fillAddress(of: kept.id, from: read.offer)
+        }
+        if let index = handledAccepts.firstIndex(where: { read.offer.isReread(of: $0.offer) }) {
+            handledAccepts[index].at = now
+            if handledAccepts[index].offer.destinationAddress == nil { handledAccepts[index].offer = read.offer }
+            return
+        }
+        // Mesmos números e outra rua: ou é o mesmo cartão muito mal lido, ou é outra corrida. O motorista decide.
+        let twin = handledAccepts.contains { read.offer.sameNumbers(as: $0.offer) }
+        handledAccepts.append((read.offer, now))
+        if twin { return suggestAccept(read, at: now) }
+        if let kept = queued(like: read) {
+            let slots = DestinationQueue.load().slots
+            if slots.current == kept.id || slots.next == kept.id, kept.offer.isReread(of: read.offer) {
+                // Já guardada por outro registro da mesma oferta: só anota a hora, sem ocupar outro espaço.
+                DestinationQueue.update { $0.acceptedOnScreen(kept.id, readAt: read.at, at: now) }
+                metrics.record(.ride("aceite lido na tela, sem mudar a fila"))
+            } else {
+                suggestAccept(read, at: now)       // reoferecida depois de encerrada, ou parecida com uma guardada
+            }
+            return
+        }
+        // A dúvida que havia sobre esta mesma corrida acabou.
+        if let doubt = DestinationQueue.load().suggestion, doubt.id != read.id,
+           recentReads.contains(where: { $0.id == doubt.id && $0.offer.sameNumbers(as: read.offer) }) {
+            DestinationQueue.update { $0.dismissSuggestion() }
+        }
+        let kept = DestinationQueue.update { $0.acceptedOnScreen(read.id, readAt: read.at, at: now) }
+        metrics.record(.ride(kept ? "aceite lido na tela, guardada" : "aceite lido na tela, sem mudar a fila"))
+        queueChanged()
+    }
+
+    private func observe(_ reading: NavigationReading, at now: Date) {
+        let before = DestinationQueue.load()
+        let change = DestinationQueue.update { $0.observe(reading.stage, minutes: reading.minutes, at: now) }
+        let entered = before.stage != reading.stage
+        if entered { metrics.record(.ride(reading.stage == .toPickup ? "encontro com" : "destino de")) }
+        switch change {
+        case .none:
+            guard entered, reading.stage == .toPickup, before.current == nil else { return }
+            // A mesma oferta relida conta uma vez só, senão ela mesma viraria "duas parecidas".
+            var distinct: [ReadOffer] = []
+            for read in recentReads.reversed() where !read.offer.pickupUnknown
+                && !distinct.contains(where: { $0.offer.isSameRide(as: read.offer) }) { distinct.append(read) }
+            let candidates = distinct.map {
+                DestinationQueue.Candidate(id: $0.id, readAt: $0.at, pickupKm: $0.offer.pickupKm)
+            }
+            guard let id = DestinationQueue.likelyAccepted(candidates, remainingKm: reading.km, now: now) else { return }
+            DestinationQueue.update { $0.suggest(id, at: now) }
+            metrics.record(.ride("possível aceite sugerido"))
+        case .tripStarted:
+            metrics.record(.ride("viagem da atual começou"))
+        case .advanced(let from, _):
+            metrics.record(.ride("próxima virou atual"))
+            measure(from, before: before)
+            queueChanged()
+        case .ended(let id):
+            metrics.record(.ride("atual encerrada sem próxima"))
+            measure(id, before: before)
+            queueChanged()
+        }
+    }
+
+    /// Fim = última vez que "Destino de" apareceu. O painel da corrida seguinte pode demorar a entrar.
+    private func measure(_ id: UUID?, before: DestinationQueue) {
+        guard let id, let detail = before.detail(id), before.stage == .toDestination, let modelContext,
+              let record = OfferRecord.record(uid: id, in: modelContext) else { return }
+        guard let sample = RideTiming.measure(detail: detail, endedAt: before.stageAt, remainingAtEnd: before.stageMinutes,
+                                              offeredPickup: record.pickupMin, offeredTrip: record.tripMin,
+                                              origin: RideTiming.bairro(in: record.pickupAddress),
+                                              destination: RideTiming.bairro(in: record.destinationAddress)) else { return }
+        RideTiming.append(sample)
+        metrics.record(.ride("tempo medido"))
+    }
+
+    /// A fila mudou, por toque, aviso ou tela: o aviso com os endereços guardados acompanha.
+    func queueChanged() {
+        guard let modelContext else { return }       // app aberto só para tratar a ação: `attach` refaz
+        let queue = DestinationQueue.load()
+        func address(_ id: UUID?) -> String? {
+            guard let id, let record = OfferRecord.record(uid: id, in: modelContext) else { return nil }
+            return queue.detail(id)?.correctedDestination ?? record.destinationAddress
+        }
+        dependencies.showPinned(SettingsStore.pinnedNotice ? address(queue.current) : nil,
+                                SettingsStore.pinnedNotice ? address(queue.next) : nil)
+    }
+
+    /// Só com o painel mostrando viagem em andamento há pouco. Sem isso, a oferta não é encadeada.
+    private func chainedRide(with analysis: OfferAnalysis, now: Date = .now) -> ChainedRide? {
+        guard let navigation, navigation.stage == .toDestination, let navigationAt,
+              (0..<Self.chainedFreshness).contains(now.timeIntervalSince(navigationAt)) else { return nil }
+        let queue = DestinationQueue.load()
+        let anotherWaiting = queue.next != nil || queue.detail(queue.current)?.waitsForPickup == true || queue.needsCheck
+        var current: ChainedRide.Current?
+        if let id = queue.current, let modelContext,
+           let record = OfferRecord.record(uid: id, in: modelContext) {
+            var minutes: Double?
+            if let pickup = record.pickupMin, let trip = record.tripMin { minutes = pickup + trip }
+            current = .init(profit: record.profit, minutes: minutes)
+        }
+        return ChainedRide.evaluate(next: analysis, current: current, remainingMinutes: navigation.minutes,
+                                    anotherWaiting: anotherWaiting)
+    }
+
+    // MARK: Corrida aceita
     /// Registro da última oferta. nil em oferta simulada (teste manual não entra no histórico).
     private(set) var lastRecordUID: UUID?
     private(set) var lastAccepted = false
@@ -455,25 +967,28 @@ final class MonitorController {
     /// Avisa de novo só se o destino estiver dentro ou perto, mesmo para oferta vermelha: segurança
     /// não depende de a corrida compensar.
     /// `recordUID` = registro do histórico desta oferta, onde o resultado fica guardado (nil em oferta simulada).
-    private func checkRisk(of analysis: OfferAnalysis, recordUID: UUID?) {
-        riskPending = false
-        lastRisk = nil
-        lastRiskUnverified = false
-        routeStatus = .idle
-        // Cada oferta abre uma geração nova e cancela a checagem anterior. Resultado de geração velha é
-        // descartado, o que também impede aviso em dobro se a mesma oferta for relida pelo OCR.
-        riskTask?.cancel()
-        riskGeneration += 1
-        let generation = riskGeneration
-        guard SettingsStore.riskAlertEnabled, let destination = analysis.offer.destinationAddress else { return }
-        let pickup = analysis.offer.pickupAddress
+    private func checkRisk(of offer: ParsedOffer, recordUID: UUID?, accepted: Bool = false, onCard: Bool = true) {
+        // Cada oferta abre uma geração nova e cancela a checagem anterior. Resultado de geração velha não muda o
+        // cartão, o que também impede aviso em dobro se a mesma oferta for relida pelo OCR.
+        if onCard {
+            riskPending = false
+            lastRisk = nil
+            lastRiskUnverified = false
+            routeStatus = .idle
+            riskTask?.cancel()
+            riskGeneration += 1
+        }
+        let generation = onCard ? riskGeneration : nil
+        guard SettingsStore.riskAlertEnabled, let destination = offer.destinationAddress else { return }
+        let pickup = offer.pickupAddress
+        let ride = offer.signature
         let wantsRoute = SettingsStore.routeCheckEnabled
-        if wantsRoute { routeStatus = pickup == nil ? .noPickup : .checking }
+        if wantsRoute, onCard { routeStatus = pickup == nil ? .noPickup : .checking }
         if wantsRoute, pickup == nil { saveToHistory(recordUID) { $0.setRoute(.noPickup) } }
 
         // Vigia: nem a geocodificação nem o MKDirections têm timeout próprio. Passou do prazo, o cartão
         // deixa de dizer "conferindo". Se a resposta chegar depois, ela ainda atualiza o cartão.
-        if wantsRoute, pickup != nil {
+        if wantsRoute, pickup != nil, onCard {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(Self.routeCheckDeadline))
                 guard let self, self.riskGeneration == generation, self.routeStatus == .checking else { return }
@@ -482,18 +997,22 @@ final class MonitorController {
         }
 
         let dependencies = self.dependencies
-        riskPending = true
-        riskTask = Task { @MainActor [weak self] in
+        if onCard { riskPending = true }
+        let task = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
-            let risk = await dependencies.assessDestination(destination)
+            let streetOnly = offer.isLalamove && !LalamoveParser.hasDoor(destination)
+            let risk = await (streetOnly ? dependencies.assessStreet : dependencies.assessDestination)(destination)
             guard let self, !Task.isCancelled else { return }
             // O resultado pertence a ESTA oferta: grava no histórico mesmo que outra já tenha chegado.
             self.saveToHistory(recordUID) { $0.setRisk(risk) }
-            guard self.riskGeneration == generation else { return }
-            self.riskPending = false
-            self.lastRisk = risk
-            self.lastRiskUnverified = risk == nil
-            if let risk { dependencies.notifyRisk(risk, SettingsStore.soundEnabled) }
+            if self.riskGeneration == generation {
+                self.riskPending = false
+                self.lastRisk = risk
+                self.lastRiskUnverified = risk == nil
+            } else if !accepted { return }
+            if let risk, Self.zone(of: risk) == nil || self.isNewAlert("destino|\(ride)|\(destination)") {
+                (accepted ? dependencies.notifyAcceptedRisk : dependencies.notifyRisk)(risk, SettingsStore.soundEnabled)
+            }
 
             // Fase 2: o trajeto busca -> destino. O aviso do destino já saiu, a rota leva mais alguns segundos.
             guard wantsRoute, let pickup else { return }
@@ -501,28 +1020,55 @@ final class MonitorController {
             guard !Task.isCancelled else { return }
             let status: RouteStatus = route.map { RouteStatus.done($0) } ?? .unverified
             self.saveToHistory(recordUID) { $0.setRoute(status) }
-            guard self.riskGeneration == generation else { return }
-            guard let route else { self.routeStatus = .unverified; return }
-            self.routeStatus = .done(route)
+            if self.riskGeneration == generation { self.routeStatus = status } else if !accepted { return }
             // O destino já foi avisado: a rota só avisa de outras áreas, para não repetir a mesma.
-            var destinationZone: (name: String, bairro: String)?
-            switch risk?.level {
-            case .inside(let name, let bairro)?, .near(let name, let bairro, _)?: destinationZone = (name, bairro)
-            default: break
-            }
-            dependencies.notifyRoute(route, destinationZone, SettingsStore.soundEnabled)
+            guard let route, !route.primary.entersAny || self.isNewAlert("rota|\(ride)|\(pickup)|\(destination)") else { return }
+            (accepted ? dependencies.notifyAcceptedRoute : dependencies.notifyRoute)(route, Self.zone(of: risk),
+                                                                                     SettingsStore.soundEnabled)
         }
+        // A corrida aceita não perde a checagem porque chegou outra oferta. Só Parar cancela.
+        if accepted { acceptedRiskTasks.append(task) } else { riskTask = task }
+    }
+
+    private static func zone(of risk: RiskAssessment?) -> (name: String, bairro: String)? {
+        guard case .inside(let name, let bairro)? = risk?.level else { return nil }
+        return (name, bairro)
+    }
+
+    /// A mesma corrida, checada pela oferta e pelo aceite dela, avisa uma vez por minuto. Só vale com os mesmos números
+    /// e o mesmo texto de endereço: repetir um aviso é melhor que calar o de outra oferta.
+    private func isNewAlert(_ key: String, now: Date = .now) -> Bool {
+        recentAlerts = recentAlerts.filter { now.timeIntervalSince($0.value) < 60 }
+        guard recentAlerts[key] == nil else { return false }
+        recentAlerts[key] = now
+        return true
+    }
+
+    /// O destino só apareceu depois da oferta: ela tinha passado sem checagem de risco e sem a volta para casa.
+    private func checkLateDestination(of id: UUID, offer: ParsedOffer, accepted: Bool) {
+        let onCard = id == lastRecordUID
+        if onCard {
+            let settings = SettingsStore.current()
+            var analysis = OfferCalculator.analyze(offer, settings: settings)
+            analysis.chained = lastAnalysis?.chained
+            lastAnalysis = analysis
+            checkReturn(of: analysis, settings: settings)
+        }
+        checkRisk(of: offer, recordUID: id, accepted: accepted, onCard: onCard)
     }
 
     /// Aplica `change` ao registro da oferta e salva. Sem registro (oferta simulada) ou sem banco, não faz nada.
     private func saveToHistory(_ uid: UUID?, _ change: (OfferRecord) -> Void) {
         guard let uid, let modelContext, let record = OfferRecord.record(uid: uid, in: modelContext) else { return }
         change(record)
-        try? modelContext.save()
+        modelContext.saveReporting("risco da oferta")
     }
 
     @ObservationIgnored private var riskTask: Task<Void, Never>?
     @ObservationIgnored private var riskGeneration = 0
+    /// Checagens de corrida aceita. Outra oferta não as cancela, só Parar.
+    @ObservationIgnored private var acceptedRiskTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var recentAlerts: [String: Date] = [:]
     /// A consulta do destino da última oferta ainda não voltou.
     @ObservationIgnored private var riskPending = false
     /// Segundos até o cartão desistir de "conferindo o trajeto". Premissa minha, a confirmar no aparelho.

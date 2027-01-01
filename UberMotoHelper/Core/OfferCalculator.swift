@@ -5,8 +5,10 @@ struct CostSettings: Equatable {
     var costPerKm: Double = 0.40          // R$/km da NMAX (combustível + manutenção)
     var minRevenuePerKm: Double = 1.20    // meta mínima de R$/km sobre o km TOTAL (pickup + viagem)
     var minRevenuePerHour: Double = 25.0  // meta mínima de R$/hora bruto
+    var minProfitPerHour: Double = 0  // desligado até o motorista definir a meta
     /// Abaixo de meta × tolerância vira vermelho. Entre isso e a meta, amarelo.
     var yellowTolerance: Double = 0.80
+    var limits = DriverLimits()
 }
 
 enum Verdict: String, Codable {
@@ -33,6 +35,10 @@ struct OfferAnalysis: Equatable {
     let profitPerHour: Double?
     let paidDistanceShare: Double   // % da distância que é paga
     let verdict: Verdict
+    /// Conta da oferta recebida durante outra viagem. Só informa, não muda a cor.
+    var chained: ChainedRide? = nil
+    /// Limites do motorista que esta oferta tocou. Vazio = nenhum.
+    var reasons: [DriverLimits.Reason] = []
 }
 
 enum OfferCalculator {
@@ -52,6 +58,9 @@ enum OfferCalculator {
             profitPerHour = profit / hours
         }
 
+        let reasons = settings.limits.reasons(for: offer)
+        let byNumbers = verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour, profitPerHour: profitPerHour,
+                                profit: profit, settings: settings)
         return OfferAnalysis(
             offer: offer,
             pickupCost: pickupCost,
@@ -62,7 +71,8 @@ enum OfferCalculator {
             grossPerHour: grossPerHour,
             profitPerHour: profitPerHour,
             paidDistanceShare: totalKm > 0 ? offer.tripKm / totalKm : 0,
-            verdict: verdict(revenuePerKm: revenuePerKm, grossPerHour: grossPerHour, profit: profit, settings: settings)
+            verdict: DriverLimits.apply(reasons, to: byNumbers),
+            reasons: reasons
         )
     }
 
@@ -71,10 +81,13 @@ enum OfferCalculator {
     /// - verde: todas as metas disponíveis atingidas;
     /// - amarelo: o resto.
     /// Sem tempo lido, a meta de R$/hora não entra (não se inventa tempo).
-    static func verdict(revenuePerKm: Double, grossPerHour: Double?, profit: Double, settings: CostSettings) -> Verdict {
+    static func verdict(revenuePerKm: Double, grossPerHour: Double?, profitPerHour: Double? = nil, profit: Double, settings: CostSettings) -> Verdict {
         if profit <= 0 { return .red }
         var ratios = [revenuePerKm / max(settings.minRevenuePerKm, 0.01)]
         if let h = grossPerHour { ratios.append(h / max(settings.minRevenuePerHour, 0.01)) }
+        if let net = profitPerHour, settings.minProfitPerHour > 0 {
+            ratios.append(net / settings.minProfitPerHour)
+        }
         if ratios.contains(where: { $0 < settings.yellowTolerance }) { return .red }
         if ratios.allSatisfy({ $0 >= 1 }) { return .green }
         return .yellow

@@ -10,6 +10,9 @@ settings:
     SWIFT_VERSION: "5.0"          # modo 5 para reduzir atrito de concorrência estrita no primeiro build
     DEVELOPMENT_TEAM: ""          # preencher com o Team ID no Xcode (Signing & Capabilities)
     TARGETED_DEVICE_FAMILY: "1"   # só iPhone
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"   # o envio ao TestFlight troca pelo número da execução do CI
+    GIT_COMMIT: local              # o CI troca pelo commit, que aparece em Ajustes
 targets:
   UberMotoHelper:
     type: application
@@ -20,15 +23,24 @@ targets:
       path: UberMotoHelper/Info.plist
       properties:
         CFBundleDisplayName: UberMoto Helper
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        GitCommit: $(GIT_COMMIT)
+        # Só usa a criptografia do próprio iOS (HTTPS da Apple). Evita a pergunta de exportação a cada build.
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # Exigido para a captura continuar com o app em segundo plano (iOS 27).
         # Sem ele o SCStream para com SCStreamError.missingBackgroundMode (-3824).
         UIBackgroundModes: [screen-capture]
-        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela para analisar ofertas do Uber ou da 99. Se o alerta de área de risco estiver ligado, endereços são consultados no serviço de mapas da Apple."
+        NSLocationWhenInUseUsageDescription: "Mostra a sua posição no mapa das corridas guardadas, só quando você toca no botão. A posição não é gravada."
+        NSScreenCaptureUsageDescription: "O UberMoto Helper lê a tela para analisar ofertas do Uber, da 99 ou da Lalamove. Se o alerta de área de risco estiver ligado, endereços são consultados no serviço de mapas da Apple."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.szuchmacher.ubermotohelper
+        # Repetido aqui porque o XcodeGen põe "1,2" no alvo e vence o valor do projeto (medido em 20/12/2026).
+        # App de iPad só em pé tende a ser recusado no App Store Connect.
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
         # Ícone gerado no Higgsfield (GPT Image 2.6) em 07/12/2026. Original em ../icone/preto2.png.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

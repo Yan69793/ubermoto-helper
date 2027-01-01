@@ -25,6 +25,7 @@ struct RootView: View {
     var body: some View {
         TabView {
             Tab("Monitor", systemImage: "scope") { MonitorView() }
+            Tab("Meu turno", systemImage: "chart.bar") { ShiftView() }
             Tab("Histórico", systemImage: "clock.arrow.circlepath") { HistoryView() }
             Tab("Ajustes", systemImage: "gearshape") { SettingsView() }
         }
@@ -41,6 +42,8 @@ struct RootView: View {
         }
         .onAppear {
             monitor.attach(context)
+            monitor.refreshNotificationProblem()
+            SigningReminder.schedule()
             monitor.appBecameActive(scenePhase != .background)
         }
         // Pausa o OCR sempre que a tela do app pode estar visível. `.inactive` também conta: alternador de apps,
@@ -48,7 +51,10 @@ struct RootView: View {
         // Só em `.background` (o Uber ou a 99 na frente) a leitura roda.
         .onChange(of: scenePhase) { _, phase in
             monitor.appBecameActive(phase != .background)
-            if phase == .active { monitor.openedByDriver() }
+            if phase == .active {
+                monitor.openedByDriver()
+                monitor.refreshNotificationProblem()
+            }
         }
     }
 }

@@ -22,6 +22,7 @@ let package = Package(
             path: "UberMotoHelperTests",
             sources: [
                 "OfferParserTests.swift",
+                "RecentOffersTests.swift",
                 "OfferCalculatorTests.swift",
                 "ReturnTripTests.swift",
                 "CaptureMetricsTests.swift",
@@ -30,6 +31,18 @@ let package = Package(
                 "TripParserTests.swift",
                 "WazeLinkTests.swift",
                 "CaptureFailureTests.swift",
+                "ShiftStatsTests.swift",
+                "NavigationParserTests.swift",
+                "DestinationQueueTests.swift",
+                "ChainedRideTests.swift",
+                "RideTimingTests.swift",
+                "SigningExpiryTests.swift",
+                "OfferCoverageTests.swift",
+                "HomoglyphsTests.swift",
+                "DriverLimitsTests.swift",
+                "LalamoveParserTests.swift",
+                "WorkPaceTests.swift",
+                "WatchLogTests.swift",
             ]
         ),
     ]

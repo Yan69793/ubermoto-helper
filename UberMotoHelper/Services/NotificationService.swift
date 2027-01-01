@@ -11,30 +11,67 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     var onRestartTapped: (@MainActor () -> Void)?
     /// Botão "Aceitei" da notificação de oferta, com o uid do registro. Chamado na main thread.
     var onAcceptTapped: (@MainActor (UUID) -> Void)?
+    /// A fila de corridas mudou por um botão da notificação. Chamado na main thread.
+    var onQueueChanged: (@MainActor () -> Void)?
     static let acceptAction = "aceitei"
+    static let pinnedCategory = "corridas-guardadas"
+    static let pinnedID = "corridas-guardadas"
+    static let destinationCategory = "destino-oferta"
+    static let pinCurrent = "fixar-atual"
+    static let pinNext = "fixar-proxima"
     static let riskCategory = "risco"
 
+    /// Toda escrita no serviço de notificações do iOS passa por aqui. Remover e agendar são chamadas que esperam
+    /// resposta de outro processo, sem prazo: na thread principal, um serviço lento congela o app (CI de 16/12,
+    /// 324 s parado em `showPinned` ao abrir). Fila única, para remover e agendar continuarem em ordem.
+    var perform: (@escaping @Sendable (UNUserNotificationCenter) -> Void) -> Void =
+        NotificationService.outbox(on: DispatchQueue(label: "ubermoto.notificacoes", qos: .userInitiated))
+
+    static func outbox(on queue: DispatchQueue) -> (@escaping @Sendable (UNUserNotificationCenter) -> Void) -> Void {
+        { work in queue.async { work(.current()) } }
+    }
+
     /// Precisa rodar no lançamento do app: o toque numa notificação só chega se o delegate já estiver posto.
+    /// Por isso o delegate fica na hora, e só as categorias vão para a fila, antes de qualquer aviso.
     func installDelegate() {
-        let center = UNUserNotificationCenter.current()
-        center.delegate = self
+        UNUserNotificationCenter.current().delegate = self
+        Task.detached(priority: .utility) { MotoTone.prepare() }
         // O corpo tem o endereço do passageiro. Com "Mostrar pré-visualizações: Quando desbloqueado"
         // (Ajustes > Notificações), a tela bloqueada mostra só este texto.
-        center.setNotificationCategories([
-            // Sem botão "Aceitei" desde 11/12/2026: o histórico vem dos prints do Uber (pedido do Yan).
+        let categories: Set<UNNotificationCategory> = [
+            UNNotificationCategory(identifier: Self.destinationCategory, actions: [
+                UNNotificationAction(identifier: Self.pinNext, title: "Fixar próxima", options: [.authenticationRequired]),
+                UNNotificationAction(identifier: Self.pinCurrent, title: "Fixar atual", options: [.authenticationRequired])
+            ], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
             UNNotificationCategory(identifier: Self.category,
                                    actions: [],
                                    intentIdentifiers: [],
                                    hiddenPreviewsBodyPlaceholder: "Oferta analisada", options: []),
+            UNNotificationCategory(identifier: Self.pinnedCategory, actions: [], intentIdentifiers: [],
+                                   hiddenPreviewsBodyPlaceholder: "Corridas guardadas", options: []),
             UNNotificationCategory(identifier: Self.captureCategory, actions: [], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: Self.riskCategory, actions: [], intentIdentifiers: [],
-                                   hiddenPreviewsBodyPlaceholder: "Área de risco", options: [])
-        ])
+                                   hiddenPreviewsBodyPlaceholder: "Área mapeada", options: [])
+        ]
+        perform { $0.setNotificationCategories(categories) }
     }
 
     func requestAuthorization() async -> Bool {
         installDelegate()
         return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+
+    /// Só lê os Ajustes do iPhone, não pede nada.
+    func currentProblem() async -> NotificationProblem? {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let authorized: Bool? = switch settings.authorizationStatus {
+        case .notDetermined: nil
+        case .denied: false
+        default: true
+        }
+        return .evaluate(authorized: authorized,
+                         banner: settings.alertSetting == .enabled && settings.alertStyle != .none,
+                         sound: settings.soundSetting == .enabled, wantsSound: SettingsStore.soundEnabled)
     }
 
     static let category = "oferta"
@@ -48,12 +85,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = "Captura parou"
         content.body = "A leitura das ofertas está desligada. Toque para religar."
-        content.sound = .default
+        content.sound = MotoTone.stopped.notification      // o som padrão é o do VALE quando o tom próprio está desligado
         content.interruptionLevel = .active
         content.categoryIdentifier = Self.captureCategory
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max($0, 1), repeats: false) }
         let request = UNNotificationRequest(identifier: Self.captureStoppedID, content: content, trigger: trigger)
-        UNUserNotificationCenter.current().add(request)
+        perform { $0.add(request) }
     }
 
     static let ocrStuckID = "leitor-travado"
@@ -61,98 +98,82 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// O Vision parou de responder: enquanto isso nenhuma oferta é avisada, e só reabrir o app resolve.
     /// Sem dígito, sem "R$" e sem "km" (regra do banner). Linhas casam com OfferParser.ownLineMarkers.
     func notifyOCRStuck() {
+        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: Self.ocrStuckContent(), trigger: nil)
+        perform { $0.add(request) }
+    }
+
+    static func ocrStuckContent() -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = "Leitura travada"
         content.body = "O leitor de texto do iPhone parou de responder. Feche o app e abra de novo."
-        content.sound = .default
+        content.sound = MotoTone.stopped.notification      // o mesmo da captura parada: nos dois nenhuma oferta é lida
         content.interruptionLevel = .active
-        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        return content
     }
 
-    /// Alerta de destino dentro ou perto de área mapeada. Só dispara nesses dois casos.
+    /// Proximidade fica apenas no cartão.
     /// Regra do banner mais rígida que a da oferta: nenhum dígito, porque nome de área pode ter número
     /// e o banner capturado não pode virar tarifa nem perna. Título casa com OfferParser.ownLineMarkers.
-    func notifyRisk(_ risk: RiskAssessment, sound: Bool) {
+    func notifyRisk(_ risk: RiskAssessment, sound: Bool, accepted: Bool = false) {
         let name: String, bairro: String, title: String
         switch risk.level {
-        case .inside(let n, let b): (name, bairro, title) = (n, b, "⚠️ Destino em área de risco")
-        case .near(let n, let b, _): (name, bairro, title) = (n, b, "⚠️ Destino perto de área de risco")
+        case .inside(let n, let b): (name, bairro, title) = (n, b, Self.riskTitle(accepted: accepted))
+        case .near: return
         case .clear, .outsideCoverage: return
         }
         let content = UNMutableNotificationContent()
         content.title = title
-        // "Área de risco:" na frente marca a linha como do próprio app se o banner for capturado.
-        var body = "Área de risco: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
-        if risk.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
+        // "Área mapeada:" na frente marca a linha como do próprio app se o banner for capturado.
+        var body = "Área mapeada: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
+        if risk.approximate { body += "\nEndereço aproximado, sem número confirmado." }
         content.body = body
-        content.sound = sound ? .default : nil
+        content.sound = sound ? MotoTone.area.notification : nil      // sai logo depois da oferta e não pode soar como VALE
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        perform { $0.add(request) }
+    }
+
+    /// `accepted` = corrida já aceita, para o aviso não parecer da oferta que está na tela.
+    static func riskTitle(accepted: Bool) -> String {
+        accepted ? "Corrida aceita, destino em área mapeada" : "Destino em área mapeada"
     }
 
     /// Alerta do trajeto. `excludingZone` = a área do destino, que já foi avisada. Mesma regra do banner:
     /// nenhum dígito (por isso "e outras" no lugar de uma contagem). Título e linhas casam com
     /// OfferParser.ownLineMarkers ("rota passa", "área de risco", "rota alternativa", "endereço aproximado").
-    func notifyRoute(_ route: RouteAssessment, excluding zone: (name: String, bairro: String)?, sound: Bool) {
-        guard let banner = Self.routeBanner(route, excluding: zone) else { return }
+    func notifyRoute(_ route: RouteAssessment, excluding zone: (name: String, bairro: String)?, sound: Bool,
+                     accepted: Bool = false) {
+        guard !route.approximate, let banner = Self.routeBanner(route, excluding: zone, accepted: accepted) else { return }
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
-        content.sound = sound ? .default : nil
+        content.sound = sound ? MotoTone.area.notification : nil
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        perform { $0.add(request) }
     }
 
     /// Texto do alerta de rota, puro para teste. nil = nada a avisar (rota limpa ou só a área do destino).
     /// A área do destino é excluída por nome E bairro: homônima em outro bairro continua avisando.
     static func routeBanner(_ route: RouteAssessment,
-                            excluding zone: (name: String, bairro: String)?) -> (title: String, body: String)? {
-        let hits = route.primary.hits.filter { !(zone != nil && $0.name == zone?.name && $0.bairro == zone?.bairro) }
+                            excluding zone: (name: String, bairro: String)?,
+                            accepted: Bool = false) -> (title: String, body: String)? {
+        let hits = route.primary.hits.filter { $0.inside && !(zone != nil && $0.name == zone?.name && $0.bairro == zone?.bairro) }
         guard !hits.isEmpty else { return nil }
         // Sem dígito, sem vazio e sem repetição ("Vila 1" e "Vila 2" viram a mesma "Vila").
         var seen = Set<String>()
         let all = hits.map { withoutDigits($0.name) }.filter { !$0.isEmpty && seen.insert($0).inserted }
         let shown = Array(all.prefix(3))
-        var body = "Área de risco: " + (shown.isEmpty ? "comunidade mapeada" : shown.joined(separator: ", "))
+        var body = "Área mapeada: " + (shown.isEmpty ? "comunidade mapeada" : shown.joined(separator: ", "))
         if all.count > shown.count { body += " e outras" }
         if !route.notes.isEmpty { body += "\n" + route.notes }
         if route.approximate { body += "\nEndereço aproximado: a Apple só achou o bairro." }
-        let title = hits.contains(where: \.inside) ? "⚠️ Rota passa por área de risco"
-                                                    : "⚠️ Rota passa perto de área de risco"
+        let title = accepted ? "Corrida aceita, rota passa por área mapeada" : "Rota passa por área mapeada"
         return (title, body)
-    }
-
-    /// Segundo aviso da oferta, com a volta vazia até casa. Chega alguns segundos depois do primeiro
-    /// (precisa da rota da Apple). Mesma regra do banner da oferta: sem "R$", sem "<n> km" e sem "<n> min",
-    /// por isso a distância e o tempo da volta ficam só no cartão. Linhas casam com ownLineMarkers.
-    func notifyReturn(_ r: ReturnTrip, sound: Bool) {
-        let banner = Self.returnBanner(r)
-        let content = UNMutableNotificationContent()
-        content.title = banner.title
-        content.body = banner.body
-        content.sound = sound ? .default : nil
-        content.interruptionLevel = .active
-        content.threadIdentifier = "ofertas"
-        content.categoryIdentifier = Self.riskCategory
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-    }
-
-    static func returnBanner(_ r: ReturnTrip) -> (title: String, body: String) {
-        let marker: String = switch r.verdict {
-        case .green: "🟢"
-        case .yellow: "🟡"
-        case .red: "🔴"
-        }
-        return ("🏠 Volta para casa: \(marker) \(r.verdict.label)",
-                "Com a volta: \(r.revenuePerKm.plainBRL)/km total · lucro \(r.profit.plainBRL)")
     }
 
     static func withoutDigits(_ text: String) -> String {
@@ -160,21 +181,59 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    /// Um aviso só, trocado no lugar, sem som e sem banner: o motorista puxa a Central por cima do Uber e lê o
+    /// destino guardado sem trocar de app. Nenhum texto daqui confirma aceite na plataforma.
+    @MainActor
+    func showPinned(current: String?, next: String?) {
+        guard let notice = Self.pinnedNotice(current: current, next: next) else {
+            perform { center in
+                center.removePendingNotificationRequests(withIdentifiers: [Self.pinnedID])
+                center.removeDeliveredNotifications(withIdentifiers: [Self.pinnedID])
+            }
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        content.interruptionLevel = .passive
+        content.threadIdentifier = "corridas"
+        content.categoryIdentifier = Self.pinnedCategory
+        let request = UNNotificationRequest(identifier: Self.pinnedID, content: content, trigger: nil)
+        perform { $0.add(request) }
+    }
+
+    /// A próxima vem primeiro: é a que o Uber esconde. Linhas casam com OfferParser.ownLineMarkers.
+    static func pinnedNotice(current: String?, next: String?) -> (title: String, body: String)? {
+        var lines: [String] = []
+        if let next { lines.append("Destino final da próxima: " + bannerSafe(next)) }
+        if let current { lines.append("Destino final da atual: " + bannerSafe(current)) }
+        return lines.isEmpty ? nil : ("Corridas guardadas", lines.joined(separator: "\n"))
+    }
+
     /// Tira o aviso da Central e cancela o agendado quando a captura volta.
     func clearCaptureStopped() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [Self.captureStoppedID])
-        center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+        perform { center in
+            center.removePendingNotificationRequests(withIdentifiers: [Self.captureStoppedID])
+            center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+        }
     }
 
     /// O que um toque na notificação pede ao app. Separado para ser testado sem `UNNotificationResponse`.
     enum TapRoute: Equatable {
+        case pin(UUID, next: Bool)
         case accept(UUID)
         case restartCapture
         case none
     }
 
     static func route(action: String, category: String, userInfo: [AnyHashable: Any]) -> TapRoute {
+        if category == destinationCategory, action == pinCurrent || action == pinNext,
+           let raw = userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw),
+           let timestamp = userInfo["created"] as? Double {
+            let age = Date.now.timeIntervalSince1970 - timestamp
+            guard age >= 0, age < DestinationQueue.lifetime(hours: SettingsStore.addressRetentionHours) else { return .none }
+            return .pin(uid, next: action == pinNext)
+        }
         if action == acceptAction, let raw = userInfo["recordUID"] as? String, let uid = UUID(uuidString: raw) {
             return .accept(uid)
         }
@@ -191,9 +250,13 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let content = response.notification.request.content
         let route = Self.route(action: response.actionIdentifier, category: content.categoryIdentifier,
                                userInfo: content.userInfo)
+        let readAt = (content.userInfo["created"] as? Double).map(Date.init(timeIntervalSince1970:))
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 switch route {
+                case .pin(let uid, let next):
+                    DestinationQueue.pin(uid, next: next, readAt: readAt)
+                    self.onQueueChanged?()
                 case .accept(let uid): self.onAcceptTapped?(uid)
                 case .restartCapture: self.onRestartTapped?()
                 case .none: break
@@ -205,21 +268,23 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     /// `recordUID` = registro do histórico desta oferta. Sem ele (teste manual), o botão "Aceitei" não aparece.
     func notify(_ a: OfferAnalysis, sound: Bool, recordUID: UUID? = nil) {
+        let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
+                                            content: Self.offerContent(a, sound: sound, recordUID: recordUID), trigger: nil)
+        perform { $0.add(request) }
+    }
+
+    /// Toda oferta aparece na tela, inclusive a vermelha: silêncio não pode ser confundido com captura parada.
+    /// Som só na verde, para ele não precisar olhar quando não vale.
+    static func offerContent(_ a: OfferAnalysis, sound: Bool, recordUID: UUID?) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        let marker: String = switch a.verdict {
-        case .green: "🟢"
-        case .yellow: "🟡"
-        case .red: "🔴"
+        let banner = Self.offerBanner(a, compact: UserDefaults.standard.object(forKey: SettingsKeys.compactMoto) as? Bool ?? true,
+                                      decisionFirst: UserDefaults.standard.bool(forKey: SettingsKeys.decisionFirstNotice))
+        content.title = banner.title
+        var body = banner.body
+        if let range = a.chained?.addedPerHour {
+            body += "\nLíquido/h encadeada, de \(range.lowerBound.plainBRL) a \(range.upperBound.plainBRL)"
         }
-        // REGRA: nenhum texto desta notificação leva "R$" nem "<número> km".
-        // O banner aparece por cima do Uber e entra na captura. Se o OCR quebrar uma linha do banner,
-        // um "R$ 9,50" solto viraria tarifa e um "6,3 km" solto viraria perna da corrida.
-        // Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.ownLineMarkers.
-        content.title = a.offer.pickupUnknown
-            ? "\(marker) \(a.verdict.label) · busca não informada"
-            : "\(marker) \(a.verdict.label) · busca custa \(a.pickupCost.plainBRL)"
-        var body = "\(a.revenuePerKm.plainBRL)/km total · lucro \(a.profit.plainBRL)"
-        if let h = a.grossPerHour { body += " · \(h.plainBRL)/h" }
+        if let reference = FoodHistory.estimate(a.offer) { body += "\n" + reference }
         // Destino no corpo: a notificação fica na Central e continua consultável depois do aceite,
         // quando o Uber já escondeu o endereço. Limpo de "R$" e de "<n> km/m" pela mesma regra acima.
         if recordUID != nil, let destination = a.offer.destinationAddress {
@@ -227,38 +292,72 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
         content.body = body
         // Som opcional. Com o iPhone no silencioso, o som vira vibração.
-        content.sound = sound ? .default : nil
-        // .timeSensitive exige a capability Time Sensitive Notifications; sem ela cai para .active em silêncio.
-        content.interruptionLevel = a.verdict == .red ? .passive : .active
+        let audible = sound && a.verdict == .green
+        content.sound = audible ? .default : nil
+        if audible && UserDefaults.standard.bool(forKey: "motoDistinctSounds") {
+            content.sound = MotoTone.select(a).notification
+        }
+        // .passive não mostra banner. .timeSensitive exige a capability Time Sensitive Notifications; sem ela cai para .active em silêncio.
+        content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         if let recordUID {
-            content.categoryIdentifier = Self.category
-            content.userInfo = ["recordUID": recordUID.uuidString]
+            // Sem "Fixar" na Lalamove: a fila acompanha o painel do Uber, que encerraria a corrida errada.
+            content.categoryIdentifier = a.offer.destinationAddress == nil || a.offer.isLalamove ? Self.category : Self.destinationCategory
+            content.userInfo = ["recordUID": recordUID.uuidString, "created": Date.now.timeIntervalSince1970]
         } else {
             content.categoryIdentifier = "oferta-teste"   // sem categoria registrada: sem botão "Aceitei"
         }
+        return content
+    }
 
-        let request = UNNotificationRequest(identifier: recordUID?.uuidString ?? UUID().uuidString,
-                                            content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+    /// Texto do aviso da oferta, sem a corrida encadeada nem o endereço. O título é só a decisão, para ser lido
+    /// de relance na moto (pedido de 22/12). Os números ficam no corpo.
+    ///
+    /// REGRA: nenhum texto daqui leva "R$" nem "<número> km". O banner aparece por cima do Uber e entra na captura.
+    /// Se o OCR quebrar uma linha dele, um "R$ 9,50" solto viraria tarifa e um "6,3 km" solto viraria perna da corrida.
+    /// Os valores vão em reais sem símbolo. Se mudar o texto, conferir OfferParser.isOwnLine.
+    static func offerBanner(_ a: OfferAnalysis, compact: Bool, decisionFirst: Bool) -> (title: String, body: String) {
+        let title: String = switch a.verdict {
+        case .green: "🟢 VALE"
+        case .yellow: "🟡 NO LIMITE"
+        case .red: "🔴 NÃO VALE"
+        }
+        let pickup = a.offer.pickupUnknown ? "busca não informada"
+            : "busca custa \(a.offer.isLalamove ? "cerca de " : "")\(a.pickupCost.plainBRL)"
+        // "por km", e não "/km": sem a barra, o OCR leria "1,63 km" como distância.
+        let perKm = decisionFirst ? "\(a.revenuePerKm.plainBRL) por km" : "\(a.revenuePerKm.plainBRL)/km total"
+        var numbers: [String]
+        if let h = a.profitPerHour {
+            numbers = ["Líquido/h \(h.plainBRL)", "lucro \(a.profit.plainBRL)", pickup]
+            if decisionFirst || !compact { numbers.insert(perKm, at: 1) }
+        } else {
+            numbers = ["Parcial por km", perKm, "lucro \(a.profit.plainBRL)", pickup]
+        }
+        var lines = [numbers.joined(separator: ", ")]
+        if decisionFirst, let bairro = RideTiming.bairro(in: a.offer.destinationAddress) {
+            lines.append("Bairro do destino: \(bairro)")
+        }
+        // O motivo da cor vem antes dos números: o banner corta o fim do texto.
+        return (title, (a.reasons.map(\.label) + lines).joined(separator: "\n"))
     }
 
     func removeDeliveredOffers(for uids: [UUID]) {
         guard !uids.isEmpty else { return }
         let ids = Set(uids.map(\.uuidString))
-        let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: Array(ids))
-        // Versões anteriores usavam um identificador aleatório, mas já gravavam o UID em userInfo.
-        center.getDeliveredNotifications { delivered in
-            let legacy = delivered.compactMap { notification -> String? in
-                let request = notification.request
-                guard request.content.categoryIdentifier == Self.category,
-                      let uid = request.content.userInfo["recordUID"] as? String,
-                      ids.contains(uid), request.identifier != uid else { return nil }
-                return request.identifier
-            }
-            if !legacy.isEmpty {
-                UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: legacy)
+        perform { center in
+            center.removeDeliveredNotifications(withIdentifiers: Array(ids))
+            // Versões anteriores usavam um identificador aleatório, mas já gravavam o UID em userInfo.
+            center.getDeliveredNotifications { delivered in
+                let legacy = delivered.compactMap { notification -> String? in
+                    let request = notification.request
+                    guard [Self.category, Self.destinationCategory].contains(request.content.categoryIdentifier),
+                          let uid = request.content.userInfo["recordUID"] as? String,
+                          ids.contains(uid), request.identifier != uid else { return nil }
+                    return request.identifier
+                }
+                if !legacy.isEmpty {
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: legacy)
+                }
             }
         }
     }

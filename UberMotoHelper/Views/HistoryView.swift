@@ -6,6 +6,7 @@ import SwiftUI
 /// As ofertas lidas pela captura não aparecem mais aqui.
 struct HistoryView: View {
     @Query(sort: \TripRecord.date, order: .reverse) private var trips: [TripRecord]
+    @Query private var offers: [OfferRecord]
     @Environment(\.modelContext) private var context
 
     @State private var pickerItems: [PhotosPickerItem] = []
@@ -13,6 +14,11 @@ struct HistoryView: View {
     @State private var progress = ""
     @State private var review: ImportReview?
     @State private var message: String?
+    /// Cruzar viagens e ofertas a cada desenho da tela pesaria com meses de uso.
+    @State private var coverage: OfferCoverage.Result?
+    /// O texto vai pronto: o alerta ainda desenha enquanto some, e ler um registro já apagado derruba o app.
+    private struct PendingDelete { let trip: TripRecord; let text: String }
+    @State private var deleting: PendingDelete?
 
     var body: some View {
         NavigationStack {
@@ -22,11 +28,16 @@ struct HistoryView: View {
                 }
                 if !trips.isEmpty {
                     summary
-                    ForEach(trips) { trip in row(trip) }
-                        .onDelete { offsets in
-                            offsets.map { trips[$0] }.forEach(context.delete)
-                            try? context.save()
+                    // Arrastar só abre a pergunta. Antes, um deslize apagava a viagem de vez.
+                    ForEach(trips) { trip in
+                        row(trip).swipeActions(allowsFullSwipe: false) {
+                            Button("Apagar") {
+                                deleting = PendingDelete(trip: trip, text: trip.fare.brl + " em "
+                                    + trip.date.formatted(date: .abbreviated, time: .shortened) + ". Não dá para desfazer.")
+                            }
+                            .tint(.red)
                         }
+                    }
                 }
             }
             .overlay {
@@ -41,11 +52,30 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle("Histórico")
+            // Pelas datas, e não pela contagem: importar um print pode só corrigir o dia de uma viagem que já existia.
+            .task(id: [trips.map(\.date), offers.map(\.date)]) {
+                coverage = OfferCoverage.evaluate(trips: trips.map { .init(date: $0.date, fare: $0.fare) },
+                                                  offers: offers.map { .init(date: $0.date, fare: $0.fare) })
+            }
             .toolbar {
-                PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
-                    Label("Importar", systemImage: "square.and.arrow.down")
+                ToolbarItem(placement: .topBarLeading) {
+                    ShareLink(item: FullExportFile(container: context.container), preview: SharePreview("Histórico do UberMoto")) {
+                        Label("Exportar", systemImage: "square.and.arrow.up")
+                    }
                 }
-                .disabled(working)
+                ToolbarItem(placement: .topBarTrailing) {
+                    PhotosPicker(selection: $pickerItems, maxSelectionCount: 50, matching: .images) {
+                        Label("Importar", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(working)
+                }
+            }
+            .alert("Apagar esta viagem?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { pending in
+                Button("Apagar", role: .destructive) { delete(pending.trip) }
+                Button("Cancelar", role: .cancel) {}
+            } message: { pending in
+                Text(pending.text)
             }
             .onChange(of: pickerItems) { _, items in
                 guard !items.isEmpty else { return }
@@ -54,10 +84,18 @@ struct HistoryView: View {
             .sheet(item: $review) { r in
                 ImportReviewView(review: r) { resolved in
                     let saved = TripRecord.save(resolved, in: context)
-                    message = "\(saved.added) viagens novas, \(saved.updated) já existiam e foram completadas."
+                    message = saved.saved
+                        ? "\(saved.added) viagens novas, \(saved.updated) já existiam e foram completadas."
+                        : "O iPhone não conseguiu gravar. Nenhuma viagem desta importação foi salva. Confira o espaço livre e tente de novo."
                     review = nil
                 } onCancel: { review = nil }
             }
+        }
+    }
+
+    private func delete(_ trip: TripRecord) {
+        if !context.saveOrUndo("apagar viagem", { context.delete(trip) }) {
+            message = "O iPhone não conseguiu apagar. A viagem continua no histórico."
         }
     }
 
@@ -70,6 +108,9 @@ struct HistoryView: View {
             LabeledContent("Km com passageiro", value: "\(s.kmTotal.br()) km")
             if let perKm = s.revenuePerKm { LabeledContent("R$/km com passageiro", value: perKm.brl) }
             if let perHour = s.grossPerPaidHour { LabeledContent("R$/h com passageiro", value: perHour.brl) }
+            if let coverage {
+                LabeledContent("Com oferta lida pelo app", value: "\(coverage.matched) de \(coverage.trips)")
+            }
             ForEach(TripParser.byDay(trips.map(\.figure), calendar: .current), id: \.start) { day in
                 LabeledContent(day.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)),
                                value: "\(day.count) · \(day.gross.brl)")
@@ -77,7 +118,7 @@ struct HistoryView: View {
         } header: {
             Text("Resumo")
         } footer: {
-            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram.")
+            Text("Km e tempo são só do trecho com passageiro, como o Uber mostra. Busca e espera não entram. “Com oferta lida” conta as viagens, desde o começo do uso, com tarifa parecida lida até 45 min antes. Sem par pode ser oferta que o app não leu, captura desligada ou tarifa final diferente. Exportar gera um arquivo com data, valor e bairro de cada viagem, sem endereço nem nome. Mesmo assim, ele mostra por onde você roda: guarde só em lugar seu.")
         }
     }
 

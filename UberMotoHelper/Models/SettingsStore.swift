@@ -6,8 +6,9 @@ enum SettingsKeys {
     static let costPerKm = "costPerKm"
     static let minRevenuePerKm = "minRevenuePerKm"
     static let minRevenuePerHour = "minRevenuePerHour"
+    static let minProfitPerHour = "minProfitPerHour"
+    static let compactMoto = "compactMoto"
     static let soundEnabled = "soundEnabled"
-    static let notifyOnlyGreenYellow = "notifyOnlyGreenYellow"
     static let addressRetentionHours = "addressRetentionHours"
     static let riskAlertEnabled = "riskAlertEnabled"
     static let routeCheckEnabled = "routeCheckEnabled"
@@ -20,17 +21,36 @@ enum SettingsKeys {
     /// `preferBackgroundProcessing` do Vision. Teste, desligado por padrão: pode alongar a leitura.
     static let ocrPreferBackground = "ocrPreferBackground"
     /// O cartão fixado de destino some depois disso, para oferta de ontem não parecer de hoje.
-    static let pinnedDestinationMaxHours = 3.0
+    static let pinnedDestinationMaxHours = DestinationQueue.maxHours
+    /// Botões do Waze. Desligado por padrão (pedido de 15/12/2026): o motorista usa a navegação da Uber.
+    static let showWaze = "showWaze"
+    /// Acompanha a corrida pelo painel do Uber: guarda a aceita em espaço vazio e faz a próxima virar atual.
+    static let followRide = "followRide"
+    /// Mantém os endereços guardados num aviso silencioso da Central de Notificações.
+    static let pinnedNotice = "pinnedNotice"
+    // Limites do motorista (relatório de 16/12/2026). 0 ou lista vazia = desligado. Tarifa e valor por km nascem ligados.
+    static let maxPickupKm = "limit.pickupKm"
+    static let maxPickupMinutes = "limit.pickupMinutes"
+    static let minFare = "limit.fare"
+    static let minPerKm = "limit.perKm"
+    static let minPassengerRating = "limit.rating"
+    static let avoidedBairros = "limit.avoidedBairros"
+    static let preferredBairros = "limit.preferredBairros"
+    /// R$/km e bairro do destino no detalhe do aviso. Desligado até o Yan preferir.
+    static let decisionFirstNotice = "decisionFirstNotice"
 }
 
 enum SettingsStore {
     static func register() {
         UserDefaults.standard.register(defaults: [
             SettingsKeys.costPerKm: 0.40,
-            SettingsKeys.minRevenuePerKm: 1.20,
+            // Igual ao mínimo por km abaixo. Com 1,20 a meta nascia sem efeito na oferta (30/12).
+            SettingsKeys.minRevenuePerKm: 1.50,
             SettingsKeys.minRevenuePerHour: 25.0,
+            // Pedido do Yan em 23/12: abaixo de R$ 10 ou de R$ 1,50 por km é NÃO VALE.
+            SettingsKeys.minFare: 10.0,
+            SettingsKeys.minPerKm: 1.50,
             SettingsKeys.soundEnabled: true,
-            SettingsKeys.notifyOnlyGreenYellow: false,
             // Endereço é dado do passageiro. Padrão conservador: 24 h. 0 = guardar sempre.
             SettingsKeys.addressRetentionHours: 24.0,
             // Pedido do Yan em 07/12: alerta de área de risco ligado por padrão.
@@ -43,6 +63,9 @@ enum SettingsStore {
             SettingsKeys.ignoredRiskZones: ["Humaitá"],
             SettingsKeys.ocrContrastBoost: false,
             SettingsKeys.ocrPreferBackground: false,
+            SettingsKeys.showWaze: false,
+            SettingsKeys.followRide: true,
+            SettingsKeys.pinnedNotice: true,
         ])
     }
 
@@ -64,14 +87,24 @@ enum SettingsStore {
         return CostSettings(
             costPerKm: d.double(forKey: SettingsKeys.costPerKm),
             minRevenuePerKm: d.double(forKey: SettingsKeys.minRevenuePerKm),
-            minRevenuePerHour: d.double(forKey: SettingsKeys.minRevenuePerHour)
+            minRevenuePerHour: d.double(forKey: SettingsKeys.minRevenuePerHour),
+            minProfitPerHour: d.double(forKey: SettingsKeys.minProfitPerHour),
+            limits: DriverLimits(
+                maxPickupKm: d.double(forKey: SettingsKeys.maxPickupKm),
+                maxPickupMinutes: d.double(forKey: SettingsKeys.maxPickupMinutes),
+                minFare: d.double(forKey: SettingsKeys.minFare),
+                minPerKm: d.double(forKey: SettingsKeys.minPerKm),
+                minPassengerRating: d.double(forKey: SettingsKeys.minPassengerRating),
+                avoidedBairros: d.stringArray(forKey: SettingsKeys.avoidedBairros) ?? [],
+                preferredBairros: d.stringArray(forKey: SettingsKeys.preferredBairros) ?? [])
         )
     }
 
     static var soundEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.soundEnabled) }
     static var riskAlertEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.riskAlertEnabled) }
     static var routeCheckEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.routeCheckEnabled) }
-    static var notifyOnlyGreenYellow: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.notifyOnlyGreenYellow) }
+    static var followRide: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.followRide) }
+    static var pinnedNotice: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.pinnedNotice) }
     static var ocrContrastBoost: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrContrastBoost) }
     static var ocrPreferBackground: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.ocrPreferBackground) }
 }

@@ -10,14 +10,13 @@ enum CaptureFailure {
         case start = "iniciar"          // a subida pelo seletor não subiu
     }
 
-    /// `SCStreamError.Code.userStopped`: a pessoa encerrou a captura pelo controle do sistema.
+    /// `SCStreamError.Code.userStopped`: a pessoa encerrou pelo controle do sistema, ou a tela apagou ou bloqueou.
     static let userStoppedCode = -3817
 
     private static func isStreamError(_ domain: String) -> Bool { domain.contains("SCStreamError") }
 
     /// Encerrar pelo sistema é pedido de parar: abrir o app depois não religa a captura sozinho.
-    /// As tentativas antigas (3 s depois da queda e no desbloqueio) seguem iguais até a telemetria mostrar
-    /// qual código o bloqueio de tela devolve: se for este mesmo, cortá-las mataria o religamento.
+    /// O pedido cancela inclusive a tentativa dos 3 s e a do desbloqueio.
     static func isUserStop(domain: String, code: Int) -> Bool {
         isStreamError(domain) && code == userStoppedCode
     }

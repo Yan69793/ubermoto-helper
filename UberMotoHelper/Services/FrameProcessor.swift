@@ -8,8 +8,9 @@ import Foundation
 /// 2. OCR se a tela mudou (assinatura de luminância numa grade 24x48) OU se passou `forceInterval`
 ///    desde o último OCR (pega cartão novo com o mesmo layout, em que só os dígitos mudam);
 /// 3. intervalo mínimo de 1,5 s entre OCRs e um OCR por vez. Frame que chega na janela fechada fica
-///    guardado como pendente e é processado quando a janela abre, para o último estado da tela não se perder;
-/// 4. a mesma oferta (mesma tarifa e km) não é entregue de novo por 60 s.
+///    guardado como pendente e é processado quando a janela abre, para o último estado da tela não se perder.
+///    O quadro quase igual ao último lido também espera, até a vez do forçado, em vez de sumir;
+/// 4. a mesma oferta (mesma tarifa e km) não é entregue de novo por 60 s, a não ser que saia da tela e volte.
 final class FrameProcessor: @unchecked Sendable {
 
     struct Output: Sendable {
@@ -17,9 +18,24 @@ final class FrameProcessor: @unchecked Sendable {
         let rawText: String
         /// Sessão em que a oferta foi lida. nil = teste manual, sem captura.
         var epoch: Int? = nil
+        /// Oferta já avisada que voltou, com o botão "Aceitar" ou depois de sair da tela. Avisa de novo, mas é a mesma.
+        var isReoffer = false
+    }
+
+    /// Leitura precisa da sessão em curso, com ou sem oferta. Só quem acompanha a corrida usa.
+    struct Screen: Sendable {
+        let navigation: NavigationReading?
+        /// Cartão "Viagem encontrada" com "Iniciar navegação".
+        let acceptedOffer: ParsedOffer?
+        let phrases: Set<String>
+        let at: Date
+        var epoch: Int? = nil
+        /// Pedidos da lista da Lalamove, só os lidos por inteiro.
+        var lalamoveCards: [LalamoveParser.Card] = []
     }
 
     var onOffer: (@Sendable (Output) -> Void)?
+    var onScreen: (@Sendable (Screen) -> Void)?
     var onDebugText: (@Sendable (String) -> Void)?
     /// Telemetria (pesquisa de 10/12/2026). Só observa: nenhuma regra abaixo depende dela.
     var onMetric: (@Sendable (CaptureEvent) -> Void)?
@@ -38,7 +54,16 @@ final class FrameProcessor: @unchecked Sendable {
     /// Teste: chamado quando um `runOCR` termina tudo, inclusive a limpeza. Em produção fica nil.
     var onRunFinished: (@Sendable () -> Void)?
 
-    private let queue = DispatchQueue(label: "ubermoto.ocr", qos: .utility)
+    private let queue: DispatchQueue
+    private let timers: DispatchQueue
+
+    /// O app usa `.utility`, para não disputar processador com o Uber. Só os testes sobem a prioridade: na máquina
+    /// carregada do CI a fila de baixa prioridade já ficou mais de 30 s sem rodar (15/12/2026).
+    init(qos: DispatchQoS.QoSClass = .utility) {
+        queue = DispatchQueue(label: "ubermoto.ocr", qos: DispatchQoS(qosClass: qos, relativePriority: 0))
+        timers = DispatchQueue.global(qos: qos)
+    }
+
     private let lock = NSLock()
     // Tudo abaixo só é lido ou escrito com `lock`.
     private var busy = false
@@ -50,6 +75,8 @@ final class FrameProcessor: @unchecked Sendable {
     private var pendingAt = Date.distantPast
     /// O pendente é um quadro que o modo preciso ainda não leu (saiu em sombra ou foi adiado).
     private var pendingIsRetry = false
+    /// O pendente mudou pouco e só deve ser lido quando o forçado venceria.
+    private var pendingIsHeld = false
     private var stuckCheckScheduled = false
     /// A verificação por relógio venceu com o app na frente (não alerta pausado). Ao voltar para o Uber,
     /// confere de novo, senão um episódio em curso ficaria sem aviso com a tela parada. O reset desarma.
@@ -60,8 +87,12 @@ final class FrameProcessor: @unchecked Sendable {
     /// Quadro mais novo que já virou aviso. Leitura de quadro mais velho (atrasada ou relida) não avisa,
     /// senão o cartão da tela voltaria para uma oferta que já foi embora.
     private var newestDeliveredFrameAt = Date.distantPast
+    private var newestScreenAt = Date.distantPast
     private var flushScheduled = false
-    private var recentOffers: [String: Date] = [:]
+    private var flushDue = Date.distantFuture
+    /// Só o despertar mais novo vale: quadro com pressa não espera o de um quadro sem pressa.
+    private var flushToken = 0
+    private var recentOffers = RecentOffers()
     /// Consenso 2 de 3 em sombra: só mede, não decide se a oferta é avisada.
     private var consensus = OfferConsensus()
     private var formatReported = false
@@ -70,7 +101,6 @@ final class FrameProcessor: @unchecked Sendable {
     var minInterval: TimeInterval = 1.5          // `var` só para teste
     var forceInterval: TimeInterval = 4.0
     let changeThreshold: Double = 6.0    // diferença média de luminância (0-255) para considerar "mudou"
-    let dedupeWindow: TimeInterval = 60
     /// Leitura precisa que estourou o prazo e voltou depois ainda é aproveitada até esta idade do quadro.
     /// Depois disso o cartão já saiu da tela e o aviso só confundiria. `var` só para teste.
     var lateResultMaxAge: TimeInterval = 30
@@ -85,7 +115,7 @@ final class FrameProcessor: @unchecked Sendable {
     func setPaused(_ value: Bool) {
         let recheck: Bool = lock.withLock {
             paused = value
-            if value { pending = nil; pendingIsRetry = false }
+            if value { clearPendingLocked() }
             guard !value, stuckCheckDeferred else { return false }
             stuckCheckDeferred = false
             return true
@@ -107,35 +137,45 @@ final class FrameProcessor: @unchecked Sendable {
 
         let changed = Self.meanDiff(signature, lastSignature) >= changeThreshold
         let forced = now.timeIntervalSince(lastOCR) >= forceInterval
-        guard changed || forced else { return }
+        guard changed || forced else {
+            // Dígito trocado no mesmo layout pode não chegar ao limiar. Se nenhum outro quadro vier, este é o último
+            // estado da tela. Não toma o lugar de quadro que mudou nem do que espera o modo preciso.
+            guard pending == nil || pendingIsHeld else { return }
+            pending = keepable(pixelBuffer)
+            pendingSignature = signature
+            pendingAt = now
+            pendingIsHeld = true
+            scheduleFlushLocked(after: max(0.1, forceInterval - now.timeIntervalSince(lastOCR)))
+            return
+        }
 
         if busy || now.timeIntervalSince(lastOCR) < minInterval {
-            pending = pixelBuffer                 // guarda só o mais recente; o SCStream recicla os outros
+            pending = keepable(pixelBuffer)       // guarda só o mais recente
             pendingSignature = signature
             pendingAt = now
             pendingIsRetry = false
+            pendingIsHeld = false
             scheduleFlushLocked(after: max(0.1, minInterval - now.timeIntervalSince(lastOCR)))
             return
         }
         // Quadro novo lido na hora: um quadro antigo em espera perde o sentido (a tela mudou).
-        pending = nil
-        pendingIsRetry = false
-        startLocked(pixelBuffer, signature: signature, at: now, frameAt: now)
+        clearPendingLocked()
+        startLocked(keepable(pixelBuffer), signature: signature, at: now, frameAt: now)
     }
 
     func reset() {
         lock.withLock {
             lastSignature = []
-            recentOffers = [:]
+            recentOffers = RecentOffers()
             lastOCR = .distantPast
-            pending = nil
-            pendingIsRetry = false
+            clearPendingLocked()
             consensus = OfferConsensus()
             formatReported = false
             stuckReported = false
             stuckCheckScheduled = false      // timer de outra sessão não mexe nesta flag (ver armStuckCheck)
             stuckCheckDeferred = false
             newestDeliveredFrameAt = .distantPast
+            newestScreenAt = .distantPast
             epoch &+= 1
         }
     }
@@ -151,16 +191,27 @@ final class FrameProcessor: @unchecked Sendable {
         queue.async { [weak self] in self?.runOCR(pixelBuffer, signature: signature, frameAt: frameAt, epoch: epoch) }
     }
 
-    private func scheduleFlushLocked(after delay: TimeInterval) {
-        guard !flushScheduled else { return }
-        flushScheduled = true
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.flush() }
+    private func clearPendingLocked() {
+        pending = nil
+        pendingIsRetry = false
+        pendingIsHeld = false
     }
 
-    private func flush() {
+    private func scheduleFlushLocked(after delay: TimeInterval) {
+        let due = Date().addingTimeInterval(delay)
+        guard !flushScheduled || due < flushDue.addingTimeInterval(-0.01) else { return }
+        flushScheduled = true
+        flushDue = due
+        flushToken &+= 1
+        let token = flushToken
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.flush(token) }
+    }
+
+    private func flush(_ token: Int) {
         var dropped = false
         var waiting = false
         lock.withLock {
+            guard token == flushToken else { return }
             flushScheduled = false
             guard !paused, let buffer = pending else { return }
             let now = Date()
@@ -168,8 +219,7 @@ final class FrameProcessor: @unchecked Sendable {
                 // Quadro que o modo preciso ainda não leu. Espera ele voltar, sem reler pelo rápido,
                 // e desiste quando o quadro fica velho demais para o aviso servir.
                 if now.timeIntervalSince(pendingAt) > lateResultMaxAge {
-                    pending = nil
-                    pendingIsRetry = false
+                    clearPendingLocked()
                     dropped = true
                     return
                 }
@@ -179,12 +229,12 @@ final class FrameProcessor: @unchecked Sendable {
                     return
                 }
             }
-            if busy || now.timeIntervalSince(lastOCR) < minInterval {
-                scheduleFlushLocked(after: max(0.1, minInterval - now.timeIntervalSince(lastOCR)))
+            let interval = pendingIsHeld ? forceInterval : minInterval
+            if busy || now.timeIntervalSince(lastOCR) < interval {
+                scheduleFlushLocked(after: max(0.1, interval - now.timeIntervalSince(lastOCR)))
                 return
             }
-            pending = nil
-            pendingIsRetry = false
+            clearPendingLocked()
             startLocked(buffer, signature: pendingSignature, at: now, frameAt: pendingAt)
         }
         if dropped { onMetric?(.ocrFallback("quadro em espera descartado por idade")) }
@@ -206,7 +256,10 @@ final class FrameProcessor: @unchecked Sendable {
                     pendingAt = frameAt
                     pendingIsRetry = true
                 }
-                if pending != nil { scheduleFlushLocked(after: pendingIsRetry ? retryInterval : minInterval) }
+                if pending != nil {
+                    let held = max(0.1, forceInterval - Date().timeIntervalSince(lastOCR))
+                    scheduleFlushLocked(after: pendingIsHeld ? held : pendingIsRetry ? retryInterval : minInterval)
+                }
             }
             if retry { scheduleStuckCheck(epoch: epoch) }
             onRunFinished?()
@@ -224,6 +277,7 @@ final class FrameProcessor: @unchecked Sendable {
         } catch {
             guard isLive(epoch) else { return }
             onMetric?(.ocrFailure)
+            onMetric?(.ocrError(OCRService.errorLabel(error)))
             reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
             scheduleStuckCheck(epoch: epoch)
             return
@@ -236,6 +290,7 @@ final class FrameProcessor: @unchecked Sendable {
         reportStuck(stuckFor: degradedSeconds(), epoch: epoch)
         if let fallback = reading.fallback {
             onMetric?(.ocrFallback(fallback.rawValue))
+            if let detail = reading.fallbackDetail { onMetric?(.ocrError(detail)) }
             switch fallback {
             case .accurateStuck: retry = true
             case .timeout: scheduleStuckCheck(epoch: epoch)   // o preciso deste quadro ficou em voo: vigiar sem depender de quadro novo
@@ -277,7 +332,7 @@ final class FrameProcessor: @unchecked Sendable {
     }
 
     private func armStuckCheck(after delay: TimeInterval, epoch: Int) {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+        timers.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             let stuckFor = self.degradedSeconds()
             // Sessão, pausa, alerta, adiamento e flag decididos num bloco só: uma pausa ou volta entre
@@ -333,8 +388,10 @@ final class FrameProcessor: @unchecked Sendable {
     /// compartilhado (consenso e deduplicação) é tocado só com `lock`.
     /// `epoch` nil = não confere (teste). Com valor, leitura de sessão encerrada ou com o app pausado não
     /// entra no consenso nem avisa, conferido no mesmo bloco que decide (o Parar pode chegar a qualquer hora).
-    func process(_ reading: OCRService.Reading, frameAt: Date, epoch: Int? = nil) {
-        let lines = reading.lines
+    func process(_ reading: OCRService.Reading, frameAt: Date, epoch: Int? = nil, now: Date = Date()) {
+        if let seconds = reading.visionSeconds { onMetric?(.ocrDuration(seconds: seconds, level: reading.level.rawValue)) }
+        let (lines, replaced) = Homoglyphs.fold(reading.lines)
+        if replaced > 0 { onMetric?(.homoglyphs(replaced)) }
         let text = lines.joined(separator: "\n")
         // O parser já descarta linhas do próprio app (banner de notificação). Ver OfferParser.isOwnLine.
         var rejection: String?
@@ -342,7 +399,22 @@ final class FrameProcessor: @unchecked Sendable {
         let fast = reading.level == .fast
         let prefix = fast ? "[modo rápido, só medido, não avisa]\n" : ""
         onDebugText?(prefix + (rejection.map { "[descartado: \($0)]\n" + text } ?? text))
-        guard let offer = parsed else { onMetric?(.rejection(rejection)); return }
+        // Antes da deduplicação: o cartão de aceite repete tarifa e distância da oferta já avisada.
+        let newest = !fast && isCurrentAndNewest(frameAt, epoch: epoch)
+        let accepted = NavigationParser.isAcceptedCard(lines)
+        if newest {
+            var screen = Screen(navigation: NavigationParser.read(lines),
+                                acceptedOffer: accepted ? parsed : nil,
+                                phrases: ScreenVocabulary.phrases(in: lines), at: frameAt, epoch: epoch)
+            if case .list(let cards)? = LalamoveParser.read(lines) { screen.lalamoveCards = cards }
+            if screen.navigation != nil || screen.acceptedOffer != nil || !screen.phrases.isEmpty
+                || !screen.lalamoveCards.isEmpty { onScreen?(screen) }
+        }
+        guard let offer = parsed else {
+            if newest { lock.withLock { if isLiveLocked(epoch) { recentOffers.missed(lines: lines) } } }
+            onMetric?(.rejection(rejection))
+            return
+        }
         // Leitura do modo rápido fica em sombra: ele troca 1 por 7 e vírgula, e número errado no aviso é
         // pior que aviso atrasado (AGENTS.md: não inventar tempo nem distância). Não entra no consenso nem
         // na deduplicação. O aviso vem do modo preciso: na releitura seguinte ou, se ele só estourou o
@@ -356,26 +428,43 @@ final class FrameProcessor: @unchecked Sendable {
         onMetric?(.consensus(outcome))
         // Quadro mais velho que uma oferta já avisada (leitura atrasada ou relida) não avisa. Conferir,
         // deduplicar e marcar num bloco só, porque esta função roda em duas filas ao mesmo tempo.
-        enum Verdict { case dead, stale, repeated, deliver }
+        enum Verdict { case dead, stale, repeated, reoffer(String), deliver }
+        let button = offer.isLalamove ? nil : OfferParser.uberButton(in: lines)
         let verdict: Verdict = lock.withLock {
             if !isLiveLocked(epoch) { return .dead }
             if frameAt < newestDeliveredFrameAt { return .stale }
-            let now = Date()
-            recentOffers = recentOffers.filter { now.timeIntervalSince($0.value) < dedupeWindow }
-            if recentOffers[offer.signature] != nil { return .repeated }
-            recentOffers[offer.signature] = now
-            newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
-            return .deliver
+            let seen = recentOffers.observe(offer, lines: lines, button: button,
+                                             accepted: NavigationParser.mentionsAccepted(lines), counts: newest, at: now)
+            if seen != .repeated { newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt) }
+            switch seen {
+            case .deliver: return .deliver
+            case .repeated: return .repeated
+            case .turnedIntoAccept: return .reoffer("mesma oferta com Aceitar, avisada de novo")
+            case .returned: return .reoffer("mesma oferta voltou depois de sair da tela, avisada de novo")
+            }
         }
         switch verdict {
         case .dead: return
         case .stale: onMetric?(.ocrFallback("oferta de quadro anterior a outra já avisada")); return
         case .repeated: onMetric?(.offerRepeated); return
+        case .reoffer(let why):
+            onOffer?(Output(offer: offer, rawText: text, epoch: epoch, isReoffer: true))
+            onMetric?(.ride(why))
+            return
         case .deliver: break
         }
         onOffer?(Output(offer: offer, rawText: text, epoch: epoch))
         onMetric?(.offerDelivered(latency: Date().timeIntervalSince(frameAt),
                                   minNumberConfidence: reading.minNumberConfidence))
+    }
+
+    /// Leitura atrasada não pode contar a corrida de trás para frente.
+    private func isCurrentAndNewest(_ frameAt: Date, epoch: Int?) -> Bool {
+        lock.withLock {
+            guard isLiveLocked(epoch), frameAt >= newestScreenAt else { return false }
+            newestScreenAt = frameAt
+            return true
+        }
     }
 
     /// Avisa uma vez quando o leitor está degradado há mais de `stuckAlertAfter`. Rearma quando volta.
@@ -396,6 +485,54 @@ final class FrameProcessor: @unchecked Sendable {
     private func announceStuck() {
         onMetric?(.ocrFallback("leitor travado, motorista avisado"))
         onOCRStuck?()
+    }
+
+    // MARK: - Cópia do quadro
+
+    /// O SCStream reaproveita poucos buffers (a documentação do macOS fala em três por padrão, a do iOS não diz).
+    /// Quadro em espera ou em leitura fica conosco por segundos, então guardamos uma cópia e devolvemos o dele na hora.
+    /// São no máximo dois por segundo. Se a cópia falhar, usa o original, porque ler vale mais que poupar buffer, e conta
+    /// no diagnóstico.
+    private func keepable(_ source: CVPixelBuffer) -> CVPixelBuffer {
+        if let copy = Self.ownCopy(source) { return copy }
+        onMetric?(.ocrFallback("cópia do quadro falhou"))
+        return source
+    }
+
+    static func ownCopy(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        var made: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        CVPixelBufferCreate(kCFAllocatorDefault, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
+                            CVPixelBufferGetPixelFormatType(source), attributes, &made)
+        guard let copy = made, CVPixelBufferGetPlaneCount(copy) == CVPixelBufferGetPlaneCount(source) else { return nil }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(copy, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(copy, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        func rows(_ from: UnsafeMutableRawPointer?, _ fromStride: Int, _ to: UnsafeMutableRawPointer?, _ toStride: Int,
+                  _ count: Int) -> Bool {
+            guard let from, let to else { return false }
+            let bytes = min(fromStride, toStride)
+            for row in 0..<count { memcpy(to + row * toStride, from + row * fromStride, bytes) }
+            return true
+        }
+        if CVPixelBufferIsPlanar(source) {
+            for plane in 0..<CVPixelBufferGetPlaneCount(source) {
+                guard CVPixelBufferGetHeightOfPlane(copy, plane) == CVPixelBufferGetHeightOfPlane(source, plane),
+                      CVPixelBufferGetWidthOfPlane(copy, plane) == CVPixelBufferGetWidthOfPlane(source, plane),
+                      rows(CVPixelBufferGetBaseAddressOfPlane(source, plane), CVPixelBufferGetBytesPerRowOfPlane(source, plane),
+                           CVPixelBufferGetBaseAddressOfPlane(copy, plane), CVPixelBufferGetBytesPerRowOfPlane(copy, plane),
+                           CVPixelBufferGetHeightOfPlane(source, plane)) else { return nil }
+            }
+        } else {
+            guard rows(CVPixelBufferGetBaseAddress(source), CVPixelBufferGetBytesPerRow(source),
+                       CVPixelBufferGetBaseAddress(copy), CVPixelBufferGetBytesPerRow(copy),
+                       CVPixelBufferGetHeight(source)) else { return nil }
+        }
+        CVBufferPropagateAttachments(source, copy)          // matriz de cor do YUV
+        return copy
     }
 
     // MARK: - Detecção de mudança

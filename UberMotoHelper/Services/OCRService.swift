@@ -45,12 +45,22 @@ enum OCRService {
 
     struct Reading: Sendable {
         let lines: [String]
-        /// Menor confiança do Vision entre as linhas que têm algarismo (0 a 1). nil se nenhuma tem.
-        /// Inclui linhas fora do cartão (relógio, nota do passageiro), então é só um indicador.
+        /// Menor confiança do Vision entre as linhas com tarifa, distância ou minutos (0 a 1). nil se nenhuma tem.
+        /// Até 16/12/2026 contava toda linha com algarismo (relógio, nota), e quase tudo caía em "abaixo de 50".
         let minNumberConfidence: Double?
         var level: Level = .accurate
         /// nil = leitura veio do `.accurate` na primeira tentativa.
         var fallback: Fallback?
+        /// Domínio e código do erro que levou à reserva. nil = não houve erro.
+        var fallbackDetail: String?
+        /// Quanto o Vision levou neste pedido, sem a espera por vaga. nil = leitura de teste.
+        var visionSeconds: Double?
+    }
+
+    static func errorLabel(_ error: Error) -> String {
+        if let known = error as? OCRError { return known == .timeout ? "prazo" : "aquecimento" }
+        let failure = error as NSError
+        return MapLookupOutcome.label(domain: failure.domain, code: failure.code)
     }
 
     struct Options: Sendable {
@@ -82,7 +92,8 @@ enum OCRService {
 
     private static let slots = DispatchSemaphore(value: maxConcurrent)
     private static let visionQueue = DispatchQueue(label: "ubermoto.vision", qos: .utility, attributes: .concurrent)
-    private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+    /// Na CPU de propósito: o OCR roda com o app em segundo plano, onde o iOS recusa trabalho de GPU.
+    private static let ciContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
 
     // Tudo abaixo só é lido ou escrito com `stateLock`.
     private static let stateLock = NSLock()
@@ -105,6 +116,7 @@ enum OCRService {
                      onLateAccurate: (@Sendable (Reading) -> Void)? = nil) throws -> Reading {
         guard waitForWarmUp(timeout: options.timeout) else { throw OCRError.warmingUp }
         let reason: Fallback
+        var detail: String?
         if stateLock.withLock({ stuckAccurate > 0 }) {
             reason = .accurateStuck
         } else {
@@ -116,10 +128,12 @@ enum OCRService {
                 reason = .timeout
             } catch {
                 reason = .error
+                detail = errorLabel(error)
             }
         }
         var reading = try attempt(pixelBuffer, level: .fast, options: options)
         reading.fallback = reason
+        reading.fallbackDetail = detail
         return reading
     }
 
@@ -199,17 +213,19 @@ enum OCRService {
         } else {
             handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
         }
+        let started = DispatchTime.now()
         try handler.perform([request])
+        let seconds = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
 
         let observations = request.results ?? []
         // Vision usa origem no canto inferior esquerdo: maior Y = mais alto na tela.
         let candidates = observations
             .sorted { $0.boundingBox.midY > $1.boundingBox.midY }
             .compactMap { $0.topCandidates(1).first }
-        let numeric = candidates.filter { $0.string.contains(where: \.isNumber) }
+        let numeric = candidates.filter { OfferParser.carriesOfferNumber($0.string) }
         return Reading(lines: candidates.map(\.string),
                        minNumberConfidence: numeric.map { Double($0.confidence) }.min(),
-                       level: level)
+                       level: level, visionSeconds: seconds)
     }
 
     // MARK: - Aquecimento

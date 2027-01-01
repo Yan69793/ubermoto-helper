@@ -7,6 +7,28 @@ import XCTest
 
 /// Telemetria da captura (pesquisa de 10/12/2026, ideias 1 e 2).
 final class CaptureMetricsTests: XCTestCase {
+    func testMonitoringSkipsSuspensionAndChargingInBatteryRate() throws {
+        var metrics = CaptureMetrics(day: "2026-12-15")
+        metrics.record(.monitoring(seconds: 16, dischargePoints: 10))
+        metrics.record(.monitoring(seconds: 10, dischargePoints: nil))
+        metrics.record(.monitoring(seconds: -1, dischargePoints: 1))
+        for _ in 0..<89 { metrics.record(.monitoring(seconds: 10, dischargePoints: 0)) }
+        XCTAssertNil(metrics.batteryPointsPerHour)
+        metrics.record(.monitoring(seconds: 10, dischargePoints: 3))
+        XCTAssertEqual(metrics.value(.monitoredSeconds), 910)
+        XCTAssertEqual(metrics.value(.batterySeconds), 900)
+        XCTAssertEqual(try XCTUnwrap(metrics.batteryPointsPerHour), 12, accuracy: 0.001)
+    }
+
+    func testLastOfferTimeIgnoresRepetitionAndLateEvent() {
+        var metrics = CaptureMetrics(day: "2026-12-15")
+        XCTAssertEqual(metrics.value(.lastOfferTimestamp), 0)
+        for t in [50.0, 40.0] {
+            metrics.record(.offerDelivered(latency: 1, minNumberConfidence: nil), now: Date(timeIntervalSince1970: t))
+        }
+        metrics.record(.offerRepeated)
+        XCTAssertEqual(metrics.value(.lastOfferTimestamp), 50)
+    }
 
     func testFramesAddUpAndKeepLongestGap() {
         var m = CaptureMetrics(day: "2026-12-10")
@@ -202,12 +224,94 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(CaptureMetrics.self, from: data), m)
     }
 
+    func testReadingTimeThermalAndSaveFailure() throws {
+        var m = CaptureMetrics(day: "2026-12-16")
+        XCTAssertNil(m.averageReadingSeconds)
+        m.record(.ocrDuration(seconds: 0.2, level: "accurate"))
+        m.record(.ocrDuration(seconds: 0.4, level: "fast"))
+        m.record(.ocrDuration(seconds: -1, level: "accurate"))
+        XCTAssertEqual(try XCTUnwrap(m.averageReadingSeconds), 0.3, accuracy: 0.0001)
+        XCTAssertEqual(Set(m.entries(.ocrDuration).map(\.key)), ["preciso ate 0,3 s", "rápido ate 0,6 s"])
+        m.record(.device(seconds: 10, thermal: "quente", lowPower: true))
+        m.record(.device(seconds: 10, thermal: "quente", lowPower: false))
+        m.record(.device(seconds: 500, thermal: "normal", lowPower: true))       // app suspenso não conta
+        XCTAssertEqual(m.entries(.thermal).map(\.key), ["quente"])
+        XCTAssertEqual(m.entries(.thermal).first?.count, 20)
+        XCTAssertEqual(m.value(.lowPowerSeconds), 10)
+        m.record(.homoglyphs(3))
+        m.record(.ocrError("erro com.apple.Vision 9"))
+        m.record(.saveFailure("oferta erro NSCocoaErrorDomain 134030"))
+        XCTAssertEqual(m.value(.homoglyphs), 3)
+        XCTAssertTrue(m.summaryLines.contains { $0.hasPrefix("Falhas ao gravar no histórico: oferta") })
+    }
+
+    func testDropTimesKeepClockAndLabel() throws {
+        var m = CaptureMetrics(day: "2026-12-22")
+        XCTAssertNil(m.dropTimes)
+        let at = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 7, minute: 5, second: 9)))
+        m.record(.captureError(moment: .start, label: "SCStream -3802", background: false), now: at)
+        XCTAssertNil(m.dropTimes)
+        m.record(.captureError(moment: .drop, label: "SCStream -3817 encerrada pelo sistema a pedido", background: true), now: at)
+        XCTAssertEqual(m.dropTimes, ["07:05:09 SCStream -3817 encerrada pelo sistema a pedido (fundo)"])
+        XCTAssertTrue(m.summaryLines.contains("Hora das quedas: 07:05:09 SCStream -3817 encerrada pelo sistema a pedido (fundo)"))
+        XCTAssertEqual(try JSONDecoder().decode(CaptureMetrics.self, from: JSONEncoder().encode(m)), m)
+        for i in 0..<60 { m.record(.captureError(moment: .drop, label: "erro \(i)", background: true), now: at) }
+        XCTAssertEqual(m.dropTimes?.count, CaptureMetrics.maxDropTimes)
+        XCTAssertEqual(m.dropTimes?.last, "07:05:09 erro 59 (fundo)")
+        XCTAssertEqual(m.merging(m).dropTimes?.count, CaptureMetrics.maxDropTimes)
+        let empty = CaptureMetrics(day: "2026-12-22")
+        XCTAssertNil(empty.merging(empty).dropTimes)
+    }
+
+    /// 28/12: quatro quedas encerradas pelo sistema e a tela dizia zero.
+    func testDropCountIncludesTheOnesEndedByTheSystem() {
+        var m = CaptureMetrics(day: "2026-12-28")
+        XCTAssertEqual(m.dropCount, 0)
+        for _ in 0..<4 { m.record(.captureError(moment: .drop, label: "SCStream -3817 encerrada pelo sistema a pedido", background: true)) }
+        XCTAssertEqual(m.value(.streamDrop), 0)
+        XCTAssertEqual(m.dropCount, 4)
+        XCTAssertTrue(m.summaryLines.contains { $0.hasPrefix("Quedas: 4, tentativas 0") })
+        // A queda que o app tenta religar passa pelos dois registros e conta uma vez.
+        m.record(.captureError(moment: .drop, label: "SCStream -3805", background: true))
+        m.record(.streamDrop)
+        XCTAssertEqual(m.dropCount, 5)
+    }
+
+    func testBatteryStepIsCountedOnce() {
+        var lowest: Double?, total = 0.0
+        func read(_ charge: Double?) {
+            let step = CaptureMetrics.discharge(lowest: lowest, charge: charge)
+            lowest = step.lowest
+            total += step.points ?? 0
+        }
+        for charge in [0.50, 0.45, 0.50, 0.45, 0.50, 0.45] { read(charge) }
+        XCTAssertEqual(total, 5, accuracy: 0.001, "oscilar no degrau não é gastar de novo")
+        read(0.40)
+        XCTAssertEqual(total, 10, accuracy: 0.001)
+        read(nil)            // carregador
+        read(0.80)
+        XCTAssertEqual(total, 10, accuracy: 0.001, "depois de carregar começa de novo")
+        read(0.75)
+        XCTAssertEqual(total, 15, accuracy: 0.001)
+    }
+
+    /// Arquivo gravado antes do campo existir tem de continuar legível, senão o dia seria renomeado e zerado.
+    func testDayFileWithoutDropTimesStillDecodes() throws {
+        let old = Data(#"{"day":"2026-12-21","counters":{"streamDrop":2},"maxima":{}}"#.utf8)
+        let m = try JSONDecoder().decode(CaptureMetrics.self, from: old)
+        XCTAssertNil(m.dropTimes)
+        XCTAssertEqual(m.value(.streamDrop), 2)
+    }
+
     /// O resumo aparece na tela que pode entrar na captura: nada nele pode virar tarifa ou distância.
     func testSummaryHasNoFareOrDistance() {
         var m = CaptureMetrics(day: "2026-12-10")
         m.record(.frames(complete: 3, idle: 9, other: 0, longestGapAny: 1, longestGapComplete: 6))
         m.record(.offerDelivered(latency: 2, minNumberConfidence: 0.8))
         m.record(.rejection("menos de duas distâncias abaixo da tarifa"))
+        m.record(.ocrDuration(seconds: 0.2, level: "accurate"))
+        m.record(.device(seconds: 10, thermal: "normal", lowPower: false))
+        m.record(.captureError(moment: .drop, label: "SCStream -3817", background: true))
         for line in m.summaryLines {
             XCTAssertFalse(line.contains("R$"), line)
             XCTAssertNil(line.range(of: #"\d\s*km\b"#, options: .regularExpression), line)

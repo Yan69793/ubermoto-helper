@@ -62,6 +62,49 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertFalse(monitor.lastRiskUnverified)
     }
 
+    /// Destino sem número vai para a consulta que nunca diz "livre". Com número, segue a consulta de sempre.
+    func testLalamoveStreetWithoutNumberUsesApproximateCheck() async {
+        let saved = configure(home: "", risk: true, route: false)
+        defer { restore(saved) }
+        for (lalamove, destination, expected) in [(true, "Rua Exemplo, Bairro, Rio de Janeiro", "rua"),
+                                                  (true, "Rua Exemplo, 10, Bairro, Rio de Janeiro", "porta"),
+                                                  (false, "Rua Exemplo, Bairro, Rio de Janeiro", "porta")] {
+            let asked = expectation(description: "consulta \(expected)")
+            let used = Used()
+            let monitor = MonitorController(dependencies: .init(
+                notifyOffer: { _, _, _ in },
+                assessDestination: { _ in used.items.append("porta"); asked.fulfill(); return nil },
+                assessStreet: { _ in used.items.append("rua"); asked.fulfill(); return nil },
+                clearCaptureStopped: {}))
+            var offer = ParsedOffer(fare: 11.74, pickupKm: 3, tripKm: 6.7)
+            offer.isLalamove = lalamove
+            offer.destinationAddress = destination
+            monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
+            await fulfillment(of: [asked], timeout: 1)
+            XCTAssertEqual(used.items, [expected])
+        }
+    }
+
+    @MainActor private final class Used { var items: [String] = [] }
+
+    func testStreetPointNeverProvesClear() {
+        XCTAssertNil(RiskCheckService.streetLevel(.clear))
+        XCTAssertNil(RiskCheckService.streetLevel(nil))
+        XCTAssertEqual(RiskCheckService.streetLevel(.inside(name: "A", bairro: "B")), .inside(name: "A", bairro: "B"))
+    }
+
+    func testLalamoveListShowsOnMonitorAndClearsOnStop() {
+        let monitor = MonitorController(dependencies: .init(clearCaptureStopped: {}))
+        let card = LalamoveParser.Card(pickupKm: 3, fare: 11.74, pickupBairro: "Botafogo", destinationBairro: "Centro")
+        var screen = FrameProcessor.Screen(navigation: nil, acceptedOffer: nil, phrases: [], at: .now)
+        screen.lalamoveCards = [card]
+        monitor.handleScreen(screen)
+        XCTAssertEqual(monitor.lalamoveCards, [card])
+        XCTAssertNil(monitor.lastAnalysis, "a lista não vira oferta")
+        monitor.stop()
+        XCTAssertTrue(monitor.lalamoveCards.isEmpty)
+    }
+
     /// Oferta que saiu do processador antes do Parar e chega à main depois dele.
     func testOfferFromEndedSessionIsIgnored() {
         var notified = 0
@@ -78,6 +121,36 @@ final class MonitorControllerStopTests: XCTestCase {
         output.epoch = 1
         monitor.handle(output, simulated: true)
         XCTAssertEqual(notified, 1, "oferta da sessão em curso tem de avisar")
+    }
+
+    /// Os dois mínimos valem sem ninguém abrir Ajustes, e o motorista pode desligar.
+    func testMinimumsAreOnByDefault() throws {
+        let keys = [SettingsKeys.minFare, SettingsKeys.minPerKm]
+        let saved = keys.map { ($0, UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[$0]) }
+        defer { saved.forEach { UserDefaults.standard.set($0.1, forKey: $0.0) } }
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        SettingsStore.register()
+        XCTAssertEqual(SettingsStore.current().limits, DriverLimits(minFare: 10, minPerKm: 1.5))
+        // A meta inicial não pode nascer sem efeito, abaixo do mínimo por km (30/12). Lê o valor registrado, não o do aparelho.
+        let initial = UserDefaults.standard.volatileDomain(forName: UserDefaults.registrationDomain)
+        let goal = try XCTUnwrap(initial[SettingsKeys.minRevenuePerKm] as? Double), floor = try XCTUnwrap(initial[SettingsKeys.minPerKm] as? Double)
+        XCTAssertGreaterThanOrEqual(goal, floor)
+        XCTAssertFalse(DriverLimits.goalHasNoEffectOnOffer(goal: goal, minPerKm: floor))
+        keys.forEach { UserDefaults.standard.set(0.0, forKey: $0) }
+        XCTAssertEqual(SettingsStore.current().limits, DriverLimits())
+    }
+
+    /// O ajuste antigo "Não avisar ofertas vermelhas" pode estar ligado no iPhone e não pode mais calar a oferta.
+    func testRedOfferIsAlwaysNotified() {
+        let saved = UserDefaults.standard.object(forKey: "notifyOnlyGreenYellow")
+        UserDefaults.standard.set(true, forKey: "notifyOnlyGreenYellow")
+        defer { UserDefaults.standard.set(saved, forKey: "notifyOnlyGreenYellow") }
+        var verdicts: [Verdict] = []
+        let monitor = MonitorController(dependencies: .init(notifyOffer: { analysis, _, _ in verdicts.append(analysis.verdict) },
+                                                            clearCaptureStopped: {}))
+        let offer = ParsedOffer(fare: 2, pickupKm: 5, tripKm: 5, pickupMin: 15, tripMin: 15)
+        monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
+        XCTAssertEqual(verdicts, [.red])
     }
 
     func testRouteFinishedAfterStopDoesNotNotify() async {
@@ -114,13 +187,11 @@ final class MonitorControllerStopTests: XCTestCase {
         XCTAssertEqual(monitor.routeStatus, .unverified)
     }
 
-    func testReturnFinishedAfterStopDoesNotNotify() async {
+    func testReturnFinishedAfterStopIsNotShown() async {
         let saved = configure(home: "Casa Teste", risk: false, route: false)
         defer { restore(saved) }
         let gate = AsyncGate()
         let started = expectation(description: "consulta de volta iniciada")
-        let unexpected = expectation(description: "nenhum aviso de volta depois de Parar")
-        unexpected.isInverted = true
         let dependencies = MonitorController.Dependencies(
             notifyOffer: { _, _, _ in },
             drive: { _, _ in
@@ -128,7 +199,6 @@ final class MonitorControllerStopTests: XCTestCase {
                 await gate.wait()
                 return RiskCheckService.Drive(km: 4.2, minutes: 12)
             },
-            notifyReturn: { _, _ in unexpected.fulfill() },
             clearCaptureStopped: {}
         )
         let monitor = MonitorController(dependencies: dependencies)
@@ -139,9 +209,31 @@ final class MonitorControllerStopTests: XCTestCase {
 
         monitor.stop()
         await gate.open()
-        await fulfillment(of: [unexpected], timeout: 0.2)
+        try? await Task.sleep(for: .milliseconds(200))
 
         XCTAssertEqual(monitor.returnStatus, .unverified)
+    }
+
+    /// A volta vazia fica só no cartão. A oferta tem um aviso, com a cor dela, mesmo quando a volta não compensa.
+    func testReturnStaysOnTheCardAndTheOfferHasOneNotice() async {
+        let saved = configure(home: "Casa Teste", risk: false, route: false)
+        defer { restore(saved) }
+        let cases: [(fare: Double, km: Double, minutes: Double, offer: Verdict, withReturn: Verdict)] = [
+            (10, 0.5, 1, .green, .green), (10, 20, 40, .green, .red), (2, 0.5, 1, .red, .red)]
+        for item in cases {
+            var notices: [Verdict] = []
+            let monitor = MonitorController(dependencies: .init(
+                notifyOffer: { analysis, _, _ in notices.append(analysis.verdict) },
+                drive: { _, _ in RiskCheckService.Drive(km: item.km, minutes: item.minutes) },
+                clearCaptureStopped: {}))
+            var offer = ParsedOffer(fare: item.fare, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12)
+            offer.destinationAddress = "Destino Teste"
+            monitor.handle(.init(offer: offer, rawText: "teste"), simulated: true)
+            for _ in 0..<100 where monitor.returnStatus == .checking { try? await Task.sleep(for: .milliseconds(20)) }
+            guard case .done(let trip) = monitor.returnStatus else { XCTFail("volta não calculada, \(item)"); continue }
+            XCTAssertEqual(trip.verdict, item.withReturn, "\(item)")
+            XCTAssertEqual(notices, [item.offer], "\(item)")
+        }
     }
 
     private static func output(pickup: String?, destination: String?) -> FrameProcessor.Output {
@@ -175,7 +267,7 @@ final class MonitorControllerStopTests: XCTestCase {
 }
 
 /// Portão que também funciona se for aberto entre o início da espera e o registro da continuação.
-private actor AsyncGate {
+actor AsyncGate {
     private var opened = false
     private var continuation: CheckedContinuation<Void, Never>?
 

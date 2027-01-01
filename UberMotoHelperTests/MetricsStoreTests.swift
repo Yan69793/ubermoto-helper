@@ -20,6 +20,16 @@ final class MetricsStoreTests: XCTestCase {
         try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
     }
 
+    func testDropSurvivesImmediateTerminationWithoutFlush() {
+        let store = MetricsStore(directory: directory)
+        store.record(.ocrRun)
+        store.record(.streamDrop)
+        store.record(.resumeAttempt)
+        let restored = MetricsStore(directory: directory).today()
+        XCTAssertEqual(restored.value(.streamDrop), 1)
+        XCTAssertEqual(restored.value(.resumeAttempt), 1)
+    }
+
     /// Meio-dia UTC: cai no mesmo dia em qualquer fuso de até 11 h.
     private func noon(_ day: Int) -> Date {
         var c = DateComponents(); c.year = 2026; c.month = 11; c.day = day; c.hour = 12

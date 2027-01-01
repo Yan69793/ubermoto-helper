@@ -21,6 +21,11 @@ final class OfferRecord {
     // Opcionais novos: o SwiftData migra sozinho registros antigos (ficam nil).
     var pickupAddress: String?
     var destinationAddress: String?
+    /// Bairro da busca e do destino, lidos junto com o endereço. Nos registros de antes, ao apagar o endereço.
+    /// Ficam depois da limpeza: bairro não identifica o passageiro
+    /// (mesma regra do `TripRecord`), e sem ele não dá para medir quanto vale terminar em cada região.
+    var pickupBairro: String?
+    var destinationBairro: String?
     var pickupUnknown: Bool?     // true = cartão só com distância total (99 Entrega)
     /// true = o motorista marcou que aceitou (botão "Aceitei" na notificação, no cartão ou no histórico).
     /// nil = só passou pela tela. Registro de antes de 07/12 fica nil e não entra nas contas de "Aceitas".
@@ -30,6 +35,9 @@ final class OfferRecord {
     /// Conferência manual da leitura (pesquisa de 10/12/2026): "certa", "errada" ou nil (não conferida).
     /// É a verdade de campo para medir quantas ofertas o OCR leu errado.
     var readingLabel: String?
+    /// "Est. de R$ x/km" impresso pela própria Uber. nil = não lido, ou registro de antes do campo.
+    /// Fica depois da limpeza do texto: serve para medir se a cor do app diz algo que o cartão já não diz.
+    var platformPerKm: Double?
 
     // Alerta de área de risco (fases 1 e 2). Nome de comunidade é dado público do IPP, não do passageiro,
     // então estes campos não entram na limpeza de endereços. Opcionais: registro antigo fica nil.
@@ -58,7 +66,10 @@ final class OfferRecord {
         self.rawText = rawText
         pickupAddress = a.offer.pickupAddress
         destinationAddress = a.offer.destinationAddress
+        pickupBairro = Self.officialBairro(in: a.offer.pickupAddress)
+        destinationBairro = Self.officialBairro(in: a.offer.destinationAddress)
         pickupUnknown = a.offer.pickupUnknown ? true : nil
+        platformPerKm = a.offer.platformPerKm
         uid = UUID()
     }
 
@@ -99,6 +110,11 @@ final class OfferRecord {
             routeLevel = "unverified"; routeZones = nil; routeAltClear = nil
             routeNotes = nil
         case .done(let a):
+            if a.approximate {
+                routeLevel = "unverified"; routeZones = nil; routeAltClear = nil
+                routeNotes = "Endereço de embarque sem confirmação."
+                return
+            }
             let hits = a.primary.hits
             switch a.state {
             case .clear: routeLevel = "clear"
@@ -166,14 +182,14 @@ final class OfferRecord {
     static func saveRisk(_ risk: RiskAssessment?, uid: UUID, in context: ModelContext) {
         guard let r = record(uid: uid, in: context) else { return }
         r.setRisk(risk)
-        try? context.save()
+        context.saveReporting("risco da oferta")
     }
 
     @MainActor
     static func saveRoute(_ status: MonitorController.RouteStatus, uid: UUID, in context: ModelContext) {
         guard let r = record(uid: uid, in: context) else { return }
         r.setRoute(status)
-        try? context.save()
+        context.saveReporting("trajeto da oferta")
     }
 
     /// Resumo do histórico. Função pura para teste: a view só escolhe quais registros entram.
@@ -207,7 +223,7 @@ final class OfferRecord {
         d.fetchLimit = 1
         guard let record = try? context.fetch(d).first else { return false }
         record.accepted = value ? true : nil
-        try? context.save()
+        context.saveReporting("aceite")
         return true
     }
 
@@ -219,8 +235,20 @@ final class OfferRecord {
         return d
     }
 
+    /// Só nome que está na lista da Prefeitura. Isto fica guardado sem prazo, e o pedaço antes da cidade às vezes é
+    /// rua, nome de pessoa ou a cidade repetida.
+    private static func officialBairro(in address: String?) -> String? {
+        RideTiming.bairro(in: address).flatMap(DriverLimits.officialBairro)
+    }
+
+    /// Para o endereço que chegou depois do registro e para o registro de antes do campo existir. Não troca o que já tem.
+    func fillBairros() {
+        pickupBairro = pickupBairro ?? Self.officialBairro(in: pickupAddress)
+        destinationBairro = destinationBairro ?? Self.officialBairro(in: destinationAddress)
+    }
+
     /// Apaga endereços e texto bruto (que também contém endereço) de ofertas mais velhas que `hours`.
-    /// Mantém tarifa, km e cálculo. `hours <= 0` = guardar sempre.
+    /// Mantém tarifa, km, cálculo e só o bairro. `hours <= 0` = guardar sempre.
     @MainActor
     @discardableResult
     static func purgeAddresses(olderThan hours: Double, in context: ModelContext, now: Date = .now) -> [UUID] {
@@ -231,13 +259,14 @@ final class OfferRecord {
         var purged: [UUID] = []
         var changed = false
         for r in records where r.pickupAddress != nil || r.destinationAddress != nil || !r.rawText.isEmpty {
+            r.fillBairros()
             r.pickupAddress = nil
             r.destinationAddress = nil
             r.rawText = ""
             changed = true
             if let uid = r.uid { purged.append(uid) }
         }
-        if changed { try? context.save() }
+        if changed { context.saveReporting("limpeza de endereços") }
         return purged
     }
 }

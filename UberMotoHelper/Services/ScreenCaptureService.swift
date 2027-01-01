@@ -29,7 +29,7 @@ protocol CaptureControlling: AnyObject {
 ///
 /// Primeiro build com Xcode 27 (07/12/2026) mostrou que no iOS NÃO existem `minimumFrameInterval`,
 /// `pixelFormat`, `queueDepth` (SCStreamConfiguration) nem `updateContentFilter` (SCStream).
-/// Por isso o fps é limitado aqui mesmo (minFrameGap) e o formato do frame é o padrão do sistema:
+/// Por isso o fps é limitado aqui mesmo (FrameThrottle) e o formato do frame é o padrão do sistema:
 /// FrameProcessor.lumaSignature aceita BGRA e YUV planar.
 final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Sendable {
 
@@ -57,8 +57,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
 
     private let sampleQueue = DispatchQueue(label: "ubermoto.capture", qos: .userInitiated)
     /// Até 2 frames por segundo seguem para o processador. Só lido e escrito na sampleQueue (serial).
-    private let minFrameGap: CFTimeInterval = 0.5
-    private var lastFrameTime: CFTimeInterval = 0
+    private var throttle = FrameThrottle<CVPixelBuffer>(gap: 0.5)
     // Telemetria, só na sampleQueue. 0 = ainda sem quadro nesta subida do stream.
     private let statsInterval: CFTimeInterval = 10
     private var stats = FrameStats()
@@ -78,11 +77,13 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
     /// (stop seguido de start rápido não mostra falha velha por cima do estado novo).
     @MainActor private var generation = 0
     /// Último filtro escolhido no seletor. Guardado para religar depois do bloqueio sem abrir o seletor de novo.
-    /// HIPÓTESE não testada no aparelho (07/12/2026): a doc da Apple não diz se um SCContentFilter antigo
-    /// serve para um SCStream novo. Se o sistema recusar, startCapture falha e o app avisa por notificação.
+    /// No iOS 27.4 o `replayd` recusou filtro de tela inteira já usado ("consumed or expired", registro de 22/12/2026)
+    /// e as 19 tentativas de 10 a 14/12 falharam. A tentativa fica porque falha rápido e o seletor vem em seguida.
     @MainActor private var lastFilter: SCContentFilter?
     /// Verdadeiro enquanto um resume() está tentando subir o stream.
     @MainActor private var resuming = false
+    /// Uma escolha no seletor pode chegar duas vezes, e o filtro só serve para uma subida.
+    @MainActor private var startGate = StartGate()
 
     @MainActor var isResuming: Bool { resuming && stream != nil }
 
@@ -94,9 +95,11 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
     @discardableResult
     func resume() -> Bool {
         guard canResume, let filter = lastFilter else { return false }
+        startGate.reset()
+        guard let ticket = startGate.begin() else { return false }
         generation += 1
         resuming = true
-        startStream(with: filter)
+        startStream(with: filter, ticket: ticket)
         return true
     }
 
@@ -113,9 +116,11 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         }
         wantsCapture = true
         resuming = false
+        startGate.reset()
         let picker = SCContentSharingPicker.shared
         // No iPhone o picker já compartilha a tela inteira. `allowedPickerModes`/.singleDisplay só existe
         // no macOS segundo a doc da Apple, e o sample oficial de iOS não configura modo, então não mexemos.
+        picker.remove(self)                             // cancelar e iniciar de novo não pode registrar duas vezes
         picker.add(self)
         picker.isActive = true                          // manter ativo enquanto captura (evita parar ao voltar do picker)
         onStateChange?(.picking)
@@ -127,6 +132,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         generation += 1
         wantsCapture = false
         resuming = false
+        startGate.reset()
         lastFilter = nil
         let current = stream
         stream = nil
@@ -138,8 +144,11 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
     }
 
     @MainActor
-    private func startStream(with filter: SCContentFilter) {
-        guard wantsCapture, stream == nil else { return }
+    private func startStream(with filter: SCContentFilter, ticket: Int) {
+        guard wantsCapture, stream == nil, startGate.holds(ticket) else {
+            startGate.finish(ticket)
+            return
+        }
         let config = SCStreamConfiguration()
         // Metade da resolução nativa basta para o OCR do cartão e corta CPU/bateria pela metade.
         config.width = Int(nativeSize.width / 2)
@@ -150,6 +159,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         } catch {
+            startGate.finish(ticket)
             resuming = false
             report(error, at: isResume ? .resume : .start)
             onStateChange?(.failed("Não consegui ligar a saída de vídeo: \(error.localizedDescription)"))
@@ -162,6 +172,7 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         sampleQueue.async { [weak self] in self?.beginStats(for: streamID) }
         let myGeneration = generation
         Task { @MainActor in
+            defer { self.startGate.finish(ticket) }
             do {
                 try await stream.startCapture()
                 // stop() (ou stop + start) pode ter acontecido enquanto o startCapture rodava.
@@ -172,7 +183,9 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
                 self.resuming = false
                 self.onStateChange?(.running)
             } catch {
-                if self.stream === stream { self.stream = nil }
+                // Se didStop já tratou este stream, não registrar nem agendar outra queda.
+                guard self.stream === stream else { return }
+                self.stream = nil
                 // Falha de uma geração antiga não interessa: o estado atual é de outro start ou de um stop.
                 guard self.generation == myGeneration, self.wantsCapture else { return }
                 self.resuming = false
@@ -189,12 +202,19 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
         self.stream = nil
         sampleQueue.async { [weak self] in self?.flushStats(closing: true) }
         // -3824 = missingBackgroundMode: falta "screen-capture" em UIBackgroundModes.
-        // Bloquear a tela costuma derrubar o stream (iOS 27 tem SCStreamError.systemStoppedStream).
+        // Apagar ou bloquear a tela derruba o stream, e o erro que chega é o -3817, o mesmo da parada pelo controle do
+        // sistema (registro de 22/12/2026). O iOS não deixa evitar, e religar exige nova escolha no seletor.
         let failure = error as NSError
         let byUser = CaptureFailure.isUserStop(domain: failure.domain, code: failure.code)
-        report(error, at: .drop)
-        onStateChange?(.failed("A captura parou: \(error.localizedDescription). Tento religar ao desbloquear."))
-        if wantsCapture { onCaptureLost?(false, byUser) }
+        let duringResume = resuming
+        resuming = false
+        report(error, at: duringResume ? .resume : .drop)
+        if byUser {
+            onCaptureLost?(false, true)
+        } else if wantsCapture {
+            onStateChange?(.failed("Captura interrompida. Se não voltar, toque em Iniciar."))
+            onCaptureLost?(duringResume, false)
+        }
     }
 
     @MainActor
@@ -220,13 +240,17 @@ final class ScreenCaptureService: NSObject, CaptureControlling, @unchecked Senda
 extension ScreenCaptureService: SCContentSharingPickerObserver {
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         // No iOS não há updateContentFilter: se já havia stream, para e cria outro com o filtro novo.
+        // A mesma escolha pode chegar duas vezes. A segunda não pode parar a captura que está subindo.
         Task { @MainActor in
-            if self.wantsCapture { self.lastFilter = filter }
+            // Repetida que chega depois da subida: mesmo filtro, já em uso.
+            if self.stream != nil, filter === self.lastFilter { return }
+            guard self.wantsCapture, let ticket = self.startGate.begin() else { return }
+            self.lastFilter = filter
             if let current = self.stream, stream == nil || current === stream {
                 self.stream = nil
                 try? await current.stopCapture()
             }
-            self.startStream(with: filter)
+            self.startStream(with: filter, ticket: ticket)
         }
     }
 
@@ -255,9 +279,17 @@ extension ScreenCaptureService: SCStreamOutput {
         let now = CACurrentMediaTime()
         if ObjectIdentifier(stream) == statsStream { countFrame(status, at: now) }
         guard status == .complete, let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        guard now - lastFrameTime >= minFrameGap else { return }
-        lastFrameTime = now
-        onFrame?(pixelBuffer)
+        switch throttle.arrive(pixelBuffer, at: now) {
+        case .forward:
+            onFrame?(pixelBuffer)
+        case .hold(wakeAfter: .some(let delay)):
+            sampleQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, let frame = self.throttle.wake(at: CACurrentMediaTime()) else { return }
+                self.onFrame?(frame)
+            }
+        case .hold(wakeAfter: .none):
+            break
+        }
     }
 
     /// O SCStream manda frames "idle" quando nada mudou na tela. Só os completos têm imagem nova.
@@ -292,7 +324,10 @@ extension ScreenCaptureService: SCStreamOutput {
     /// `closing` = o stream parou: o silêncio desde o último quadro também conta, e nenhum quadro
     /// conta mais até o próximo `beginStats`.
     private func flushStats(closing: Bool) {
-        if closing { statsStream = nil }
+        if closing {
+            statsStream = nil
+            throttle.clear()
+        }
         let now = CACurrentMediaTime()
         if closing {
             if lastAnyFrameAt > 0 { stats.longestGapAny = max(stats.longestGapAny, now - lastAnyFrameAt) }

@@ -23,7 +23,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
     }
 
     private func makeProcessor() -> (FrameProcessor, Collector) {
-        let processor = FrameProcessor()
+        let processor = FrameProcessor(qos: .userInteractive)      // a mesma do teste que espera por ele
         let collector = Collector()
         processor.onOffer = { collector.add($0) }
         processor.onMetric = { collector.add($0) }
@@ -66,6 +66,121 @@ final class FrameProcessorPipelineTests: XCTestCase {
         processor.process(card(.accurate), frameAt: Date())
         XCTAssertEqual(collector.offers.count, 1)
         XCTAssertTrue(collector.events.contains(.offerRepeated))
+    }
+
+    private func card(button: String?) -> OCRService.Reading {
+        let lines = OfferParserTests.realUberMotoCard.filter { $0 != "Tenho interesse" } + (button.map { [$0] } ?? [])
+        return OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate)
+    }
+
+    /// Botões lidos em sequência, um por segundo. Devolve se cada aviso que saiu era de oferta que voltou.
+    /// "os dois" = quadro no meio da troca de cartão.
+    private func alerts(_ buttons: [String?], step: TimeInterval = 1) -> [Bool] {
+        let (processor, collector) = makeProcessor()
+        let start = Date()
+        for (index, button) in buttons.enumerated() {
+            let at = start.addingTimeInterval(Double(index) * step)
+            var reading = card(button: button)
+            if button == "os dois" {
+                reading = .init(lines: card(button: "Tenho interesse").lines + ["Aceitar"], minNumberConfidence: 0.9, level: .accurate)
+            }
+            processor.process(reading, frameAt: at, now: at)
+        }
+        return collector.offers.map(\.isReoffer)
+    }
+
+    /// Visto na tela em 23/12/2026: a corrida do Radar volta como "Exclusivo" em menos de um minuto.
+    func testRadarOfferAlertsAgainWhenItTurnsIntoAccept() {
+        XCTAssertEqual(alerts(["Tenho interesse", "Tenho interesse", "Aceitar"]), [false, true])
+        XCTAssertEqual(alerts(["Tenho interesse", nil, "Aceitar"]), [false, true], "um quadro sem botão no meio não atrapalha")
+        XCTAssertEqual(alerts([nil, "Tenho interesse", "Aceitar"]), [false, true])
+    }
+
+    /// Outra ponta: o que não pode avisar em dobro.
+    func testAcceptButtonAlertsOnlyOnce() {
+        XCTAssertEqual(alerts(["Aceitar", "Aceitar"]), [false])
+        XCTAssertEqual(alerts(["Tenho interesse", "Aceitar", "Aceitar", "Tenho interesse", "Aceitar"]), [false, true])
+        XCTAssertEqual(alerts(["Aceitar", "Tenho interesse", "Aceitar"]), [false])
+        XCTAssertEqual(alerts([nil, "Aceitar"]), [false], "botão não lido na primeira vez não prova que mudou")
+        XCTAssertEqual(alerts(["Tenho interesse", "Aceitar pedido"]), [false])
+        XCTAssertEqual(alerts(["os dois", "Aceitar"]), [false], "o botão do Radar era do cartão que saía")
+        XCTAssertEqual(alerts(["Tenho interesse", "os dois", "Aceitar"]), [false, true])
+        // O segundo aviso recomeça a janela: 40 s depois dele o mesmo cartão segue calado.
+        XCTAssertEqual(alerts(["Tenho interesse", "Aceitar", "Aceitar"], step: 40), [false, true])
+    }
+
+    /// Desistiu no X, a Uber mandou a mesma de novo em menos de um minuto: avisa, e como a mesma oferta (30/12/2026).
+    func testOfferThatLeftAndCameBackAlertsAgain() {
+        let (processor, collector) = makeProcessor()
+        let start = Date()
+        let map = OCRService.Reading(lines: ["Fique offline", "Procurando viagens"], minNumberConfidence: nil, level: .accurate)
+        let half = OCRService.Reading(lines: ["Moto", "R$ 7,02"], minNumberConfidence: 0.9, level: .accurate)
+        for (index, reading) in [card(.accurate), half, half, card(.accurate), map, map, card(.accurate), card(.accurate)].enumerated() {
+            let at = start.addingTimeInterval(Double(index) * 4)
+            processor.process(reading, frameAt: at, now: at)
+        }
+        XCTAssertEqual(collector.offers.map(\.isReoffer), [false, true])
+        XCTAssertTrue(collector.events.contains(.ride("mesma oferta voltou depois de sair da tela, avisada de novo")))
+    }
+
+    /// Quadro atrasado com "Aceitar" não avisa por cima de uma oferta mais nova.
+    func testLateFrameDoesNotReoffer() {
+        let (processor, collector) = makeProcessor()
+        let start = Date()
+        processor.process(card(button: "Tenho interesse"), frameAt: start)
+        processor.process(otherCard(), frameAt: start.addingTimeInterval(5))
+        processor.process(card(button: "Aceitar"), frameAt: start.addingTimeInterval(2))
+        XCTAssertEqual(collector.offers.map(\.isReoffer), [false, false])
+    }
+
+    /// O modo rápido continua em sombra e não gasta a troca de botão.
+    func testFastReadingDoesNotTurnTheButton() {
+        let (processor, collector) = makeProcessor()
+        processor.process(card(button: "Tenho interesse"), frameAt: Date())
+        let accept = card(button: "Aceitar")
+        processor.process(.init(lines: accept.lines, minNumberConfidence: 0.9, level: .fast), frameAt: Date())
+        XCTAssertEqual(collector.offers.count, 1)
+        processor.process(accept, frameAt: Date())
+        XCTAssertEqual(collector.offers.map(\.isReoffer), [false, true])
+    }
+
+    /// Lalamove: a lista só alimenta o Monitor. O pedido aberto avisa uma vez, mesmo com a busca encolhendo na rua.
+    func testLalamoveListNeverAlertsAndDetailAlertsOnce() {
+        let (processor, collector) = makeProcessor()
+        let lists = Screens()
+        processor.onScreen = { lists.add($0) }
+        func read(_ lines: [String]) {
+            processor.process(OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate), frameAt: Date())
+        }
+        read(LalamoveParserTests.list)
+        XCTAssertTrue(collector.offers.isEmpty)
+        XCTAssertTrue(collector.events.contains(.rejection("lista da Lalamove")))
+        XCTAssertEqual(lists.all.last?.lalamoveCards.map(\.fare), [11.74, 10.73])
+
+        read(LalamoveParserTests.detail)
+        read(LalamoveParserTests.detail.map { $0.replacingOccurrences(of: "~3 km", with: "~2 km") })
+        XCTAssertEqual(collector.offers.count, 1)
+        XCTAssertEqual(collector.offers.first?.offer.isLalamove, true)
+    }
+
+    /// Pedido aberto por minutos é um aviso só. Na Uber, a janela de 60 s continua contada da primeira leitura.
+    func testOpenLalamoveOrderKeepsOneAlert() {
+        for (lines, expected) in [(LalamoveParserTests.detail, 1), (OfferParserTests.realUberMotoCard, 2)] {
+            let (processor, collector) = makeProcessor()
+            let start = Date()
+            for seconds in [0.0, 40, 80, 100] {
+                let at = start.addingTimeInterval(seconds)
+                processor.process(OCRService.Reading(lines: lines, minNumberConfidence: 0.9, level: .accurate), frameAt: at, now: at)
+            }
+            XCTAssertEqual(collector.offers.count, expected)
+        }
+    }
+
+    private final class Screens: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [FrameProcessor.Screen] = []
+        func add(_ s: FrameProcessor.Screen) { lock.withLock { items.append(s) } }
+        var all: [FrameProcessor.Screen] { lock.withLock { items } }
     }
 
     /// Preciso que estourou o prazo e voltou com o quadro ainda recente: avisa (era a regressão do 5a0b3be).
@@ -129,11 +244,18 @@ final class FrameProcessorPipelineTests: XCTestCase {
         }
     }
 
-    private func frame() -> CVPixelBuffer {
+    private func frame(luma: Int32 = 0) -> CVPixelBuffer {
         var pb: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pb)
+        // Memória preenchida: sem isto a comparação entre dois quadros dependeria do que sobrou na memória.
+        CVPixelBufferLockBaseAddress(pb!, [])
+        memset(CVPixelBufferGetBaseAddress(pb!)!, luma, CVPixelBufferGetDataSize(pb!))
+        CVPixelBufferUnlockBaseAddress(pb!, [])
         return pb!
     }
+
+    /// Teto das esperas que têm de dar certo. Só custa tempo quando falha: 5 s não bastavam na máquina lenta do CI.
+    private static let patience: TimeInterval = 30
 
     private func waitFor(_ seconds: TimeInterval, _ condition: () -> Bool) -> Bool {
         let limit = Date().addingTimeInterval(seconds)
@@ -166,12 +288,12 @@ final class FrameProcessorPipelineTests: XCTestCase {
         reader.push { self.card(.accurate) }
         let (processor, collector) = pipeline(reader)
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(reader.calls, 1, "não pode reler enquanto o preciso está indisponível")
         XCTAssertTrue(collector.offers.isEmpty)
         reader.unavailable = false
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
         XCTAssertEqual(reader.calls, 2)
     }
 
@@ -182,9 +304,9 @@ final class FrameProcessorPipelineTests: XCTestCase {
         reader.push { self.card(.accurate) }
         let (processor, collector) = pipeline(reader)
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         reader.unavailable = false
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
     }
 
     /// Quadro em espera que passa da idade útil é descartado, sem reler e sem avisar oferta velha.
@@ -198,10 +320,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
         // com 0,5 s fixo).
         processor.lateResultMaxAge = 60
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.3)
         processor.lateResultMaxAge = 0.01
-        XCTAssertTrue(waitFor(5) { collector.events.contains(.ocrFallback("quadro em espera descartado por idade")) })
+        XCTAssertTrue(waitFor(Self.patience) { collector.events.contains(.ocrFallback("quadro em espera descartado por idade")) })
         reader.unavailable = false
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(reader.calls, 1)
@@ -216,7 +338,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let (processor, collector) = pipeline(reader)
         reader.unavailable = false
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(reader.calls, 1)
         XCTAssertTrue(collector.offers.isEmpty)
@@ -232,7 +354,8 @@ final class FrameProcessorPipelineTests: XCTestCase {
         processor.degradedSeconds = { Date().timeIntervalSince(start) }
         processor.stuckAlertAfter = 0.6
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { collector.stuck == 1 })
+        // Menos que os 20 s padrão: com mais, o teste passaria mesmo se o prazo curto fosse ignorado.
+        XCTAssertTrue(waitFor(15) { collector.stuck == 1 })
         XCTAssertEqual(reader.calls, 1, "o alerta não depende de nova leitura")
     }
 
@@ -248,17 +371,124 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let (processor, collector) = pipeline(reader)
         processor.retryInterval = 0.3
         processor.ingest(frame())
-        XCTAssertTrue(waitFor(5) { reader.calls == 1 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 1 })
         Thread.sleep(forTimeInterval: 0.2)        // A na espera; preciso ainda indisponível
         processor.ingest(frame())                 // B chega e é lido na hora
-        XCTAssertTrue(waitFor(5) { reader.calls == 2 })
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 2 })
         // A oferta de B sai depois da leitura, na fila do OCR (qos utility). Com o runner carregado isso
         // passou de 1 s em 12/12/2026 e o teste falhou sem bug: espera a entrega em vez de dormir fixo.
-        XCTAssertTrue(waitFor(5) { collector.offers.count == 1 }, "a oferta de B tem de sair")
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 }, "a oferta de B tem de sair")
         reader.unavailable = false                // agora a espera de A poderia reler
         Thread.sleep(forTimeInterval: 1.0)        // mais de três ciclos da espera
         XCTAssertEqual(reader.calls, 2, "o quadro antigo em espera não pode ser relido")
         XCTAssertEqual(collector.offers.map(\.offer.fare), [8.64])
+    }
+
+    // MARK: Último quadro (relatório de 16/12/2026)
+
+    /// Quadro quase igual ao lido, e depois nada: ele é lido na vez do forçado. Antes sumia.
+    func testAlmostEqualLastFrameIsReadWhenForcedIsDue() {
+        let reader = FakeReader()
+        reader.push { self.card(.accurate) }
+        reader.push { self.otherCard() }
+        let (processor, collector) = pipeline(reader)
+        reader.unavailable = false
+        processor.forceInterval = 1.0
+        let start = Date()
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+        processor.ingest(frame())                                  // assinatura igual: não muda o suficiente
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 2 })
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.95, "não pode furar o intervalo do forçado")
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertEqual(reader.calls, 2, "sem quadro novo não há leitura a mais")
+    }
+
+    /// Quadro quase igual que chega durante uma leitura que o preciso não fez, e que também só o rápido lê: ele volta
+    /// para a espera e a oferta sai quando o preciso volta.
+    func testHeldFrameDuringShadowReadStillDelivers() {
+        let reader = FakeReader()
+        let gate = DispatchSemaphore(value: 0)
+        let entered = DispatchSemaphore(value: 0)
+        reader.push {
+            entered.signal()
+            gate.wait()
+            var shadow = self.card(.fast); shadow.fallback = .accurateStuck
+            return shadow
+        }
+        reader.push { var shadow = self.card(.fast); shadow.fallback = .accurateStuck; return shadow }
+        reader.push { self.card(.accurate) }
+        let (processor, collector) = pipeline(reader)
+        processor.forceInterval = 2.0
+        processor.ingest(frame())
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)
+        processor.ingest(frame())
+        gate.signal()
+        XCTAssertTrue(waitFor(Self.patience) { reader.calls == 2 }, "o quadro guardado tem de ser lido")
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(collector.offers.isEmpty, "o rápido não avisa")
+        XCTAssertEqual(reader.calls, 2, "não relê com o preciso preso")
+        reader.unavailable = false
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+        XCTAssertEqual(reader.calls, 3)
+    }
+
+    /// A cópia tem os mesmos pixels e não muda quando o sistema reaproveita o original. Largura ímpar, como a captura.
+    func testOwnCopyIsEqualAndIndependent() throws {
+        for format in [kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange] {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 589, 1277, format, nil, &made)
+            let source = try XCTUnwrap(made)
+            /// Percorre só os bytes de pixel, em todos os planos, sem o padding da linha.
+            func eachRow(_ buffer: CVPixelBuffer, _ body: (_ plane: Int, _ row: Int, UnsafeMutableRawBufferPointer) -> Void) {
+                let planar = CVPixelBufferIsPlanar(buffer)
+                CVPixelBufferLockBaseAddress(buffer, [])
+                for plane in 0..<max(1, CVPixelBufferGetPlaneCount(buffer)) {
+                    let base = (planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, plane) : CVPixelBufferGetBaseAddress(buffer))!
+                    let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) : CVPixelBufferGetBytesPerRow(buffer)
+                    let rows = planar ? CVPixelBufferGetHeightOfPlane(buffer, plane) : CVPixelBufferGetHeight(buffer)
+                    let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, plane) : CVPixelBufferGetWidth(buffer)
+                    let bytes = width * (planar ? plane + 1 : 4)          // Y tem 1 byte por pixel, CbCr tem 2
+                    for row in 0..<rows { body(plane, row, .init(start: base + row * stride, count: bytes)) }
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+            }
+            func fill(_ offset: Int) {
+                eachRow(source) { plane, row, line in
+                    for column in line.indices { line[column] = UInt8((column * 7 + row * 3 + plane * 101 + offset) % 251) }
+                }
+            }
+            func pixels(_ buffer: CVPixelBuffer) -> Data {
+                var out = Data()
+                eachRow(buffer) { _, _, line in out.append(contentsOf: line) }
+                return out
+            }
+            fill(0)
+            let expected = pixels(source)
+            let copy = try XCTUnwrap(FrameProcessor.ownCopy(source))
+            XCTAssertFalse(copy === source, "tem de ser outro buffer")
+            XCTAssertEqual(CVPixelBufferGetPixelFormatType(copy), format)
+            XCTAssertTrue(pixels(copy) == expected, "todos os planos, byte a byte")
+            fill(90)
+            XCTAssertFalse(pixels(source) == expected)
+            XCTAssertTrue(pixels(copy) == expected, "o original mudou e a cópia não")
+        }
+    }
+
+    /// Quadro que mudou de verdade não espera a vez do quase igual.
+    func testChangedFrameDoesNotWaitForHeldOne() {
+        let reader = FakeReader()
+        reader.push { self.card(.accurate) }
+        reader.push { self.otherCard() }
+        let (processor, collector) = pipeline(reader)
+        reader.unavailable = false
+        processor.forceInterval = 30
+        processor.minInterval = 0.4
+        processor.ingest(frame())
+        XCTAssertTrue(waitFor(Self.patience) { collector.offers.count == 1 })
+        processor.ingest(frame())                                  // guardado por até 30 s
+        processor.ingest(frame(luma: 255))                         // mudou: vale o intervalo mínimo
+        XCTAssertTrue(waitFor(10) { collector.offers.count == 2 })
     }
 
     /// Resultado de uma leitura que estava em voo quando veio o reset (Parar) não avisa nem alerta.
@@ -276,10 +506,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -310,7 +540,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(reader.calls, 1)
         XCTAssertTrue(collector.offers.isEmpty, "oferta de sessão encerrada não pode avisar")
         XCTAssertFalse(collector.events.contains { if case .consensus = $0 { return true } else { return false } },
@@ -327,7 +557,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(reader.calls, 1)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -356,10 +586,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             return self.card(.accurate)
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)   // a leitura já está em voo
         processor.setPaused(true)
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertTrue(collector.offers.isEmpty)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -379,10 +609,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             throw ReadFailure()
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)   // a leitura já está em voo
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)   // a leitura já está em voo
         processor.reset()
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)  // runOCR tratou o resultado e limpou
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)  // runOCR tratou o resultado e limpou
         XCTAssertEqual(collector.stuck, 0)
         XCTAssertFalse(collector.events.contains(.ocrFailure))
     }
@@ -429,7 +659,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         processor.onRunFinished = { finished.signal() }
         processor.ingest(frame())
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)
         return (processor, collector, degraded)
     }
 
@@ -442,7 +672,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.2)                      // o timer (0,8 s) venceu pausado
         XCTAssertEqual(collector.stuck, 0, "pausado não alerta")
         processor.setPaused(false)                              // sem quadro novo
-        XCTAssertTrue(waitFor(5) { collector.stuck == 1 }, "episódio em curso tem de avisar depois da volta")
+        XCTAssertTrue(waitFor(Self.patience) { collector.stuck == 1 }, "episódio em curso tem de avisar depois da volta")
     }
 
     /// O Parar desarma a verificação adiada: sem alerta com o monitor parado.
@@ -474,10 +704,10 @@ final class FrameProcessorPipelineTests: XCTestCase {
             throw OCRService.OCRError.warmingUp
         }
         processor.ingest(frame())
-        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + Self.patience), .success)
         processor.reset()
         gate.signal()
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(finished.wait(timeout: .now() + Self.patience), .success)
         Thread.sleep(forTimeInterval: 1.5)                      // bem acima do prazo do timer (0,8 s)
         XCTAssertEqual(collector.stuck, 0)
     }
@@ -521,7 +751,7 @@ final class FrameProcessorPipelineTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.3)
         processor.reset()
         lateGate.signal()
-        XCTAssertEqual(delivered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(delivered.wait(timeout: .now() + Self.patience), .success)
         XCTAssertTrue(collector.offers.isEmpty)
     }
 

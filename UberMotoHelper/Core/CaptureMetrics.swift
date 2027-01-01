@@ -3,12 +3,21 @@ import Foundation
 /// O que a captura reporta para a telemetria (pesquisa de 10/12/2026, ideias 1 e 2).
 /// Só contagem e tempo. Nada de endereço, tarifa ou texto lido.
 enum CaptureEvent: Equatable, Sendable {
+    case monitoring(seconds: Double, dischargePoints: Double?)
     /// Quadros entregues pelo SCStream desde o último lote, por status, antes de qualquer filtro.
     case frames(complete: Int, idle: Int, other: Int, longestGapAny: Double, longestGapComplete: Double)
     /// Formato do buffer no começo da sessão. Serve para decidir a pendência do padding da luminância.
     case bufferFormat(String)
     case ocrRun
     case ocrFailure
+    /// Tempo do Vision numa leitura, sem a espera por vaga.
+    case ocrDuration(seconds: Double, level: String)
+    /// Só domínio e código do erro do Vision.
+    case ocrError(String)
+    /// Letras cirílicas trocadas por latinas numa leitura.
+    case homoglyphs(Int)
+    /// Estado térmico e Pouca Energia do iPhone durante o intervalo monitorado.
+    case device(seconds: Double, thermal: String, lowPower: Bool)
     /// Reserva do OCR: a leitura caiu do `.accurate` para o `.fast` (timeout, erro, vazio, accurate ainda
     /// travado), foi adiada pelo aquecimento, achou oferta só pelo `.fast` (não avisada) ou o leitor travou.
     case ocrFallback(String)
@@ -33,6 +42,12 @@ enum CaptureEvent: Equatable, Sendable {
     /// Erro do sistema numa queda, num religamento ou numa subida pelo seletor. Só domínio e código
     /// (`CaptureFailure.label`): sem ele a telemetria dizia que o religamento falhava, mas não por quê.
     case captureError(moment: CaptureFailure.Moment, label: String, background: Bool)
+    /// O que a tela do Uber disse sobre a corrida e o que o app fez com isso. Texto fixo do app.
+    case ride(String)
+    /// Frase de interface já filtrada por `ScreenVocabulary`. Nunca leva nome, rua nem valor.
+    case screenPhrase(String)
+    /// O banco recusou uma gravação. Texto fixo do app mais domínio e código do erro.
+    case saveFailure(String)
     /// Botão "Perdi uma oferta": apareceu oferta e o app não avisou.
     case missedByUser
     /// Consulta ao mapa da Apple (geocodificação ou rota). `outcome` vem de `MapLookupOutcome`: "ok",
@@ -46,6 +61,8 @@ enum CaptureEvent: Equatable, Sendable {
 struct CaptureMetrics: Codable, Equatable, Sendable {
 
     enum Counter: String, CaseIterable {
+        case monitoredSeconds, batterySeconds, batteryPoints, lowPowerSeconds
+        case ocrSeconds, ocrTimed, homoglyphs
         case frameComplete, frameIdle, frameOther
         case ocrRun, ocrFailure
         case offerDelivered, offerRepeated, missedByUser
@@ -56,12 +73,15 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     }
 
     enum Maximum: String, CaseIterable {
+        case lastOfferTimestamp
         case longestGapAny, longestGapComplete, longestBlind
     }
 
     /// Volta depois de mais que isso, com o aparelho desbloqueado, é tratada como pausa do motorista
     /// (almoço, fim do turno) e não soma no tempo cego. Fica em contador próprio.
     static let longBreak: TimeInterval = 1_800
+    /// Frases diferentes por dia. O arquivo não cresce sem limite.
+    static let maxPhrases = 80
 
     enum Group: String, CaseIterable {
         case rejection = "rejeicao"
@@ -71,13 +91,25 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         case buffer = "buffer"
         case maps = "mapa"
         case ocrFallback = "reserva"
+        case ocrDuration = "leitura"
+        case ocrError = "erroleitura"
+        case thermal = "calor"
         case captureError = "captura"
+        case ride = "corrida"
+        case screenPhrase = "frase"
+        case saveFailure = "gravacao"
 
         var title: String {
             switch self {
+            case .ride: return "Corrida lida na tela"
+            case .screenPhrase: return "Frases de tela ainda sem uso"
+            case .saveFailure: return "Falhas ao gravar no histórico"
             case .maps: return "Consultas de mapa"
             case .captureError: return "Erros da captura"
             case .ocrFallback: return "Reserva do OCR (modo rápido não avisa oferta)"
+            case .ocrDuration: return "Duração da leitura"
+            case .ocrError: return "Erros da leitura"
+            case .thermal: return "Segundos em cada estado térmico"
             case .rejection: return "Telas sem oferta"
             // Do quadro que virou oferta até ela sair do processador. Não inclui leituras anteriores
             // do mesmo cartão nem a notificação, então é menor que o tempo desde o cartão aparecer.
@@ -94,6 +126,10 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     var day: String
     private(set) var counters: [String: Double] = [:]
     private(set) var maxima: [String: Double] = [:]
+    /// Hora de cada queda do dia, com o rótulo do erro. Opcional: arquivo de versão anterior não tem o campo.
+    private(set) var dropTimes: [String]?
+    /// Fica com as mais novas.
+    static let maxDropTimes = 50
 
     init(day: String) { self.day = day }
 
@@ -109,8 +145,40 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.key < $1.key }
     }
 
-    mutating func record(_ event: CaptureEvent) {
+    /// Quedas do dia. `streamDrop` só conta a que o app tenta religar. A encerrada pelo sistema (tela apagada, bloqueada
+    /// ou parada pelo controle) ficava só na lista de horas: em 28/12 a tela dizia zero com quatro quedas.
+    var dropCount: Int { max(Int(value(.streamDrop)), dropTimes?.count ?? 0) }
+
+    /// Bateria gasta entre duas leituras. O iPhone informa a carga em degraus, e o mesmo degrau não pode contar duas vezes.
+    /// HIPÓTESE: é o que explica consumo impossível como os 134 pontos por hora de 22/12. Tirar e pôr o carregador zera a
+    /// referência e não está coberto.
+    /// `lowest` = menor carga vista desde a última pausa, nil sem leitura anterior ou no carregador.
+    static func discharge(lowest: Double?, charge: Double?) -> (points: Double?, lowest: Double?) {
+        guard let charge else { return (nil, nil) }
+        guard let lowest else { return (nil, charge) }
+        return (max(0, lowest - charge) * 100, min(lowest, charge))
+    }
+
+    var batteryPointsPerHour: Double? {
+        let duration = value(.batterySeconds)
+        guard duration >= 900 else { return nil }
+        return value(.batteryPoints) * 3600 / duration
+    }
+
+    /// Média do Vision por leitura. nil = nenhuma medida ainda.
+    var averageReadingSeconds: Double? {
+        value(.ocrTimed) > 0 ? value(.ocrSeconds) / value(.ocrTimed) : nil
+    }
+
+    mutating func record(_ event: CaptureEvent, now: Date = .now) {
         switch event {
+        case let .monitoring(seconds, discharge):
+            guard seconds > 0, seconds <= 15 else { return }
+            add(.monitoredSeconds, seconds)
+            if let discharge, (0...100).contains(discharge) {
+                add(.batterySeconds, seconds)
+                add(.batteryPoints, discharge)
+            }
         case let .frames(complete, idle, other, gapAny, gapComplete):
             add(.frameComplete, Double(complete))
             add(.frameIdle, Double(idle))
@@ -123,11 +191,25 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.ocrRun)
         case .ocrFailure:
             add(.ocrFailure)
+        case let .ocrDuration(seconds, level):
+            guard seconds >= 0 else { return }
+            add(.ocrSeconds, seconds)
+            add(.ocrTimed)
+            add(.ocrDuration, key: (level == "fast" ? "rápido " : "preciso ") + Self.bucket(reading: seconds))
+        case .ocrError(let label):
+            add(.ocrError, key: label)
+        case .homoglyphs(let count):
+            add(.homoglyphs, Double(count))
+        case let .device(seconds, thermal, lowPower):
+            guard seconds > 0, seconds <= 15 else { return }
+            add(.thermal, key: thermal, seconds)
+            if lowPower { add(.lowPowerSeconds, seconds) }
         case .ocrFallback(let reason):
             add(.ocrFallback, key: reason)
         case .rejection(let reason):
             add(.rejection, key: Self.rejectionKey(reason))
         case let .offerDelivered(latency, confidence):
+            raise(.lastOfferTimestamp, to: now.timeIntervalSince1970)
             add(.offerDelivered)
             add(.latency, key: Self.bucket(seconds: latency))
             if let confidence { add(.confidence, key: Self.bucket(confidence: confidence)) }
@@ -167,6 +249,19 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
             add(.dropAbandoned)
         case let .captureError(moment, label, background):
             add(.captureError, key: "\(moment.rawValue) \(label) (\(background ? "fundo" : "frente"))")
+            // Aqui passa toda queda, inclusive a encerrada pelo sistema, que não conta como `streamDrop`.
+            if moment == .drop {
+                let time = Calendar.current.dateComponents([.hour, .minute, .second], from: now)
+                let clock = String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
+                keep(dropTimes: (dropTimes ?? []) + ["\(clock) \(label) (\(background ? "fundo" : "frente"))"])
+            }
+        case .ride(let what):
+            add(.ride, key: what)
+        case .screenPhrase(let phrase):
+            let known = counters[Group.screenPhrase.rawValue + "." + phrase] != nil
+            if known || entries(.screenPhrase).count < Self.maxPhrases { add(.screenPhrase, key: phrase) }
+        case .saveFailure(let what):
+            add(.saveFailure, key: what)
         case .missedByUser:
             add(.missedByUser)
         case let .mapLookup(kind, outcome, background):
@@ -179,6 +274,7 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         var out = self
         for (key, amount) in other.counters { out.counters[key, default: 0] += amount }
         for (key, amount) in other.maxima { out.maxima[key] = Swift.max(out.maxima[key] ?? 0, amount) }
+        out.keep(dropTimes: (dropTimes ?? []) + (other.dropTimes ?? []))
         return out
     }
 
@@ -203,6 +299,16 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
         }
     }
 
+    static func bucket(reading seconds: Double) -> String {
+        switch seconds {
+        case ..<0.15: return "ate 0,15 s"
+        case ..<0.3: return "ate 0,3 s"
+        case ..<0.6: return "ate 0,6 s"
+        case ..<1.2: return "ate 1,2 s"
+        default: return "mais de 1,2 s"
+        }
+    }
+
     static func bucket(confidence: Double) -> String {
         switch confidence {
         case 0.9...: return "90 ou mais"
@@ -218,18 +324,20 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
     var summaryLines: [String] {
         func count(_ counter: Counter) -> String { String(Int(value(counter))) }
         func seconds(_ amount: Double) -> String { String(format: "%.0f s", amount) }
+        let average = averageReadingSeconds.map { String(format: ", média de %.2f s", $0) } ?? ""
         var lines = [
             "Dia \(day)",
             "Quadros: \(count(.frameComplete)) novos, \(count(.frameIdle)) parados, \(count(.frameOther)) outros",
             "Maior silêncio: \(seconds(value(.longestGapAny))) sem quadro algum, \(seconds(value(.longestGapComplete))) sem quadro novo",
-            "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))",
+            "Leituras: \(count(.ocrRun)), com falha \(count(.ocrFailure))\(average), letras trocadas \(count(.homoglyphs))",
             "Ofertas: \(count(.offerDelivered)) entregues ao cálculo, \(count(.offerRepeated)) releituras, \(count(.missedByUser)) perdidas",
             "Consenso em sombra: \(count(.consensusFirst)) assinaturas, \(count(.consensusConfirmed)) confirmadas, \(count(.consensusConflict)) conflitos (conflito não é erro)",
-            "Quedas: \(count(.streamDrop)), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned)) (contadas ao reabrir o app)",
+            "Quedas: \(dropCount), tentativas \(count(.resumeAttempt)), voltas sozinho \(count(.captureBackAuto)), voltas pelo seletor \(count(.captureBackManual)), sem volta \(count(.dropAbandoned)) (contadas ao reabrir o app)",
             "Tempo cego desde o desbloqueio: \(seconds(value(.blindSecondsAuto))) até voltar sozinho, \(seconds(value(.blindSecondsManual))) até voltar pelo seletor, maior \(seconds(value(.longestBlind)))",
             "Voltas depois de pausa de mais de 30 min (fora do tempo cego): \(count(.backAfterLongBreak))",
             "Voltas não verificadas (mais de 1 min, ou bloqueio sem desbloqueio visto): \(count(.backUnverified)), \(seconds(value(.secondsUnverified)))",
         ]
+        if let dropTimes { lines.append("Hora das quedas: " + dropTimes.joined(separator: ", ")) }
         for group in Group.allCases {
             let items = entries(group)
             guard !items.isEmpty else { continue }
@@ -240,12 +348,16 @@ struct CaptureMetrics: Codable, Equatable, Sendable {
 
     // MARK: - Interno
 
+    private mutating func keep(dropTimes all: [String]) {
+        dropTimes = all.isEmpty ? nil : Array(all.suffix(Self.maxDropTimes))
+    }
+
     private mutating func add(_ counter: Counter, _ amount: Double = 1) {
         counters[counter.rawValue, default: 0] += amount
     }
 
-    private mutating func add(_ group: Group, key: String) {
-        counters[group.rawValue + "." + key, default: 0] += 1
+    private mutating func add(_ group: Group, key: String, _ amount: Double = 1) {
+        counters[group.rawValue + "." + key, default: 0] += amount
     }
 
     private mutating func raise(_ maximum: Maximum, to amount: Double) {
