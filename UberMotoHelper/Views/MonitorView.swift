@@ -126,7 +126,14 @@ struct MonitorView: View {
 
     @ViewBuilder private var statusLine: some View {
         switch monitor.state {
-        case .idle: Text("Parado").foregroundStyle(.secondary)
+        case .idle:
+            if let at = monitor.endedBySystemAt {
+                let when = at.formatted(date: Calendar.current.isDateInToday(at) ? .omitted : .abbreviated, time: .shortened)
+                Text("Captura encerrada (\(when)) pela tela bloqueada ou pelo controle do iPhone. Toque em Iniciar e escolha a tela de novo.")
+                    .foregroundStyle(.red)
+            } else {
+                Text("Parado").foregroundStyle(.secondary)
+            }
         case .picking: Text("Escolha \"Tela inteira\" no seletor do sistema").foregroundStyle(.secondary)
         case .running: Text("Captura ligada. A leitura pausa enquanto este app está aberto: vá para o Uber ou a 99. Ofertas lidas: \(monitor.offersSeen)")
                 .foregroundStyle(.green)

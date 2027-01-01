@@ -140,6 +140,9 @@ enum OfferParser {
     // R$ 12,50 | R$12.50 | R$ 1.234,50 | R$ 15
     private static let fareRegex = try! NSRegularExpression(
         pattern: #"R\s?\$\s*(\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+[.,]\d{1,2}|\d+)"#, options: [.caseInsensitive])
+    // Só o valor na linha, como a Uber escreve a tarifa.
+    private static let bareFareRegex = try! NSRegularExpression(
+        pattern: #"^\W*R\s?\$\s*\d[\d.,]*\W*$"#, options: [.caseInsensitive])
     // 1,2 km | 1.2km | 800 m. Sem caseInsensitive de propósito: "M" maiúsculo é de endereço ("Bloco 120 M"),
     // não de metro.
     private static let distanceRegex = try! NSRegularExpression(
@@ -198,8 +201,64 @@ enum OfferParser {
         // app) virava tarifa. 17 registros falsos no iPhone entre 07/12 e 14/12/2026, nenhum virou viagem.
         guard NavigationParser.read(rawLines) == nil else { rejection = "tela de navegação"; return nil }
         let lines = joinBrokenPerKm(NavigationParser.withoutPanelBelowOffer(rawLines).map(normalize).filter { !$0.isEmpty && !isOwnLine($0) })
-        guard let (fare, fareIndex) = extractFareWithIndex(lines) else { rejection = "sem tarifa"; return nil }
+        let fares = fareCandidates(lines)
+        guard let first = fares.first else { rejection = "sem tarifa"; return nil }
+        // Só disputam a tarifa os valores acima da primeira perna. No cartão da Uber há um só (154 de 154, 30/12), e o
+        // segundo vem de aviso de outro app ("Pix de R$ 50,00") ou de outro cartão na troca de tela.
+        let legStart = lines[(first.1 + 1)...].firstIndex(where: isLeg) ?? lines.endIndex
+        let head = fares.filter { $0.1 < legStart }
+        // Tarifa sozinha na linha já no meio das distâncias: a primeira distância era de um aviso ("Voce esta a 2 km"), e o
+        // valor de cima também.
+        let lastLeg = lines.lastIndex(where: isLeg) ?? legStart
+        let isSplit = fares.contains { $0.1 > legStart && $0.1 < lastLeg && $0.0 != first.0 && isAlone($0, lines) }
+        guard isSplit || head.contains(where: { $0.0 != first.0 }) else {
+            return parse(lines: lines, fare: first.0, fareIndex: first.1, rejection: &rejection)
+        }
 
+        // Com dois valores, só o R$/km da Uber prova qual é a tarifa. Primeiro o valor sozinho na linha, como a Uber
+        // escreve, e o mais perto do "Est.": "Pix de R$ 10,00" em cima de R$ 9,50 também cabe na faixa da conferência.
+        // Tarifa sozinha na linha abaixo desse R$/km é a deste cartão, e o número é de outro: não prova nada.
+        if !isSplit, let shown = cardPerKm(lines, in: (first.1 + 1)..<legStart),
+           !head.contains(where: { $0.1 > shown.line && (isAlone($0, lines) || shown.label == .none) }) {
+            let above = head.filter { $0.1 < shown.line }.reversed()
+            // Se a tarifa sozinha mais perto não fecha, o número é de outro cartão: não sobe para o valor de cima.
+            let nearest = above.first { isAlone($0, lines) }.map { [$0] } ?? Array(above)
+            for candidate in nearest {
+                if let proven = provenOffer(lines, candidate, below: first.1) { return proven }
+            }
+        }
+        // Sem prova é melhor não ler: o Pix de R$ 50,00 saía como VALE numa corrida de R$ 10,07 (30/12). O próximo
+        // quadro sem o aviso lê certo.
+        _ = parse(lines: lines, fare: first.0, fareIndex: first.1, rejection: &rejection)
+        if rejection == nil { rejection = "mais de um valor acima da corrida, sem R$/km da Uber que prove a tarifa" }
+        return nil
+    }
+
+    private static func isAlone(_ fare: (Double, Int), _ lines: [String]) -> Bool {
+        !matches(bareFareRegex, in: lines[fare.1]).isEmpty
+    }
+
+    /// Linha de perna do cartão. Os minutos podem faltar ("• 5.4 km", quadro real de 07/12). Só metros é a escala do mapa.
+    private static func isLeg(_ line: String) -> Bool {
+        extractKm(line) != nil && (extractMinutes(line) != nil || line.lowercased().contains("km"))
+    }
+
+    /// A oferta com o valor `other`, só quando o R$/km da Uber prova que é a tarifa.
+    private static func provenOffer(_ lines: [String], _ other: (Double, Int), below firstIndex: Int) -> ParsedOffer? {
+        // Perna acima do valor quer dizer dois cartões na troca de tela: a tarifa de um fecharia com o número do outro.
+        if lines[firstIndex..<other.1].contains(where: isLeg) { return nil }
+        // E o R$/km tem de ser o deste cartão, entre a tarifa e a primeira perna dela.
+        var ignored: String?
+        // Acima dele, outro "Est." da Uber é de outro cartão. Promoção de outro app ("ganhe R$ 1,50 por km") não é.
+        guard let own = ownPerKm(lines, after: other.1),
+              !lines[..<other.1].contains(where: { !matches(uberPerKmLabel, in: $0).isEmpty && extractPlatformPerKm([$0]) != own }),
+              let proven = parse(lines: lines, fare: other.0, fareIndex: other.1, rejection: &ignored),
+              proven.platformPerKm == own else { return nil }
+        return proven
+    }
+
+    /// A oferta com a tarifa já escolhida. `lines` limpas, `fareIndex` = linha da tarifa.
+    private static func parse(lines: [String], fare: Double, fareIndex: Int, rejection: inout String?) -> ParsedOffer? {
         // Cada linha com distância vira um segmento. O tempo pode estar na mesma linha ou na linha vizinha.
         // Só depois da tarifa: acima dela ficam mapa e barra de status ("200 m" da escala não é perna).
         var segments: [Segment] = []
@@ -263,7 +322,14 @@ enum OfferParser {
         result.passengerRating = rating(in: lines, after: fareIndex)
 
         // Conferência cruzada com o R$/km da Uber. Se não bate, algum número foi mal lido.
-        if let shown = extractPlatformPerKm(lines) {
+        // Se há R$/km abaixo da tarifa e eles se contradizem, também não: são dois cartões, ou um aviso em cima do "Est.".
+        let below = (fareIndex + 1)..<(lines[(fareIndex + 1)...].firstIndex { extractKm($0) != nil } ?? lines.endIndex)
+        guard cardPerKm(lines, in: below) != nil || extractPlatformPerKm(Array(lines[below])) == nil else {
+            rejection = "R$/km diferentes abaixo da tarifa: tela em transição"
+            return nil
+        }
+        // O deste cartão primeiro: um "R$ 1,50/km" de outro app em cima do cartão derrubava oferta boa (29/12).
+        if let shown = ownPerKm(lines, after: fareIndex) ?? extractPlatformPerKm(lines) {
             let range = platformPerKmRange(fare: result.fare, displayedKm: result.pickupKm + result.tripKm)
             guard range.contains(shown) else {
                 rejection = String(format: "R$/km da Uber %.2f fora da faixa %.2f a %.2f (tarifa ou km mal lidos)",
@@ -366,9 +432,55 @@ enum OfferParser {
     private static let perKmRegex = try! NSRegularExpression(
         pattern: #"R\s?\$\s*(\d+[.,]\d{1,2})\s*(?:/\s*km|por\s+km)"#, options: [.caseInsensitive])
 
+    // "Est. de R$2/km": valor redondo vem sem casas (cartão real de 28/12: R$ 17,61 em 8,8 km). Com zero só na
+    // segunda casa a Uber mantém as duas ("R$2,40/km", 10 cartões reais), então "R$2" é 2,00 e a faixa de ±0,005
+    // vale. Só com o rótulo "Est." da Uber: "ganhe R$ 2 por km" de outro app em cima do cartão não é a conferência.
+    // O rótulo aceita os mesmos erros de `uberPerKmLabel`, ou o valor sozinho na linha quando ele sumiu.
+    private static let wholePerKmRegex = try! NSRegularExpression(
+        pattern: #"(?:\best\s*[.,:]*\s*(?:de\s*)?|^\s*(?:de\s+)?(?=R\s?\$\s*\d+\s*(?:/\s*km|por\s+km)\s*$))R\s?\$\s*(\d+)\s*(?:/\s*km|por\s+km)"#,
+        options: [.caseInsensitive])
+
+    // O R$/km da Uber: com o rótulo "Est." (o OCR troca ou perde o ponto), só o começo da linha quebrada ("Est. de"),
+    // ou o valor sozinho na linha, quando o rótulo sumiu. "Est." solto e "Est. Exemplo, 10" (endereço) não contam.
+    private static let uberPerKmLabel = try! NSRegularExpression(
+        pattern: #"^\s*est\s*[.,:]*\s*de\s*$|\best\s*[.,:]*\s*(?:de\s*)?R\s?\$|^\s*(?:de\s+)?R\s?\$\s*\d+(?:[.,]\d{1,2})?\s*(?:/\s*km|por\s+km)\s*$"#,
+        options: [.caseInsensitive])
+
+    private static let estLabel = try! NSRegularExpression(
+        pattern: #"\best\s*[.,:]*\s*(?:de\s*)?R\s?\$"#, options: [.caseInsensitive])
+    // "Est. de R$1,44" com o "/km" perdido ou estragado ("/krn"). Pede o "Est. de" e as duas casas.
+    private static let estWithoutKmRegex = try! NSRegularExpression(
+        pattern: #"\best\s*[.,:]*\s*de\s*R\s?\$\s*(\d+[.,]\d{2})(?!\d)"#, options: [.caseInsensitive])
+
+    /// O R$/km deste cartão: a Uber o escreve entre a tarifa e a primeira perna. Mais abaixo já pode ser de outro
+    /// cartão ou de promoção, que faria passar tarifa mal lida (achado do revisor, 29/12).
+    private static func ownPerKm(_ lines: [String], after fareIndex: Int) -> Double? {
+        let end = lines[(fareIndex + 1)...].firstIndex { extractKm($0) != nil } ?? lines.endIndex
+        return cardPerKm(lines, in: (fareIndex + 1)..<end)?.value
+    }
+
+    private enum PerKmLabel: Int { case none, alone, est }
+
+    /// O R$/km da Uber numa faixa de linhas. O "Est." vale mais que o valor sozinho na linha, e este mais que um texto
+    /// ("99: ganhe R$ 1,70 por km"), que só conta porque o OCR pode estragar o "Est.". Avisos que fechavam entre si, um com
+    /// valor e outro com R$/km, viravam VALE (30/12). Sem o "Est." legível, dois números diferentes não provam nada: nil.
+    private static func cardPerKm(_ lines: [String], in range: Range<Int>) -> (value: Double, line: Int, label: PerKmLabel)? {
+        let shown = range.compactMap { index -> (value: Double, line: Int, label: PerKmLabel)? in
+            guard let value = extractPlatformPerKm([lines[index]]) else { return nil }
+            let label: PerKmLabel = !matches(estLabel, in: lines[index]).isEmpty ? .est
+                : !matches(uberPerKmLabel, in: lines[index]).isEmpty ? .alone : .none
+            return (value, index, label)
+        }
+        guard let best = shown.max(by: { $0.label.rawValue < $1.label.rawValue })?.label else { return nil }
+        let same = best == .est ? shown.filter { $0.label == .est } : shown
+        return same.allSatisfy { $0.value == same[0].value } ? same[0] : nil
+    }
+
     static func extractPlatformPerKm(_ lines: [String]) -> Double? {
         for line in lines {
-            if let m = matches(perKmRegex, in: line).first, let v = number(m[1]), v > 0, v < 50 { return v }
+            let found = matches(perKmRegex, in: line).first ?? matches(wholePerKmRegex, in: line).first
+                ?? matches(estWithoutKmRegex, in: line).first
+            if let m = found, let v = number(m[1]), v > 0, v < 50 { return v }
         }
         return nil
     }
@@ -408,17 +520,44 @@ enum OfferParser {
         return keywords.contains(t) || (t.hasPrefix("de ") && keywords.contains(String(t.dropFirst(3))))
     }
 
+    private static let centsRegex = try! NSRegularExpression(pattern: #"(?<![\d.,])(\d+[.,]\d{2})(?![\d])"#)
+
+    /// A tarifa ainda aparece nas linhas, com ou sem o "R$"? Serve para saber se o cartão saiu da tela.
+    static func mentions(fare: Double, in lines: [String]) -> Bool {
+        lines.map(normalize).contains { line in
+            (matches(fareRegex, in: line) + matches(centsRegex, in: line)).contains { match in
+                number(match[1]).map { abs($0 - fare) < 0.006 } ?? false
+            }
+        }
+    }
+
+    /// Há sinal de cartão de oferta, mesmo sem tarifa legível: o botão ou o R$/km da Uber.
+    /// Duas tarifas legíveis são uma lista, e aí o botão pode ser de outra oferta.
+    static func showsOfferCard(_ lines: [String]) -> Bool {
+        guard Set(fareCandidates(lines).map(\.0)).count < 2 else { return false }
+        return lines.contains { line in
+            let lower = line.lowercased(), letters = lower.filter(\.isLetter)
+            return letters == "aceitar" || letters == "aceitarpedido" || letters.contains("tenhointeresse") || lower.contains("/km")
+        }
+    }
+
     static func extractFare(_ lines: [String]) -> Double? { extractFareWithIndex(lines)?.0 }
 
-    static func extractFareWithIndex(_ lines: [String]) -> (Double, Int)? {
+    static func extractFareWithIndex(_ lines: [String]) -> (Double, Int)? { fareCandidates(lines).first }
+
+    /// Um valor por linha, de cima para baixo, com o índice da linha.
+    private static func fareCandidates(_ lines: [String]) -> [(Double, Int)] {
+        var found: [(Double, Int)] = []
         for (index, line) in lines.enumerated() {
             let lower = line.lowercased()
             if ignoredFareKeywords.contains(where: lower.contains) { continue }
+            // "+ R$ 2,00" com espaço é extra, e "Est de R$2,25" sem o "/km" é o R$/km. Nenhum disputa com a tarifa.
+            if lower.drop(while: \.isWhitespace).hasPrefix("+") || extractPlatformPerKm([line]) != nil { continue }
             for match in matches(fareRegex, in: line) {
-                if let value = number(match[1]), fareRange.contains(value) { return (value, index) }
+                if let value = number(match[1]), fareRange.contains(value) { found.append((value, index)); break }
             }
         }
-        return nil
+        return found
     }
 
     /// Prefere a unidade km: em "4 m • 1.1 km" (OCR cortou o "min"), o "4 m" não pode virar 0,004 km.

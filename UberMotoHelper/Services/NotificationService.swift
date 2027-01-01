@@ -85,7 +85,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = "Captura parou"
         content.body = "A leitura das ofertas está desligada. Toque para religar."
-        content.sound = .default
+        content.sound = MotoTone.stopped.notification      // o som padrão é o do VALE quando o tom próprio está desligado
         content.interruptionLevel = .active
         content.categoryIdentifier = Self.captureCategory
         let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max($0, 1), repeats: false) }
@@ -98,13 +98,17 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// O Vision parou de responder: enquanto isso nenhuma oferta é avisada, e só reabrir o app resolve.
     /// Sem dígito, sem "R$" e sem "km" (regra do banner). Linhas casam com OfferParser.ownLineMarkers.
     func notifyOCRStuck() {
+        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: Self.ocrStuckContent(), trigger: nil)
+        perform { $0.add(request) }
+    }
+
+    static func ocrStuckContent() -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = "Leitura travada"
         content.body = "O leitor de texto do iPhone parou de responder. Feche o app e abra de novo."
-        content.sound = .default
+        content.sound = MotoTone.stopped.notification      // o mesmo da captura parada: nos dois nenhuma oferta é lida
         content.interruptionLevel = .active
-        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: content, trigger: nil)
-        perform { $0.add(request) }
+        return content
     }
 
     /// Proximidade fica apenas no cartão.
@@ -123,7 +127,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         var body = "Área mapeada: " + Self.withoutDigits(bairro.isEmpty || bairro == name ? name : "\(name), \(bairro)")
         if risk.approximate { body += "\nEndereço aproximado, sem número confirmado." }
         content.body = body
-        content.sound = sound ? .default : nil
+        content.sound = sound ? MotoTone.area.notification : nil      // sai logo depois da oferta e não pode soar como VALE
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory
@@ -145,7 +149,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
-        content.sound = sound ? .default : nil
+        content.sound = sound ? MotoTone.area.notification : nil
         content.interruptionLevel = .active
         content.threadIdentifier = "ofertas"
         content.categoryIdentifier = Self.riskCategory

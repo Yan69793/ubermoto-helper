@@ -81,6 +81,11 @@ struct DriverLimits: Equatable {
         return String(shared.value.name.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
     }
 
+    /// Com o mínimo por km acima da meta, a meta não muda mais a cor da oferta: abaixo do mínimo já é vermelho, e dele para
+    /// cima ela já foi atingida. Continua valendo na cor "com a volta" para casa, que não tem mínimo próprio.
+    /// Os 5% são a folga entre o R$/km que a Uber mostra, usado no mínimo, e a nossa conta, usada na meta.
+    static func goalHasNoEffectOnOffer(goal: Double, minPerKm: Double) -> Bool { minPerKm > 0.001 && goal <= minPerKm * 0.95 }
+
     static func apply(_ reasons: [Reason], to verdict: Verdict) -> Verdict {
         func rank(_ v: Verdict) -> Int { v == .red ? 0 : v == .yellow ? 1 : 2 }
         return reasons.map(\.ceiling).reduce(verdict) { rank($1) < rank($0) ? $1 : $0 }

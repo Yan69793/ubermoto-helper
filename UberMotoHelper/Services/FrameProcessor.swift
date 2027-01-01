@@ -10,7 +10,7 @@ import Foundation
 /// 3. intervalo mínimo de 1,5 s entre OCRs e um OCR por vez. Frame que chega na janela fechada fica
 ///    guardado como pendente e é processado quando a janela abre, para o último estado da tela não se perder.
 ///    O quadro quase igual ao último lido também espera, até a vez do forçado, em vez de sumir;
-/// 4. a mesma oferta (mesma tarifa e km) não é entregue de novo por 60 s.
+/// 4. a mesma oferta (mesma tarifa e km) não é entregue de novo por 60 s, a não ser que saia da tela e volte.
 final class FrameProcessor: @unchecked Sendable {
 
     struct Output: Sendable {
@@ -18,7 +18,7 @@ final class FrameProcessor: @unchecked Sendable {
         let rawText: String
         /// Sessão em que a oferta foi lida. nil = teste manual, sem captura.
         var epoch: Int? = nil
-        /// Oferta já avisada que voltou com o botão "Aceitar". Avisa de novo, mas é a mesma oferta.
+        /// Oferta já avisada que voltou, com o botão "Aceitar" ou depois de sair da tela. Avisa de novo, mas é a mesma.
         var isReoffer = false
     }
 
@@ -92,8 +92,7 @@ final class FrameProcessor: @unchecked Sendable {
     private var flushDue = Date.distantFuture
     /// Só o despertar mais novo vale: quadro com pressa não espera o de um quadro sem pressa.
     private var flushToken = 0
-    /// Ofertas já avisadas, com o último botão lido em cada uma.
-    private var recentOffers: [String: (at: Date, button: OfferParser.UberButton?)] = [:]
+    private var recentOffers = RecentOffers()
     /// Consenso 2 de 3 em sombra: só mede, não decide se a oferta é avisada.
     private var consensus = OfferConsensus()
     private var formatReported = false
@@ -102,7 +101,6 @@ final class FrameProcessor: @unchecked Sendable {
     var minInterval: TimeInterval = 1.5          // `var` só para teste
     var forceInterval: TimeInterval = 4.0
     let changeThreshold: Double = 6.0    // diferença média de luminância (0-255) para considerar "mudou"
-    let dedupeWindow: TimeInterval = 60
     /// Leitura precisa que estourou o prazo e voltou depois ainda é aproveitada até esta idade do quadro.
     /// Depois disso o cartão já saiu da tela e o aviso só confundiria. `var` só para teste.
     var lateResultMaxAge: TimeInterval = 30
@@ -168,7 +166,7 @@ final class FrameProcessor: @unchecked Sendable {
     func reset() {
         lock.withLock {
             lastSignature = []
-            recentOffers = [:]
+            recentOffers = RecentOffers()
             lastOCR = .distantPast
             clearPendingLocked()
             consensus = OfferConsensus()
@@ -402,15 +400,21 @@ final class FrameProcessor: @unchecked Sendable {
         let prefix = fast ? "[modo rápido, só medido, não avisa]\n" : ""
         onDebugText?(prefix + (rejection.map { "[descartado: \($0)]\n" + text } ?? text))
         // Antes da deduplicação: o cartão de aceite repete tarifa e distância da oferta já avisada.
-        if !fast, isCurrentAndNewest(frameAt, epoch: epoch) {
+        let newest = !fast && isCurrentAndNewest(frameAt, epoch: epoch)
+        let accepted = NavigationParser.isAcceptedCard(lines)
+        if newest {
             var screen = Screen(navigation: NavigationParser.read(lines),
-                                acceptedOffer: NavigationParser.isAcceptedCard(lines) ? parsed : nil,
+                                acceptedOffer: accepted ? parsed : nil,
                                 phrases: ScreenVocabulary.phrases(in: lines), at: frameAt, epoch: epoch)
             if case .list(let cards)? = LalamoveParser.read(lines) { screen.lalamoveCards = cards }
             if screen.navigation != nil || screen.acceptedOffer != nil || !screen.phrases.isEmpty
                 || !screen.lalamoveCards.isEmpty { onScreen?(screen) }
         }
-        guard let offer = parsed else { onMetric?(.rejection(rejection)); return }
+        guard let offer = parsed else {
+            if newest { lock.withLock { if isLiveLocked(epoch) { recentOffers.missed(lines: lines) } } }
+            onMetric?(.rejection(rejection))
+            return
+        }
         // Leitura do modo rápido fica em sombra: ele troca 1 por 7 e vírgula, e número errado no aviso é
         // pior que aviso atrasado (AGENTS.md: não inventar tempo nem distância). Não entra no consenso nem
         // na deduplicação. O aviso vem do modo preciso: na releitura seguinte ou, se ele só estourou o
@@ -424,37 +428,28 @@ final class FrameProcessor: @unchecked Sendable {
         onMetric?(.consensus(outcome))
         // Quadro mais velho que uma oferta já avisada (leitura atrasada ou relida) não avisa. Conferir,
         // deduplicar e marcar num bloco só, porque esta função roda em duas filas ao mesmo tempo.
-        enum Verdict { case dead, stale, repeated, reoffer, deliver }
+        enum Verdict { case dead, stale, repeated, reoffer(String), deliver }
         let button = offer.isLalamove ? nil : OfferParser.uberButton(in: lines)
         let verdict: Verdict = lock.withLock {
             if !isLiveLocked(epoch) { return .dead }
             if frameAt < newestDeliveredFrameAt { return .stale }
-            recentOffers = recentOffers.filter { now.timeIntervalSince($0.value.at) < dedupeWindow }
-            if var seen = recentOffers[offer.signature] {
-                // O pedido da Lalamove fica aberto o tempo que o motorista quiser. Enquanto está na tela, é o mesmo aviso.
-                if offer.isLalamove { seen.at = now }
-                // A corrida do Radar que volta como "Exclusivo" é uma chamada nova para o motorista (visto na tela em
-                // 23/12/2026). Uma vez só: depois de "Aceitar", o botão guardado não volta atrás.
-                let turned = seen.button == .interest && button == .accept
-                if turned {
-                    seen.at = now
-                    newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
-                }
-                if seen.button != .accept { seen.button = button ?? seen.button }
-                recentOffers[offer.signature] = seen
-                return turned ? .reoffer : .repeated
+            let seen = recentOffers.observe(offer, lines: lines, button: button,
+                                             accepted: NavigationParser.mentionsAccepted(lines), counts: newest, at: now)
+            if seen != .repeated { newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt) }
+            switch seen {
+            case .deliver: return .deliver
+            case .repeated: return .repeated
+            case .turnedIntoAccept: return .reoffer("mesma oferta com Aceitar, avisada de novo")
+            case .returned: return .reoffer("mesma oferta voltou depois de sair da tela, avisada de novo")
             }
-            recentOffers[offer.signature] = (now, button)
-            newestDeliveredFrameAt = max(newestDeliveredFrameAt, frameAt)
-            return .deliver
         }
         switch verdict {
         case .dead: return
         case .stale: onMetric?(.ocrFallback("oferta de quadro anterior a outra já avisada")); return
         case .repeated: onMetric?(.offerRepeated); return
-        case .reoffer:
+        case .reoffer(let why):
             onOffer?(Output(offer: offer, rawText: text, epoch: epoch, isReoffer: true))
-            onMetric?(.ride("mesma oferta com Aceitar, avisada de novo"))
+            onMetric?(.ride(why))
             return
         case .deliver: break
         }

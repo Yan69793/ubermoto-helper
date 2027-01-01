@@ -44,7 +44,8 @@ enum SettingsStore {
     static func register() {
         UserDefaults.standard.register(defaults: [
             SettingsKeys.costPerKm: 0.40,
-            SettingsKeys.minRevenuePerKm: 1.20,
+            // Igual ao mínimo por km abaixo. Com 1,20 a meta nascia sem efeito na oferta (30/12).
+            SettingsKeys.minRevenuePerKm: 1.50,
             SettingsKeys.minRevenuePerHour: 25.0,
             // Pedido do Yan em 23/12: abaixo de R$ 10 ou de R$ 1,50 por km é NÃO VALE.
             SettingsKeys.minFare: 10.0,

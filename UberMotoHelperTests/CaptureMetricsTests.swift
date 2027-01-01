@@ -263,6 +263,38 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertNil(empty.merging(empty).dropTimes)
     }
 
+    /// 28/12: quatro quedas encerradas pelo sistema e a tela dizia zero.
+    func testDropCountIncludesTheOnesEndedByTheSystem() {
+        var m = CaptureMetrics(day: "2026-12-28")
+        XCTAssertEqual(m.dropCount, 0)
+        for _ in 0..<4 { m.record(.captureError(moment: .drop, label: "SCStream -3817 encerrada pelo sistema a pedido", background: true)) }
+        XCTAssertEqual(m.value(.streamDrop), 0)
+        XCTAssertEqual(m.dropCount, 4)
+        XCTAssertTrue(m.summaryLines.contains { $0.hasPrefix("Quedas: 4, tentativas 0") })
+        // A queda que o app tenta religar passa pelos dois registros e conta uma vez.
+        m.record(.captureError(moment: .drop, label: "SCStream -3805", background: true))
+        m.record(.streamDrop)
+        XCTAssertEqual(m.dropCount, 5)
+    }
+
+    func testBatteryStepIsCountedOnce() {
+        var lowest: Double?, total = 0.0
+        func read(_ charge: Double?) {
+            let step = CaptureMetrics.discharge(lowest: lowest, charge: charge)
+            lowest = step.lowest
+            total += step.points ?? 0
+        }
+        for charge in [0.50, 0.45, 0.50, 0.45, 0.50, 0.45] { read(charge) }
+        XCTAssertEqual(total, 5, accuracy: 0.001, "oscilar no degrau não é gastar de novo")
+        read(0.40)
+        XCTAssertEqual(total, 10, accuracy: 0.001)
+        read(nil)            // carregador
+        read(0.80)
+        XCTAssertEqual(total, 10, accuracy: 0.001, "depois de carregar começa de novo")
+        read(0.75)
+        XCTAssertEqual(total, 15, accuracy: 0.001)
+    }
+
     /// Arquivo gravado antes do campo existir tem de continuar legível, senão o dia seria renomeado e zerado.
     func testDayFileWithoutDropTimesStillDecodes() throws {
         let old = Data(#"{"day":"2026-12-21","counters":{"streamDrop":2},"maxima":{}}"#.utf8)

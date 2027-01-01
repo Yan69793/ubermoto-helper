@@ -53,6 +53,30 @@ final class DriverLimitsTests: XCTestCase {
         }
     }
 
+    /// Meta de 1,40 com mínimo de 1,50 (iPhone do dono em 28/12): nenhuma oferta sai "no limite" pelo km.
+    func testGoalBelowTheMinimumPerKmHasNoEffectOnTheOffer() {
+        // Com o R$/km da Uber no teto do que a tela permite, que é quando ela aprova e a nossa conta dá menos.
+        func colors(goal: Double) -> Set<Verdict> {
+            let settings = CostSettings(costPerKm: 0.44, minRevenuePerKm: goal, minRevenuePerHour: 20, limits: DriverLimits(minPerKm: 1.5))
+            var seen: Set<Verdict> = []
+            for km in [2.0, 6.8, 10, 25] {
+                for perKm in stride(from: 1.0, through: 2.5, by: 0.01) {
+                    var offer = ParsedOffer(fare: perKm * km, pickupKm: 1, tripKm: km - 1)
+                    for shown in [nil, OfferParser.platformPerKmRange(fare: offer.fare, displayedKm: km).upperBound] {
+                        offer.platformPerKm = shown
+                        seen.insert(OfferCalculator.analyze(offer, settings: settings).verdict)
+                    }
+                }
+            }
+            return seen
+        }
+        for (goal, silent) in [(1.40, true), (1.50, false), (1.60, false)] {
+            XCTAssertEqual(DriverLimits.goalHasNoEffectOnOffer(goal: goal, minPerKm: 1.5), silent, "\(goal)")
+            XCTAssertEqual(colors(goal: goal).contains(.yellow), !silent, "\(goal)")
+        }
+        XCTAssertFalse(DriverLimits.goalHasNoEffectOnOffer(goal: 1.40, minPerKm: 0), "mínimo desligado")
+    }
+
     func testPerKmLimitComparesWhatTheScreenShows() {
         func reasons(_ fare: Double, _ km: Double, min: Double = 1.5) -> [DriverLimits.Reason] {
             DriverLimits(minPerKm: min).reasons(for: ParsedOffer(fare: fare, pickupKm: 1, tripKm: km - 1))

@@ -33,7 +33,7 @@ struct CaptureHealthView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Continuidade") {
-                    LabeledContent("Quedas", value: count(metrics, .streamDrop))
+                    LabeledContent("Quedas", value: String(metrics.dropCount))
                     LabeledContent("Tentativas automáticas", value: count(metrics, .resumeAttempt))
                     LabeledContent("Voltas automáticas", value: count(metrics, .captureBackAuto))
                     LabeledContent("Voltas pelo seletor", value: count(metrics, .captureBackManual))

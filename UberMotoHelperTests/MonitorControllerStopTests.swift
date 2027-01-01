@@ -124,13 +124,18 @@ final class MonitorControllerStopTests: XCTestCase {
     }
 
     /// Os dois mínimos valem sem ninguém abrir Ajustes, e o motorista pode desligar.
-    func testMinimumsAreOnByDefault() {
+    func testMinimumsAreOnByDefault() throws {
         let keys = [SettingsKeys.minFare, SettingsKeys.minPerKm]
         let saved = keys.map { ($0, UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[$0]) }
         defer { saved.forEach { UserDefaults.standard.set($0.1, forKey: $0.0) } }
         keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         SettingsStore.register()
         XCTAssertEqual(SettingsStore.current().limits, DriverLimits(minFare: 10, minPerKm: 1.5))
+        // A meta inicial não pode nascer sem efeito, abaixo do mínimo por km (30/12). Lê o valor registrado, não o do aparelho.
+        let initial = UserDefaults.standard.volatileDomain(forName: UserDefaults.registrationDomain)
+        let goal = try XCTUnwrap(initial[SettingsKeys.minRevenuePerKm] as? Double), floor = try XCTUnwrap(initial[SettingsKeys.minPerKm] as? Double)
+        XCTAssertGreaterThanOrEqual(goal, floor)
+        XCTAssertFalse(DriverLimits.goalHasNoEffectOnOffer(goal: goal, minPerKm: floor))
         keys.forEach { UserDefaults.standard.set(0.0, forKey: $0) }
         XCTAssertEqual(SettingsStore.current().limits, DriverLimits())
     }

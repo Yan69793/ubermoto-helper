@@ -76,6 +76,13 @@ enum NavigationParser {
             && !lines.contains { $0.contains("tenho interesse") || $0.contains("aceitar") }
     }
 
+    /// Basta um dos dois textos. Serve só para calar a volta de uma oferta já avisada, nunca para marcar aceite.
+    static func mentionsAccepted(_ raw: [String]) -> Bool {
+        let lines = raw.filter { !OfferParser.isOwnLine($0) }.map { $0.lowercased() }
+        return lines.contains { $0.contains("viagem encontrada") || $0.contains("iniciar navega") }
+            && OfferParser.uberButton(in: raw) == nil
+    }
+
     private static func distance(_ value: String, _ unit: String) -> Double? {
         guard let n = Double(value.replacingOccurrences(of: ",", with: ".")) else { return nil }
         return unit == "m" ? n / 1_000 : n
