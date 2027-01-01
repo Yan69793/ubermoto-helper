@@ -14,6 +14,10 @@ final class OCRServiceTests: XCTestCase {
     private func blankBuffer() -> CVPixelBuffer {
         var pb: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pb)
+        // O sistema não zera a memória: sem isto podia sobrar pedaço do cartão desenhado por outro teste e o Vision lia texto.
+        CVPixelBufferLockBaseAddress(pb!, [])
+        memset(CVPixelBufferGetBaseAddress(pb!)!, 0, CVPixelBufferGetBytesPerRow(pb!) * CVPixelBufferGetHeight(pb!))
+        CVPixelBufferUnlockBaseAddress(pb!, [])
         return pb!
     }
 

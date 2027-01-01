@@ -37,10 +37,16 @@ final class CaptureRecoveryTests: XCTestCase {
 
     private func make(_ capture: FakeCapture, active: Bool = true, patience: TimeInterval = 60,
                       onClear: @escaping @MainActor () -> Void = {},
+                      onAcknowledge: @escaping @MainActor () -> Void = {},
                       onWarning: @escaping @MainActor (TimeInterval?) -> Void = { _ in },
+                      upcoming: Bool = false,
+                      lowPower: @escaping @MainActor () -> Bool = { false },
                       watch: WatchStore = WatchStore(directory: nil)) -> MonitorController {
-        MonitorController(dependencies: .init(clearCaptureStopped: onClear, notifyCaptureStopped: onWarning,
+        MonitorController(dependencies: .init(clearCaptureStopped: onClear, acknowledgeCaptureStopped: onAcknowledge,
+                                              notifyCaptureStopped: onWarning,
+                                              hasUpcomingStoppedNotice: { upcoming },
                                               requestAuthorization: {}, notificationProblem: { nil },
+                                              isLowPower: lowPower,
                                               isAppActive: { active },
                                               resumePatience: patience),
                           capture: capture, watch: watch)
@@ -85,7 +91,8 @@ final class CaptureRecoveryTests: XCTestCase {
         XCTAssertEqual(capture.resumes, 0)
     }
 
-    /// Encerrada pelo controle do sistema com o Uber na frente: para, não religa e avisa depois de limpar.
+    /// Encerrada pelo controle do sistema com o Uber na frente: para, não religa e avisa. Sem limpar antes: o iOS apaga
+    /// em outra thread e poderia levar junto as repetições recém-agendadas.
     func testStopFromSystemInBackgroundWarnsOnce() {
         let capture = FakeCapture()
         var log: [String] = []
@@ -95,7 +102,7 @@ final class CaptureRecoveryTests: XCTestCase {
         log = []
         capture.drop(byUser: true)
         XCTAssertEqual(monitor.state, .idle)
-        XCTAssertEqual(log, ["limpa", "avisa"])
+        XCTAssertEqual(log, ["avisa"])
         capture.canResume = true
         monitor.openedByDriver()
         XCTAssertEqual(capture.resumes, 0, "pedido de parar não religa sozinho")
@@ -223,6 +230,167 @@ final class CaptureRecoveryTests: XCTestCase {
         monitor.restartFromNotification()
         await fulfillment(of: [again], timeout: 10)
         XCTAssertEqual(capture.starts, 0)
+    }
+
+    // MARK: Repetições do aviso
+
+    /// O que estaria agendado no iPhone: o mesmo identificador substitui, e limpar tira todos.
+    @MainActor private final class Scheduled {
+        private(set) var waits: [String: TimeInterval] = [:]
+        private(set) var log: [String] = []
+        func warn(_ delay: TimeInterval?) {
+            log.append("agenda")
+            for item in CaptureNotice.schedule(after: delay) { waits[item.id] = item.delay ?? 0 }
+        }
+        func clear() { log.append("limpa"); CaptureNotice.allIDs.forEach { waits[$0] = nil } }
+        func acknowledge() { log.append("atende"); waits[CaptureNotice.stoppedID] = nil }
+        func restartLog() { log = [] }
+        var sorted: [TimeInterval] { waits.values.sorted() }
+    }
+
+    private func make(_ capture: FakeCapture, active: Bool = true, scheduled: Scheduled) -> MonitorController {
+        make(capture, active: active, onClear: { scheduled.clear() }, onAcknowledge: { scheduled.acknowledge() },
+             onWarning: { scheduled.warn($0) })
+    }
+
+    func testDropSchedulesTheRepeatsAndCaptureBackCancelsThem() {
+        let capture = FakeCapture()
+        let scheduled = Scheduled()
+        let monitor = make(capture, scheduled: scheduled)
+        let limit = MonitorController.silenceLimit
+        capture.finishResume()
+        XCTAssertEqual(scheduled.sorted, [limit, limit + 600, limit + 1_200], "o stream pode morrer sem avisar o app")
+        capture.drop()
+        XCTAssertEqual(scheduled.sorted, [15, 615, 1_215])
+        monitor.openedByDriver()
+        scheduled.restartLog()
+        capture.finishResume()
+        XCTAssertEqual(scheduled.log, ["limpa", "agenda"], "as da queda saem antes de o vigia armar as dele")
+        XCTAssertEqual(scheduled.sorted, [limit, limit + 600, limit + 1_200])
+    }
+
+    func testStopCancelsTheRepeats() {
+        for dropped in [true, false] {
+            let capture = FakeCapture()
+            let scheduled = Scheduled()
+            let monitor = make(capture, scheduled: scheduled)
+            capture.finishResume()
+            if dropped { capture.drop() }
+            XCTAssertEqual(scheduled.waits.count, 3)
+            monitor.stop()
+            XCTAssertEqual(scheduled.waits, [:], "caída antes de parar: \(dropped)")
+        }
+    }
+
+    /// Encerrada pelo sistema (tela apagada): com o Uber na frente a série recomeça, com o app na tela não sobra nada.
+    func testStopFromSystemSchedulesTheRepeatsOnlyAwayFromTheApp() {
+        for away in [true, false] {
+            let capture = FakeCapture()
+            let scheduled = Scheduled()
+            let monitor = make(capture, active: !away, scheduled: scheduled)
+            capture.finishResume()
+            capture.drop(byUser: true)
+            XCTAssertEqual(scheduled.sorted, away ? [0, 600, 1_200] : [])
+            XCTAssertEqual(monitor.state, .idle)
+        }
+    }
+
+    func testFramesAfterSilenceCancelTheRepeatsOfThatSilence() {
+        let capture = FakeCapture()
+        let scheduled = Scheduled()
+        let monitor = make(capture, scheduled: scheduled)
+        capture.finishResume()
+        scheduled.restartLog()
+        monitor.framesArrived(at: Date.now.addingTimeInterval(MonitorController.silenceLimit + 20))
+        XCTAssertEqual(scheduled.log, ["limpa", "agenda"])
+    }
+
+    /// Tocou no aviso e saiu do seletor sem escolher: a leitura continua desligada, e o silêncio aqui seria o erro.
+    func testPickerLeftWithoutChoosingKeepsTheRepeats() async {
+        let capture = FakeCapture()
+        let scheduled = Scheduled()
+        let monitor = make(capture, active: false, scheduled: scheduled)
+        capture.finishResume()
+        capture.drop(byUser: true)
+        await monitor.start()
+        XCTAssertEqual(monitor.state, .picking)
+        XCTAssertEqual(scheduled.sorted, [600, 1_200], "o aviso imediato já foi atendido")
+        capture.onStateChange?(.idle)
+        XCTAssertEqual(scheduled.sorted, [600, 1_200])
+        scheduled.restartLog()
+        capture.finishResume()
+        XCTAssertEqual(scheduled.log, ["limpa", "agenda"])
+    }
+
+    /// Botão da aba Monitor: só com a captura caída e aviso por tocar, e cala tudo.
+    func testSilenceIsOfferedWhileDownAndCancelsEverything() async {
+        let capture = FakeCapture()
+        let scheduled = Scheduled()
+        let monitor = make(capture, scheduled: scheduled)
+        XCTAssertFalse(monitor.canSilenceStoppedNotices, "nunca ligada")
+        capture.finishResume()
+        XCTAssertFalse(monitor.canSilenceStoppedNotices, "ligada já tem o Parar")
+        capture.drop()
+        XCTAssertTrue(monitor.canSilenceStoppedNotices)
+        await monitor.start()
+        XCTAssertFalse(monitor.canSilenceStoppedNotices, "com o seletor aberto o botão é o Parar")
+        capture.onStateChange?(.idle)
+        XCTAssertTrue(monitor.canSilenceStoppedNotices, "saiu do seletor sem escolher: as repetições continuam")
+        monitor.stop()
+        XCTAssertFalse(monitor.canSilenceStoppedNotices)
+        XCTAssertEqual(scheduled.waits, [:])
+    }
+
+    func testSilenceAfterStopFromSystemOnlyWhenSomethingWillRing() {
+        for away in [true, false] {
+            let capture = FakeCapture()
+            let monitor = make(capture, active: !away)
+            capture.finishResume()
+            capture.drop(byUser: true)
+            XCTAssertEqual(monitor.canSilenceStoppedNotices, away)
+        }
+    }
+
+    /// O iOS encerrou o app depois da queda: as repetições agendadas continuam e precisam do botão no processo novo.
+    func testSilenceIsOfferedForNoticesLeftByAnEarlierProcess() {
+        var cleared = 0
+        let monitor = make(FakeCapture(), onClear: { cleared += 1 }, upcoming: true)
+        XCTAssertTrue(monitor.canSilenceStoppedNotices)
+        monitor.stop()
+        XCTAssertEqual(cleared, 1)
+        XCTAssertFalse(monitor.canSilenceStoppedNotices)
+    }
+
+    // MARK: Conferir leitura
+
+    /// O que o comando dos Atalhos pergunta. Stream calado além do vigia conta como desligado, mesmo com o estado "ligada".
+    func testReadingIsOnlyOnWithFreshFrames() {
+        let capture = FakeCapture()
+        let monitor = make(capture)
+        XCTAssertFalse(monitor.isReading())
+        XCTAssertFalse(ReadingCheck.shared.isReading(), "o comando pergunta ao controlador em uso")
+        capture.finishResume()
+        XCTAssertTrue(monitor.isReading())
+        XCTAssertTrue(ReadingCheck.shared.isReading())
+        XCTAssertTrue(monitor.isReading(at: Date.now.addingTimeInterval(MonitorController.silenceLimit - 10)))
+        XCTAssertFalse(monitor.isReading(at: Date.now.addingTimeInterval(MonitorController.silenceLimit + 10)))
+        capture.onStateChange?(.picking)
+        XCTAssertFalse(monitor.isReading(), "com o seletor aberto nada é lido")
+        capture.finishResume()
+        capture.drop()
+        XCTAssertFalse(monitor.isReading())
+    }
+
+    // MARK: Pouca Energia
+
+    func testDropRecordsLowPowerAtThatMoment() {
+        for (lowPower, word) in [(true, "ligada"), (false, "desligada")] {
+            let capture = FakeCapture()
+            let monitor = make(capture, lowPower: { lowPower })
+            capture.onCaptureError?(.drop, "com.apple.ScreenCaptureKit.SCStreamErrorDomain", CaptureFailure.userStoppedCode)
+            XCTAssertEqual(MetricsStore.shared.today().dropTimes?.last?.hasSuffix(", Pouca Energia \(word))"), true)
+            _ = monitor
+        }
     }
 
     func testNotificationProblemIsShownAndClears() async {

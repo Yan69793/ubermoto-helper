@@ -1,6 +1,22 @@
 import Foundation
 import UserNotifications
 
+/// O que os avisos de leitura desligada pedem à Central do iOS. Existe para o teste provar o que fica agendado e o que sai.
+protocol NoticeCenter: AnyObject {
+    /// `done` recebe se o iOS aceitou.
+    func schedule(_ request: UNNotificationRequest, done: (@Sendable (Bool) -> Void)?)
+    func cancel(_ ids: [String])
+    func withdraw(_ ids: [String])
+}
+
+extension UNUserNotificationCenter: NoticeCenter {
+    func schedule(_ request: UNNotificationRequest, done: (@Sendable (Bool) -> Void)?) {
+        add(request) { error in done?(error == nil) }
+    }
+    func cancel(_ ids: [String]) { removePendingNotificationRequests(withIdentifiers: ids) }
+    func withdraw(_ ids: [String]) { removeDeliveredNotifications(withIdentifiers: ids) }
+}
+
 /// Notificação local com o resumo da oferta. Notificação do iOS não aceita cor de fundo,
 /// então a cor vai num marcador colorido no título; dentro do app o cartão usa a cor de verdade.
 final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
@@ -26,6 +42,16 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// 324 s parado em `showPinned` ao abrir). Fila única, para remover e agendar continuarem em ordem.
     var perform: (@escaping @Sendable (UNUserNotificationCenter) -> Void) -> Void =
         NotificationService.outbox(on: DispatchQueue(label: "ubermoto.notificacoes", qos: .userInitiated))
+
+    /// Só o teste preenche. nil = a Central do iOS.
+    var noticeCenter: (any NoticeCenter)?
+
+    /// Horários de "Captura parou", para o comando "Conferir leitura" e o botão de encerrar da aba Monitor.
+    var stoppedRings = StoppedRings()
+
+    private func withNoticeCenter(_ work: @escaping @Sendable (any NoticeCenter) -> Void) {
+        perform { [noticeCenter] center in work(noticeCenter ?? center) }
+    }
 
     static func outbox(on queue: DispatchQueue) -> (@escaping @Sendable (UNUserNotificationCenter) -> Void) -> Void {
         { work in queue.async { work(.current()) } }
@@ -76,21 +102,47 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     static let category = "oferta"
     static let captureCategory = "captura"
-    /// Identificador fixo: um aviso novo substitui o anterior em vez de empilhar.
-    static let captureStoppedID = "captura-parou"
 
-    /// Aviso de que a leitura parou e não religou sozinha. Sem "R$" e sem número com "km" (regra do banner).
+    /// Aviso de que a leitura parou e não religou sozinha, com as duas repetições (`CaptureNotice`).
     /// `after` = agenda no sistema (sai mesmo com o app suspenso). nil = agora.
+    /// Chamar de novo troca a série inteira: as repetições recomeçam a contar do aviso novo.
     func notifyCaptureStopped(after delay: TimeInterval? = nil) {
+        stoppedRings.scheduled(after: delay)
+        let requests = Self.captureStoppedRequests(after: delay)
+        withNoticeCenter { center in requests.forEach { center.schedule($0, done: nil) } }
+    }
+
+    static func captureStoppedRequests(after delay: TimeInterval?) -> [UNNotificationRequest] {
+        let content = readingContent(title: CaptureNotice.stoppedTitle, body: CaptureNotice.stoppedBody)
+        return CaptureNotice.schedule(after: delay).map { item in
+            let trigger = item.delay.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+            return UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
+        }
+    }
+
+    /// Comando "Conferir leitura". Devolve se o iOS aceitou o aviso, e só volta depois da resposta: terminado o comando,
+    /// o iOS pode suspender o app com o aviso ainda na fila.
+    func notifyReadingOff() async -> Bool {
+        let request = UNNotificationRequest(identifier: CaptureNotice.checkID, content: Self.readingOffContent(), trigger: nil)
+        return await withCheckedContinuation { done in
+            withNoticeCenter { $0.schedule(request) { done.resume(returning: $0) } }
+        }
+    }
+
+    static func readingOffContent() -> UNMutableNotificationContent {
+        readingContent(title: CaptureNotice.checkTitle, body: CaptureNotice.checkBody)
+    }
+
+    /// O toque abre o seletor de tela (`captureCategory`).
+    private static func readingContent(title: String, body: String) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = "Captura parou"
-        content.body = "A leitura das ofertas está desligada. Toque para religar."
+        content.title = title
+        content.body = body
         content.sound = MotoTone.stopped.notification      // o som padrão é o do VALE quando o tom próprio está desligado
         content.interruptionLevel = .active
-        content.categoryIdentifier = Self.captureCategory
-        let trigger = delay.map { UNTimeIntervalNotificationTrigger(timeInterval: max($0, 1), repeats: false) }
-        let request = UNNotificationRequest(identifier: Self.captureStoppedID, content: content, trigger: trigger)
-        perform { $0.add(request) }
+        content.categoryIdentifier = captureCategory
+        content.threadIdentifier = "captura"               // as repetições ficam juntas na Central
+        return content
     }
 
     static let ocrStuckID = "leitor-travado"
@@ -210,11 +262,22 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         return lines.isEmpty ? nil : ("Corridas guardadas", lines.joined(separator: "\n"))
     }
 
-    /// Tira o aviso da Central e cancela o agendado quando a captura volta.
+    /// A captura voltou ou o motorista parou: tira os avisos da Central e cancela tudo que estava agendado.
     func clearCaptureStopped() {
-        perform { center in
-            center.removePendingNotificationRequests(withIdentifiers: [Self.captureStoppedID])
-            center.removeDeliveredNotifications(withIdentifiers: [Self.captureStoppedID])
+        stoppedRings.cleared()
+        withNoticeCenter { center in
+            center.cancel(CaptureNotice.allIDs)
+            center.withdraw(CaptureNotice.allIDs)
+        }
+    }
+
+    /// O motorista abriu o seletor: o que já saiu foi atendido. As repetições continuam agendadas até a captura ligar,
+    /// porque sair do seletor sem escolher deixa a leitura desligada.
+    func acknowledgeCaptureStopped() {
+        stoppedRings.acknowledged()
+        withNoticeCenter { center in
+            center.cancel([CaptureNotice.stoppedID])
+            center.withdraw(CaptureNotice.allIDs)
         }
     }
 

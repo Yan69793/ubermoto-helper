@@ -263,6 +263,22 @@ final class CaptureMetricsTests: XCTestCase {
         XCTAssertNil(empty.merging(empty).dropTimes)
     }
 
+    /// A Pouca Energia encurta o bloqueio da tela e é hipótese para as quedas. Sem a leitura, a linha não diz nada.
+    func testDropLineSaysWhetherLowPowerWasOn() throws {
+        let at = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 2, hour: 19, minute: 41, second: 6)))
+        var m = CaptureMetrics(day: "2027-01-02")
+        for lowPower in [true, false, nil] {
+            m.record(.captureError(moment: .drop, label: "SCStream -3817", background: true, lowPower: lowPower), now: at)
+        }
+        XCTAssertEqual(m.dropTimes, ["19:41:06 SCStream -3817 (fundo, Pouca Energia ligada)",
+                                     "19:41:06 SCStream -3817 (fundo, Pouca Energia desligada)",
+                                     "19:41:06 SCStream -3817 (fundo)"])
+        XCTAssertEqual(m.entries(.captureError).map(\.key), ["queda SCStream -3817 (fundo)"], "o contador continua comparável com os dias antigos")
+        XCTAssertEqual(m.dropCount, 3)
+        m.record(.captureError(moment: .resume, label: "SCStream -3802", background: true, lowPower: true), now: at)
+        XCTAssertEqual(m.dropTimes?.count, 3, "falha de religar não é queda")
+    }
+
     /// 28/12: quatro quedas encerradas pelo sistema e a tela dizia zero.
     func testDropCountIncludesTheOnesEndedByTheSystem() {
         var m = CaptureMetrics(day: "2026-12-28")

@@ -43,6 +43,8 @@ let package = Package(
                 "LalamoveParserTests.swift",
                 "WorkPaceTests.swift",
                 "WatchLogTests.swift",
+                "CaptureNoticeTests.swift",
+                "ReadingCheckTests.swift",
             ]
         ),
     ]

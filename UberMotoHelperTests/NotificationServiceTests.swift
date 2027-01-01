@@ -1,3 +1,5 @@
+import AppIntents
+import CoreVideo
 import UserNotifications
 import XCTest
 @testable import UberMotoHelper
@@ -62,6 +64,7 @@ final class NotificationServiceTests: XCTestCase {
         assertOneJob("guardadas, com corrida") { service.showPinned(current: "Rua A", next: nil) }
         assertOneJob("captura voltou") { service.clearCaptureStopped() }
         assertOneJob("captura parou") { service.notifyCaptureStopped(after: 60) }
+        assertOneJob("aviso atendido") { service.acknowledgeCaptureStopped() }
         assertOneJob("leitor travado") { service.notifyOCRStuck() }
         assertOneJob("ofertas vencidas") { service.removeDeliveredOffers(for: [UUID()]) }
         let offer = ParsedOffer(fare: 10, pickupKm: 1, tripKm: 5, pickupMin: 3, tripMin: 12, pickupUnknown: false)
@@ -86,6 +89,167 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(content.title, "Leitura travada")
         XCTAssertEqual(content.sound, MotoTone.stopped.notification)
         XCTAssertNotEqual(content.sound, .default)
+    }
+
+    /// O aviso e as duas repetições saem iguais, com a categoria que leva o toque ao seletor.
+    func testStoppedNoticeCarriesItsTwoRepeats() {
+        MotoTone.prepare()
+        for (delay, waits) in [(nil, [nil, 600, 1_200]), (15, [15, 615, 1_215])] as [(TimeInterval?, [TimeInterval?])] {
+            let requests = NotificationService.captureStoppedRequests(after: delay)
+            XCTAssertEqual(requests.map(\.identifier), CaptureNotice.schedule(after: delay).map(\.id))
+            XCTAssertEqual(requests.map { ($0.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval }, waits)
+            XCTAssertEqual(requests.filter { $0.trigger?.repeats == true }.count, 0, "depois das duas, silêncio")
+            for request in requests {
+                XCTAssertEqual(request.content.title, CaptureNotice.stoppedTitle)
+                XCTAssertEqual(request.content.body, CaptureNotice.stoppedBody)
+                XCTAssertEqual(request.content.categoryIdentifier, NotificationService.captureCategory)
+                XCTAssertEqual(request.content.sound, MotoTone.stopped.notification)
+                XCTAssertEqual(request.content.interruptionLevel, .active)
+            }
+        }
+    }
+
+    /// Central falsa: o mesmo identificador substitui, e o que sai na hora vai direto para a lista de entregues.
+    private final class FakeCenter: NoticeCenter, @unchecked Sendable {
+        private(set) var pending: [String: TimeInterval] = [:]
+        private(set) var delivered: [String] = []
+        var refuses = false
+        func schedule(_ request: UNNotificationRequest, done: (@Sendable (Bool) -> Void)?) {
+            if !refuses {
+                let wait = (request.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval
+                pending[request.identifier] = wait
+                if wait == nil { delivered.removeAll { $0 == request.identifier }; delivered.append(request.identifier) }
+            }
+            done?(!refuses)
+        }
+        func cancel(_ ids: [String]) { ids.forEach { pending[$0] = nil } }
+        func withdraw(_ ids: [String]) { delivered.removeAll(where: ids.contains) }
+        /// Passa o tempo: o que venceu sai.
+        func elapse(_ seconds: TimeInterval) {
+            for (id, wait) in pending.sorted(by: { $0.value < $1.value }) {
+                pending[id] = wait > seconds ? wait - seconds : nil
+                if wait <= seconds { delivered.append(id) }
+            }
+        }
+        var waits: [TimeInterval] { pending.values.sorted() }
+    }
+
+    private static func scratchDefaults() -> UserDefaults {
+        let name = "avisos-teste"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    private func service(_ center: FakeCenter) -> NotificationService {
+        let service = NotificationService()
+        service.perform = { $0(.current()) }
+        service.noticeCenter = center
+        service.stoppedRings = StoppedRings(defaults: Self.scratchDefaults())
+        return service
+    }
+
+    func testRepeatsSurviveTheTapAndAreAllCancelledWhenCaptureIsBack() {
+        let center = FakeCenter()
+        let service = service(center)
+        service.notifyCaptureStopped(after: nil)
+        XCTAssertEqual(center.delivered, [CaptureNotice.stoppedID])
+        XCTAssertEqual(center.waits, [600, 1_200])
+        center.elapse(600)
+        XCTAssertEqual(center.delivered.count, 2, "a repetição não substitui o aviso imediato")
+        service.acknowledgeCaptureStopped()
+        XCTAssertEqual(center.delivered, [], "seletor aberto: o que já saiu foi atendido")
+        XCTAssertEqual(center.waits, [600], "a leitura ainda não voltou")
+        service.clearCaptureStopped()
+        XCTAssertEqual(center.pending, [:])
+
+        service.notifyCaptureStopped(after: 15)
+        XCTAssertEqual(center.waits, [15, 615, 1_215])
+        service.notifyCaptureStopped(after: 150)
+        XCTAssertEqual(center.waits, [150, 750, 1_350], "aviso novo troca a série inteira")
+        service.acknowledgeCaptureStopped()
+        XCTAssertEqual(center.waits, [750, 1_350], "o imediato agendado também foi atendido")
+        center.elapse(2_000)
+        service.clearCaptureStopped()
+        XCTAssertEqual(center.delivered, [], "voltou: nada fica na Central")
+    }
+
+    func testReadingOffNoticeIsDeliveredAndReportsRefusal() async {
+        let center = FakeCenter()
+        let service = service(center)
+        let accepted = await service.notifyReadingOff()
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(center.delivered, [CaptureNotice.checkID])
+        service.clearCaptureStopped()
+        XCTAssertEqual(center.delivered, [], "com a leitura ligada o aviso do comando não faz sentido")
+        center.refuses = true
+        let refused = await service.notifyReadingOff()
+        XCTAssertFalse(refused)
+        XCTAssertEqual(center.delivered, [])
+    }
+
+    /// Controlador com as dependências de produção até a Central: da queda ao Parar.
+    @MainActor
+    func testWholeDropFromControllerToTheCenter() async {
+        final class Capture: CaptureControlling {
+            var onFrame: (@Sendable (CVPixelBuffer) -> Void)?
+            var onStateChange: (@MainActor (ScreenCaptureService.State) -> Void)?
+            var onCaptureLost: (@MainActor (_ afterResume: Bool, _ byUser: Bool) -> Void)?
+            var onCaptureError: (@MainActor (CaptureFailure.Moment, _ domain: String, _ code: Int) -> Void)?
+            var onFrameStats: (@Sendable (ScreenCaptureService.FrameStats) -> Void)?
+            @MainActor var canResume: Bool { false }
+            @MainActor var isResuming: Bool { false }
+            @MainActor func start() { onStateChange?(.picking) }
+            @MainActor func stop() { onStateChange?(.idle) }
+            @MainActor func resume() -> Bool { false }
+        }
+        let capture = Capture()
+        let monitor = MonitorController(dependencies: .init(requestAuthorization: {}, notificationProblem: { nil },
+                                                            isAppActive: { false }),
+                                        capture: capture, watch: WatchStore(directory: nil))
+        // Depois do init: ele registra categorias na Central de verdade, que no simulador pode demorar.
+        let shared = NotificationService.shared
+        let center = FakeCenter()
+        let perform = shared.perform
+        let rings = shared.stoppedRings
+        shared.stoppedRings = StoppedRings(defaults: Self.scratchDefaults())
+        shared.perform = { $0(.current()) }
+        shared.noticeCenter = center
+        defer { shared.perform = perform; shared.noticeCenter = nil; shared.stoppedRings = rings }
+
+        capture.onStateChange?(.running)
+        XCTAssertEqual(center.waits, [150, 750, 1_350])
+        XCTAssertTrue(shared.stoppedRings.hasUpcoming(), "o vigia também deixa aviso agendado")
+        capture.onCaptureLost?(false, true)                 // tela apagada com o Uber na frente
+        XCTAssertTrue(shared.stoppedRings.isNear(.now, within: 5), "acabou de tocar")
+        XCTAssertEqual(center.delivered, [CaptureNotice.stoppedID])
+        XCTAssertEqual(center.waits, [600, 1_200])
+        await monitor.start()
+        capture.onStateChange?(.idle)                       // saiu do seletor sem escolher
+        XCTAssertEqual(center.delivered, [])
+        XCTAssertEqual(center.waits, [600, 1_200])
+        await monitor.start()
+        capture.onStateChange?(.running)
+        XCTAssertEqual(center.waits, [150, 750, 1_350])
+        monitor.stop()
+        XCTAssertEqual(center.pending, [:])
+        XCTAssertEqual(center.delivered, [])
+        XCTAssertFalse(shared.stoppedRings.hasUpcoming())
+    }
+
+    /// Em primeiro plano o comando tiraria o mapa da frente com a moto andando.
+    func testReadingCheckNeverOpensTheApp() {
+        XCTAssertEqual(ReadingCheckIntent.supportedModes, .background)
+    }
+
+    func testReadingOffNoticeOpensThePickerWhenTapped() {
+        MotoTone.prepare()
+        let content = NotificationService.readingOffContent()
+        XCTAssertEqual(content.title, CaptureNotice.checkTitle)
+        XCTAssertEqual(content.body, CaptureNotice.checkBody)
+        XCTAssertEqual(content.sound, MotoTone.stopped.notification)
+        XCTAssertEqual(NotificationService.route(action: UNNotificationDefaultActionIdentifier,
+                                                 category: content.categoryIdentifier, userInfo: [:]), .restartCapture)
     }
 
     func testAcceptActionWithRecordRoutesToAccept() {

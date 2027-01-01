@@ -39,7 +39,13 @@ struct MonitorView: View {
             // O processador ignora frames com este texto: impede o app de analisar a própria tela.
             .navigationTitle("UberMoto Helper")
             // Sempre à mão: com duas corridas guardadas, o botão ficava abaixo dos cartões e do mapa.
-            .safeAreaInset(edge: .bottom) { startButton.padding(.horizontal).padding(.vertical, 8).background(.bar) }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if monitor.canSilenceStoppedNotices { silenceButton }
+                    startButton
+                }
+                .padding(.horizontal).padding(.vertical, 8).background(.bar)
+            }
         }
     }
 
@@ -54,6 +60,18 @@ struct MonitorView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(monitor.isRunning ? .red : .accentColor)
+    }
+
+    /// Captura caída: encerra de vez, sem religar no desbloqueio nem repetir "Captura parou".
+    private var silenceButton: some View {
+        Button {
+            monitor.stop()
+        } label: {
+            Label("Encerrar e calar os avisos", systemImage: "bell.slash")
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
     }
 
     private func notificationWarning(_ problem: NotificationProblem) -> some View {
