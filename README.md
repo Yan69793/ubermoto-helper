@@ -15,7 +15,7 @@ Sem XcodeGen: criar projeto App (SwiftUI, SwiftData) chamado UberMotoHelper, apa
 
 ## Validar sem sair de casa
 
-Aba Monitor → "Testar com texto da oferta". Os resultados abaixo valem para os ajustes de fábrica (custo 0,40/km, metas de R$ 1,20/km e R$ 25/h, tarifa mínima R$ 10, mínimo R$ 1,50/km).
+Aba Monitor → "Testar com texto da oferta". Os resultados abaixo valem para os ajustes de fábrica (custo 0,40/km, metas de R$ 1,50/km e R$ 25/h, tarifa mínima R$ 10, mínimo R$ 1,50/km).
 
 Oferta que não vale, no formato real do cartão Uber Moto (print de 07/12/2026):
 
@@ -63,6 +63,13 @@ Depois das metas entram os limites do motorista, em Ajustes. Eles não mudam a c
 
 O mínimo por km usa o R$/km que a Uber mostra, quando lido. O que não foi lido não conta contra a oferta.
 
+Com a meta de R$/km 5% ou mais abaixo do mínimo por km, quem decide na oferta é o mínimo. A meta fica só para a cor "com a volta" para casa.
+
+## Quando o app não avisa de propósito
+
+- Aviso de outro app por cima do cartão ("Pix de R$ 50,00"): com dois valores na tela, o app só aceita a tarifa que o R$/km da Uber confirma. Sem essa prova ele não avisa naquele quadro e tenta de novo no seguinte.
+- A mesma oferta parada na tela fica calada por 60 s. Se ela sai da tela e volta, avisa de novo, com pelo menos 10 s entre os avisos.
+
 ## Abas
 
 - **Monitor**: liga a captura, mostra a última oferta, as corridas guardadas com mapa e o diagnóstico.
@@ -72,6 +79,6 @@ O mínimo por km usa o R$/km que a Uber mostra, quando lido. O que não foi lido
 
 ## Limites conhecidos
 
-- Bloquear ou apagar a tela derruba a captura, por regra do iOS. Para religar é preciso escolher a tela de novo no seletor, com a moto parada.
+- Bloquear ou apagar a tela derruba a captura, por regra do iOS. O Monitor mostra a hora em que isso aconteceu. Para religar é preciso escolher a tela de novo no seletor, com a moto parada.
 - O simulador não tem ScreenCaptureKit. Os testes do CI cobrem a regra que evita a subida dupla da captura, não a captura em si, que só se prova no iPhone.
 - O `.ipa` do CI sai sem assinatura. Com conta Apple gratuita, a assinatura do sideload vale 7 dias.
