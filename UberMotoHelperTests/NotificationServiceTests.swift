@@ -79,6 +79,15 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(MotoTone.select(OfferCalculator.analyze(food, settings: CostSettings())), .incomplete)
     }
 
+    /// O som padrão do iPhone é o de qualquer app. Leitura travada usa o da captura parada: nos dois nada é lido.
+    func testStuckReaderSoundsLikeStoppedCapture() {
+        MotoTone.prepare()
+        let content = NotificationService.ocrStuckContent()
+        XCTAssertEqual(content.title, "Leitura travada")
+        XCTAssertEqual(content.sound, MotoTone.stopped.notification)
+        XCTAssertNotEqual(content.sound, .default)
+    }
+
     func testAcceptActionWithRecordRoutesToAccept() {
         let uid = UUID()
         let route = NotificationService.route(action: NotificationService.acceptAction,

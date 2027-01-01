@@ -98,13 +98,17 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     /// O Vision parou de responder: enquanto isso nenhuma oferta é avisada, e só reabrir o app resolve.
     /// Sem dígito, sem "R$" e sem "km" (regra do banner). Linhas casam com OfferParser.ownLineMarkers.
     func notifyOCRStuck() {
+        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: Self.ocrStuckContent(), trigger: nil)
+        perform { $0.add(request) }
+    }
+
+    static func ocrStuckContent() -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = "Leitura travada"
         content.body = "O leitor de texto do iPhone parou de responder. Feche o app e abra de novo."
-        content.sound = .default
+        content.sound = MotoTone.stopped.notification      // o mesmo da captura parada: nos dois nenhuma oferta é lida
         content.interruptionLevel = .active
-        let request = UNNotificationRequest(identifier: Self.ocrStuckID, content: content, trigger: nil)
-        perform { $0.add(request) }
+        return content
     }
 
     /// Proximidade fica apenas no cartão.
