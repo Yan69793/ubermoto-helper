@@ -45,6 +45,7 @@ let package = Package(
                 "WatchLogTests.swift",
                 "CaptureNoticeTests.swift",
                 "ReadingCheckTests.swift",
+                "StreetLearningTests.swift",
             ]
         ),
     ]

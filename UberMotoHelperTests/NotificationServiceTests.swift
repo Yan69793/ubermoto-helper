@@ -242,6 +242,22 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(ReadingCheckIntent.supportedModes, .background)
     }
 
+    func testShiftMarksNeverOpenTheAppAndSaveWhereTheScreenReads() throws {
+        XCTAssertEqual(StartShiftIntent.supportedModes, .background)
+        XCTAssertEqual(EndShiftIntent.supportedModes, .background)
+        let suite = "shiftmark-\(UUID().uuidString)"
+        let d = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { d.removePersistentDomain(forName: suite) }
+        d.set(0.44, forKey: SettingsKeys.costPerKm)
+        let start = Date(timeIntervalSince1970: 1_798_900_020)
+        XCTAssertEqual(ShiftMarkStore.start(d, now: start), .started(Date(timeIntervalSince1970: 1_798_900_020)))
+        XCTAssertEqual(ShiftMarkStore.end(d, now: start.addingTimeInterval(3_600)),
+                       .ended(start: start, end: start.addingTimeInterval(3_600)))
+        let saved = try JSONDecoder().decode([WorkShift].self, from: XCTUnwrap(d.data(forKey: FullExport.shiftsKey)))
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved[0].costPerKm, 0.44)
+    }
+
     func testReadingOffNoticeOpensThePickerWhenTapped() {
         MotoTone.prepare()
         let content = NotificationService.readingOffContent()

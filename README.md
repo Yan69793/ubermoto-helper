@@ -74,8 +74,13 @@ Com a meta de R$/km 5% ou mais abaixo do mínimo por km, quem decide na oferta �
 
 - **Monitor**: liga a captura, mostra a última oferta, as corridas guardadas com mapa e o diagnóstico.
 - **Meu turno**: turnos com odômetro opcional, meta diária e ritmo do mês, calculados só com viagens importadas.
+  Em **Aprendizado** o app separa as horas na rua do tempo online em casa e testa, sem mostrar na oferta, uma segunda régua. Ele só propõe a troca se o ganho aparecer em dias novos, e nunca muda nada sozinho.
 - **Histórico**: importa prints do Histórico de ganhos ou de Detalhes da viagem do Uber Driver. Você confere o que foi lido antes de salvar. Exporta cópia completa.
 - **Ajustes**: custo da moto, metas, limites, avisos, áreas mapeadas, privacidade, saúde da captura e o commit instalado.
+
+## Marcar o turno pelo relógio
+
+No app Atalhos do iPhone, crie um atalho com a ação "Iniciar turno" do UberMoto Helper e outro com "Encerrar turno", e ligue "Mostrar no Apple Watch" nos dois. O app não tem versão de relógio: o atalho depende do iPhone por perto. Encerrar por ali não desliga a captura.
 
 ## Limites conhecidos
 
